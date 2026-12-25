@@ -100,12 +100,14 @@ describe('the window', () => {
   })
   it('puts its buttons in the middle of the top row, in every size of the page', () => {
     // 44 pixels is --top-h, and each round button is 14 pixels high.
-    const at = (name: string, zoom: number) => new Function('nativeTheme', `return (${main.match(new RegExp(`const ${name} = \\(zoom: number\\) => (.+)`))![1]})`.replace(/zoom/g, String(zoom)))({ shouldUseDarkColors: true }) as { y: number; height: number }
+    const at = (name: string, zoom: number, dark = true, opening = false) => new Function('nativeTheme', 'style', `return (${main.match(new RegExp(`const ${name} = \\(zoom: number\\) => (.+)`))![1]})`.replace(/zoom/g, String(zoom)))({ shouldUseDarkColors: dark }, { opening }) as { y: number; height: number; symbolColor: string }
     for (const zoom of [0.58, 0.8, 1, 1.2, 1.5, 2.07]) {
       expect(Math.abs(at('lights', zoom).y + 7 - 22 * zoom)).toBeLessThanOrEqual(0.5)
       expect(at('corner', zoom).height).toBeLessThanOrEqual(44 * zoom)
     }
     expect(main.match(/lineUp\(\)/g)!.length).toBeGreaterThanOrEqual(3)
+    // The opening is black, also while the light look is tried in it.
+    expect([at('corner', 1).symbolColor, at('corner', 1, false).symbolColor, at('corner', 1, false, true).symbolColor]).toEqual(['#f4f4f5', '#18181b', '#f4f4f5'])
   })
   it('can be moved before the CRM is there', () => {
     expect(read('desktop/start.html')).toMatch(/body \{[^}]*-webkit-app-region: drag[^}]*\}\s*button, code \{ -webkit-app-region: no-drag \}/)
