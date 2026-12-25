@@ -41,7 +41,7 @@ Whatever is missing says so when you use it, with why, the price and a button th
 **The app:** open Homou like any other program. Closing the window leaves it running, and its icon at the top of the screen (Mac) or next to the clock brings it back. **Quit** there stops it. Some Linux desktops show no such icon: open Homou again and the window is back, and Quit is in its menu under **File** (press Alt). **Settings > Data > This app** makes it open with your computer, and looks for new versions.
 
 **From the folder, on a Mac:** double-click **Start Homou** in the folder. A window opens, then the CRM opens in your browser.
-**From the folder, on Windows and Linux:** open a terminal in it, run `npm start`, then open http://localhost:4747.
+**From the folder, on Windows and Linux:** open a terminal in it, on Windows the Command Prompt, run `npm start`, then open http://localhost:4747.
 
 Leave that window open while you use the CRM. Closing it stops the CRM. The address only works on this computer.
 

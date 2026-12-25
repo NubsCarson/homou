@@ -16,7 +16,9 @@
 | **Windows** | [Homou-win-x64.exe](../../releases/latest/download/Homou-win-x64.exe) | Open it. Windows warns you, see below: **More info > Run anyway** |
 | **Linux** | [Homou-linux-x86_64.AppImage](../../releases/latest/download/Homou-linux-x86_64.AppImage) | Allow it to run: right-click, **Properties > Executable as Program**. Then open it |
 
-**The warning on Windows** says "Windows protected your PC". It comes with every program that is not signed, and this one is not, because the certificate costs money every year. The Mac app is signed and was checked by Apple.
+It needs macOS 13 or newer, or Windows 10 or 11.
+
+**The warning on Windows** says "Windows protected your PC". It comes with every program that is not signed, and this one is not, because the certificate costs money every year. Your browser may ask before that whether to keep the file: keep it. A Windows 11 with Smart App Control switched on does not open programs like this one at all. The Mac app is signed and was checked by Apple.
 
 Everything is inside, and there is nothing else to install. It keeps itself up to date: when there is a new version it says so, and one click puts it in.
 
@@ -33,7 +35,7 @@ For when you want to look inside or change something. You need [Node](https://no
 2. Double-click **Start Homou**.
 3. Answer a few short questions, and look around with made-up people if you like.
 
-**On Windows or Linux**, open a terminal in the folder and run:
+**On Windows or Linux**, open a terminal in the folder and run this. On Windows take the Command Prompt, because PowerShell often refuses `npm`:
 ```
 npm start
 ```

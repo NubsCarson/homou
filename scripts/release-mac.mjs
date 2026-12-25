@@ -1,7 +1,7 @@
 // The Mac downloads the way people get them, made on your own Mac: `npm run release:mac`. Builds what is committed in a folder of its own, signs
 // it, has Apple look at it, then looks at every file like a stranger's Mac would. Nothing is uploaded except to Apple, and nothing is published.
 // The certificate and the sign-in for Apple's check stay in the keychain. How to put them there: docs/RELEASE.md.
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,7 +18,9 @@ if (ask('git', 'status', '--porcelain').said) stop('Something is not committed, 
 const repo = process.env.GITHUB_REPOSITORY || /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(ask('git', 'remote', 'get-url', 'origin').said)?.[1]
 if (!repo) stop('The app looks for new versions in your GitHub repository, and this folder does not know it. Say it: GITHUB_REPOSITORY=you/homou npm run release:mac')
 if (!ask('security', 'find-identity', '-v', '-p', 'codesigning').said.includes('"Developer ID Application: ')) stop('There is no "Developer ID Application" certificate in your keychain. docs/RELEASE.md says how to get one.')
-if (!ask('xcrun', 'notarytool', 'history', '--keychain-profile', PROFILE).ok) stop(`Apple's check has no sign-in called "${PROFILE}" in your keychain, or it is not valid any more. docs/RELEASE.md says how to store one.`)
+if (!ask('xcrun', 'notarytool', 'history', '--keychain-profile', PROFILE).ok) stop(`Apple's check has no sign-in called "${PROFILE}" in your keychain, or it is not valid any more. docs/RELEASE.md says how to store one. Is it there, and the screen of this Mac is locked? Unlock it: nobody gets that sign-in out of a locked Mac.`)
+// It takes a while, and a Mac left alone locks its screen. From then on Apple's check would find no sign-in any more.
+spawn('/usr/bin/caffeinate', ['-di', '-w', String(process.pid)], { stdio: 'ignore' }).unref()
 
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')), to = path.join(root, 'release', version)
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'homou-release-'))), made = path.join(work, 'release')

@@ -12,7 +12,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-try-')), log = path.join(
 // It would wait for an answer to whether it may move to the Applications folder.
 fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ moved: true, stays: true }))
 const args = process.platform === 'linux' ? ['--no-sandbox'] : ['--use-mock-keychain']
-const child = spawn(app, args, { env: { ...process.env, CRM_APP_DIR: dir, CRM_PORT: String(port) }, stdio: 'inherit' })
+// Its first screen would look for Claude Code on your Mac and start it, only to ask who is signed in. A trial stays away from that sign-in.
+const alone = process.platform === 'darwin' ? { HOME: dir, SHELL: '/usr/bin/false' } : {}
+const child = spawn(app, args, { env: { ...process.env, ...alone, CRM_APP_DIR: dir, CRM_PORT: String(port) }, stdio: 'inherit' })
 const ended = new Promise(done => child.once('exit', done).once('error', done))
 const get = async at => { try { const res = await fetch(`http://localhost:${port}${at}`); return res.ok ? await res.text() : null } catch { return null } }
 let up = null

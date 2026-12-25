@@ -24,7 +24,7 @@ Later: changing your Apple password ends this one, so make a new one and store i
 ## Every version
 
 1. In the folder, with everything committed: `npm version 1.1.0`. It writes the number into the project and makes the tag. Only for the very first version, whose number is there already: `git tag -a v1.0.0 -m 1.0.0`.
-2. `npm run release:mac`. It takes what is committed, builds it for Apple chips and Intel, signs it and sends it to Apple, which only looks at it. Then it checks every file like the Mac of a stranger would, and opens the app. That is 10 to 20 minutes, and longer when Apple is busy. The files are in `release/1.1.0` afterwards.
+2. `npm run release:mac`. It takes what is committed, builds it for Apple chips and Intel, signs it and sends it to Apple, which only looks at it. Then it checks every file like the Mac of a stranger would, and opens the app. That is 10 to 20 minutes, and longer when Apple is busy. Leave your Mac unlocked meanwhile: with a locked screen, the sign-in for Apple cannot be read. The files are in `release/1.1.0` afterwards.
 3. `git push --follow-tags`. GitHub builds the others and makes the draft. Wait for the green check under **Actions**.
 4. Put the Mac files into the draft: `gh release upload v1.1.0 release/1.1.0/* --clobber`. All of them: the zip files and `latest-mac.yml` are what apps update from.
 5. Open the draft under **Releases**. Download your own system's file, open it, look around.
@@ -79,7 +79,7 @@ None of these questions names you. But the signature does, and everybody can rea
 
 - `desktop/download.mjs` says what goes in. `scripts/release-mac.mjs` makes the Mac files. `.github/workflows/release.yml` builds the others, opens each once on its own system and makes the draft.
 - On your own computer, without a certificate: `npm run app:build` puts it into `release`, unsigned. Then `node scripts/try-app.mjs` sees whether it opens.
-- A Mac can also build the other two: add `-- --win --x64` or `-- --linux --x64`.
+- A Mac can also build the other two: `GITHUB_REPOSITORY=you/homou npm run app:build -- --win --x64`, or `--linux --x64`. Without your repository in it, an app never finds a new version.
 - `CRM_APP_DIR` makes an app keep everything in another folder, and `CRM_PORT` changes its port. Use both when you try one out, so it stays away from your real data.
 - A signed Mac app runs in a strict mode. The only two things it is allowed beyond that are in `desktop/entitlements.plist`: running the code of web pages quickly, and the microphone for calls.
 - Claude Code is not inside, because it is Anthropic's to hand out. For the Claude sign-in the app uses the one on the computer.
