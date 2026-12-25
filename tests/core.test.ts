@@ -209,7 +209,8 @@ describe('backups', () => {
     expect(people(path.join(BACKUP_DIR, listBackups()[0].name))).toBe(before + 1)
     finishPutBack()
     expect(people(DB_FILE)).toBe(before)
-    expect(start).toHaveBeenCalledTimes(1)
+    // On Windows it says that you have to start it again yourself.
+    expect(start).toHaveBeenCalledTimes(process.platform === 'win32' ? 0 : 1)
     start.mockRestore()
   })
   it('leaves everything alone when a backup is gone, damaged or from a newer version', async () => {

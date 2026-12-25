@@ -101,7 +101,8 @@ async function ready() {
  * because there they lie next to the button of Ask AI.
  */
 const lights = (zoom: number) => ({ x: 18, y: Math.round(22 * zoom) - 7 })
-const corner = (zoom: number) => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#f4f4f5' : '#18181b', height: Math.round(43 * zoom) })
+// The opening is played on black, also while somebody tries the light look in it.
+const corner = (zoom: number) => ({ color: '#00000000', symbolColor: style.opening || nativeTheme.shouldUseDarkColors ? '#f4f4f5' : '#18181b', height: Math.round(43 * zoom) })
 const LEAST = { width: mac ? 480 : 540, height: 640 }
 function lineUp() {
   if (!win) return

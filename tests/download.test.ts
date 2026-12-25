@@ -67,7 +67,7 @@ describe('taking the data of a CRM in a folder along', () => {
     fs.mkdirSync(to, { recursive: true }); fs.writeFileSync(path.join(to, 'crm.db'), 'new and empty')
     await takeAlong(path.join(old, 'data'), to)
     await takeAlong(path.join(old, 'data'), to)
-    for (const dir of [to, path.join(old, 'data')]) expect(fs.readdirSync(dir, { recursive: true }).sort()).toEqual(['.key', 'crm.db', 'crm.db-wal', 'files', 'files/a.txt'])
+    for (const dir of [to, path.join(old, 'data')]) expect(fs.readdirSync(dir, { recursive: true }).sort()).toEqual(['.key', 'crm.db', 'crm.db-wal', 'files', path.join('files', 'a.txt')])
     expect(fs.readFileSync(`${to}-before/crm.db`, 'utf8')).toBe('new and empty')
     expect(fs.readdirSync(path.dirname(to)).sort()).toEqual(['data', 'data-before', 'data-before-2'])
   })

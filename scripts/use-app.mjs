@@ -67,7 +67,7 @@ async function start({ env, args = [], early } = {}) {
   page = await until(() => browser.contexts()[0].pages().find(p => /^(file|http)/.test(p.url())), 20_000)
   page.setDefaultTimeout(10_000)
   // What a page says when the CRM behind it is closed is no error.
-  page.on('console', m => m.type() === 'error' && !/INCOMPLETE_CHUNKED|CONNECTION_REFUSED/.test(m.text()) && errors.push(m.text().slice(0, 300)))
+  page.on('console', m => m.type() === 'error' && !/INCOMPLETE_CHUNKED|CONNECTION_(REFUSED|RESET)/.test(m.text()) && errors.push(m.text().slice(0, 300)))
   page.on('pageerror', e => errors.push(String(e).slice(0, 300)))
   await page.waitForURL(/^http/, { timeout: 60_000 })
   return Date.now() - at

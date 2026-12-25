@@ -31,7 +31,7 @@ Ben,Okafor,Manager,Okafor Law,ben@okafor.example,me@mine.example
 Cleo,Park,Founder,"Park, Inc.",CLEO@park.example,me@mine.example
 Dan,Lee,CEO,Lee Roofing,,me@mine.example
 `
-beforeAll(() => { fs.mkdirSync(folder); vi.stubEnv('HOME', home); seed() })
+beforeAll(() => { fs.mkdirSync(folder); vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home); seed() })
 afterAll(() => { vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: true }) })
 beforeEach(async () => { await watchDownloads(false); for (const t of [workflows, contacts, files, notifications]) db.delete(t).run(); for (const f of fs.readdirSync(folder)) fs.rmSync(path.join(folder, f), { recursive: true }); saveSites([]) })
 
@@ -237,7 +237,8 @@ describe('what the Mac app asks', () => {
   })
 })
 
-describe('the Mac app starts the CRM', () => {
+// It is only made on a Mac, and stops the CRM with a signal that Windows does not have.
+describe.skipIf(process.platform === 'win32')('the Mac app starts the CRM', () => {
   const made: string[] = [], pids: number[] = []
   /** A folder that looks like the CRM, with a server that only says it is there. */
   const place = (server: string, screens = true) => {

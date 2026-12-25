@@ -10,4 +10,4 @@ process.env.CRM_DB_MEMORY = '1'
 process.env.CRM_UNDO_MS = '0'
 // The same on every computer. Set TZ yourself to try another one.
 process.env.TZ ??= 'America/Los_Angeles'
-afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
+afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch (err) { /* Windows keeps a file that is still open. */ if (process.platform !== 'win32') throw err } })

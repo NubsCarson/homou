@@ -37,7 +37,8 @@ export class FakeSupabase {
   /** Looks at the Data API needs before it notices a new schema. */
   slowToNotice = 0
   url = ''
-  private server = http.createServer((req, res) => void this.answer(req, res))
+  // On a slow computer a connection would be closed in the very moment it is used again.
+  private server = Object.assign(http.createServer((req, res) => void this.answer(req, res)), { keepAliveTimeout: 0 })
 
   async start(port = 0) {
     await new Promise<void>(r => this.server.listen(port, '127.0.0.1', r))
