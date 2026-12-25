@@ -16,7 +16,7 @@ const child = spawn(app, args, { env: { ...process.env, CRM_APP_DIR: dir, CRM_PO
 const ended = new Promise(done => child.once('exit', done).once('error', done))
 const get = async at => { try { const res = await fetch(`http://localhost:${port}${at}`); return res.ok ? await res.text() : null } catch { return null } }
 let up = null
-for (let i = 0; i < 120 && !up; i++) { await sleep(500); up = await get('/api/health') }
+for (let i = 0; i < 360 && !up; i++) { await sleep(500); up = await get('/api/health') }
 // The screens, the database, and a list out of it.
 const fine = !!up && /<div id="root"/.test(await get('/') ?? '') && Array.isArray(JSON.parse(await get('/api/pipelines') ?? 'null'))
 if (!fine) console.error(`The app did not start.\n${fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : 'It said nothing.'}`)

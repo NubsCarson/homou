@@ -73,10 +73,9 @@ async function start({ env, args = [], early } = {}) {
   return Date.now() - at
 }
 const stop = () => { try { execFileSync(...(win ? ['taskkill', ['/F', '/IM', 'Homou.exe']] : ['pkill', ['-9', '-f', '[Hh]omou.*(AppImage|--type=|remote-debugging)']]), { stdio: 'ignore' }) } catch { /* nothing was left */ } }
-/** With the keys, as somebody without a mouse would: on Windows Alt, the first menu and the last thing in it. Linux shows no menu there. */
-async function quit(name) {
+async function quit() {
   if (!await front()) { run(); await until(front); await sleep(700) }
-  if (win) { await keys('alt'); await sleep(500); await keys('Enter'); await sleep(500); if (name) await shot(name); await keys('Up'); await sleep(200); await keys('Enter') } else await keys('ctrl+q')
+  await keys('ctrl+q')
   const gone = await until(async () => !await health() && !copies(), 30_000)
   await browser?.close().catch(() => {})
   // What comes next has to meet its own copy and not this one.
@@ -124,7 +123,7 @@ await step('The opening, to its end', async () => {
   const on = async (ms = 1900) => { await page.locator('[data-next]').first().click(); await sleep(ms) }, pick = name => page.getByRole('radio', { name }).click()
   await page.keyboard.type('Robin Example', { delay: 15 }); await on()
   await page.keyboard.type('Example Studio', { delay: 15 }); await shot('opening-business'); await on()
-  for (const look of ['Light', 'Glass', 'Dark']) if (await page.getByRole('radio', { name: look }).count()) { await pick(look); await sleep(1300); await shot(`opening-${look.toLowerCase()}`) }
+  for (const look of ['Light', 'Glass', 'Dark']) if (await page.getByRole('radio', { name: look }).count()) { await pick(look); await sleep(3000); await shot(`opening-${look.toLowerCase()}`) }
   await on(); await page.keyboard.type('We do the books for small restaurants.', { delay: 8 }); await shot('opening-about'); await on(2600)
   await shot('opening-pipeline'); await on()
   for (const goal of ['Let AI agents work', 'Email and calendar', 'Texts and calls']) await page.getByRole('checkbox', { name: goal }).click()
@@ -175,10 +174,10 @@ await step('Light, dark and glass', async () => {
   const glass = () => page.getByRole('switch', { name: 'Glass' })
   await go('/settings/appearance')
   for (const [theme, on] of [['Light', false], ['Light', true], ['Dark', true]]) {
-    await page.getByRole('radio', { name: theme, exact: true }).click(); await sleep(700)
+    await page.getByRole('radio', { name: theme, exact: true }).click(); await sleep(1200)
     if (await glass().count() && (await glass().getAttribute('aria-checked') === 'true') !== on) await glass().click()
     const name = `${theme.toLowerCase()}${on ? '-glass' : ''}`
-    await sleep(900); await shot(`${name}-settings`)
+    await sleep(1500); await shot(`${name}-settings`)
     await go('/conversations'); await shot(`${name}-conversations`); await go('/'); await shot(`${name}-home`)
     await go('/contacts'); await page.getByText(PERSON).first().click(); await sleep(900); await shot(`${name}-sheet`); await page.keyboard.press('Escape'); await sleep(500)
     await go('/settings/appearance')
@@ -190,8 +189,8 @@ await step('Light, dark and glass', async () => {
 
 // ---- The window ----
 
-await step('Menu and size', async () => {
-  await go('/'); await keys('alt'); await sleep(600); await shot('menu'); await keys('Escape'); await keys('Escape'); await sleep(300)
+await step('Size', async () => {
+  await go('/')
   const before = await page.evaluate(() => innerWidth)
   await keys('ctrl+='); await keys('ctrl+='); await sleep(700); await shot('zoomed-in')
   check('Ctrl+= makes everything bigger', await page.evaluate(() => innerWidth) < before)
@@ -207,13 +206,15 @@ await step('The buttons of the window', async () => {
   await press(0); await sleep(500); await shot('closed-says')
   check('it says that it keeps running', (await windows()).length || !win); if (win) await keys('Enter'); else { await keys('Tab'); await keys('Enter') } await sleep(900)
   await shot('closed'); check('the window is gone and the CRM still runs', !await front() && (await health())?.ok)
+  // Its icon next to the clock, which Windows keeps behind the small arrow.
+  if (win) { await click(1700, 1055); await sleep(1200); await shot('tray'); await keys('Escape'); await sleep(400) }
   const pid = (await health()).pid
   run(); check('a second start shows the same one', await until(front, 8_000) && (await health()).pid === pid); await sleep(700); await shot('second-start')
 })
 await step('Closing and opening again', async () => {
   await go('/contacts')
   const was = await front()
-  check('Quit in the menu ends all of it', await quit('menu-file'), { left: copies() })
+  check('Ctrl+Q ends all of it', await quit(), { left: copies() })
   const ms = await start({ early: 'again-start' }); await page.waitForSelector('[data-sidebar] a'); await sleep(1500); await shot('again')
   const now = await front(), kept = await read(`/contacts?search=${encodeURIComponent(PERSON)}`)
   check('it opens again without the opening', !(await read('/setup')).pending, `${ms} ms`)
@@ -228,6 +229,15 @@ await step('It is cut off in the middle', async () => {
   check('it opens again with everything in it', (await read(`/contacts?search=${encodeURIComponent(PERSON)}`)).total === 1)
   await go('/settings/data'); await page.getByRole('switch', { name: /computer/i }).first().click(); await sleep(800); await shot('opens-with-computer')
   check('it opens with the computer when told to', win ? /homou/i.test(registry(RUN)) : fs.existsSync(path.join(path.dirname(notes), 'autostart/homou.desktop')), win ? registry(RUN).trim() : '')
+})
+await step('Going back to a backup', async () => {
+  const people = async name => (await read(`/contacts?search=${encodeURIComponent(name)}`)).total, add = name => page.evaluate(name => fetch('/api/contacts', { method: 'POST', headers: { 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).then(r => r.ok), name)
+  await go('/settings/data'); await button('Back up now').click(); await until(() => page.getByText('Backup saved').isVisible())
+  check('somebody comes after the backup', await add('Later Example') && await people('Later Example') === 1)
+  const { pid } = await health()
+  await button('Go back').click(); await sleep(500); await shot('backup-asks'); await page.getByRole('alertdialog').getByRole('button', { name: 'Go back' }).click()
+  check('the CRM starts again by itself', await until(async () => { const h = await health(); return h?.ok && h.pid !== pid }, 60_000)); await sleep(2500); await shot('backup-done')
+  check('everything is as it was at the backup', await people('Later Example') === 0 && await people(PERSON) === 1)
 })
 await step('Another copy, with the setup skipped, on a finer screen', async () => {
   await quit()

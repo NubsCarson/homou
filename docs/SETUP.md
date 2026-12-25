@@ -278,7 +278,7 @@ What you added after that backup is gone. Automations, agents and planned messag
 ## If something looks wrong
 
 - **"The CRM has stopped", or the page does not open:** start it again.
-- **The app says the CRM is already running:** it also runs from a folder. Close that one, then click **Try again**.
+- **The app says the CRM is already running:** it also runs from a folder. Click **Close it and go on**, and it asks whether to take that data along. No such button? Close that one yourself, then click **Try again**.
 - **The Mac app does not update itself:** it has to be in your Applications folder.
 - **A screen looks odd:** reload it.
 - **It says the port is already in use:** the CRM is probably open already, at http://localhost:4747. If nothing is there, restart the computer.

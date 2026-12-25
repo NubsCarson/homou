@@ -37,13 +37,14 @@ export default {
     extendInfo: {
       NSMicrophoneUsageDescription: 'So the people you call can hear you.',
       NSDownloadsFolderUsageDescription: 'To save files there, and to bring in lists of people when you turn that on.',
-      NSDocumentsFolderUsageDescription: 'To take along the data of a CRM you kept there.',
-      NSDesktopFolderUsageDescription: 'To take along the data of a CRM you kept there.',
+      // Claude Code runs under the name of the app, and looks at skills of yours that lie there.
+      NSDocumentsFolderUsageDescription: 'To take along the data of a CRM you kept there. With your Claude sign-in, Claude Code may look there too. You can say no.',
+      NSDesktopFolderUsageDescription: 'To take along the data of a CRM you kept there. With your Claude sign-in, Claude Code may look there too. You can say no.',
     },
   },
   // Apple looks at the disk image too, and it carries the answer along, so a Mac without internet believes it as well. That changes the file after its
   // checksum would have been written down, and an update never takes the disk image, only the zip.
-  dmg: { sign: signed, writeUpdateInfo: false },
+  dmg: { title: '${productName} ${version}', sign: signed, writeUpdateInfo: false },
   artifactBuildCompleted: async ({ file }) => { if (signed && file.endsWith('.dmg')) await (await import('@electron/notarize')).notarize({ appPath: file, ...apple }) },
   // Only a Mac wants room around its icon (logo/make.mjs).
   win: { target: 'nsis', icon: 'desktop/icon-full.png' },

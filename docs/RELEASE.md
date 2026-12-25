@@ -23,7 +23,7 @@ Later: changing your Apple password ends this one, so make a new one and store i
 
 ## Every version
 
-1. In the folder, with everything committed: `npm version 1.1.0`. It writes the number into the project and makes the tag.
+1. In the folder, with everything committed: `npm version 1.1.0`. It writes the number into the project and makes the tag. Only for the very first version, whose number is there already: `git tag -a v1.0.0 -m 1.0.0`.
 2. `npm run release:mac`. It takes what is committed, builds it for Apple chips and Intel, signs it and sends it to Apple, which only looks at it. Then it checks every file like the Mac of a stranger would, and opens the app. That is 10 to 20 minutes, and longer when Apple is busy. The files are in `release/1.1.0` afterwards.
 3. `git push --follow-tags`. GitHub builds the others and makes the draft. Wait for the green check under **Actions**.
 4. Put the Mac files into the draft: `gh release upload v1.1.0 release/1.1.0/* --clobber`. All of them: the zip files and `latest-mac.yml` are what apps update from.
@@ -47,7 +47,7 @@ Until the first version is out, an app says "You have the newest version" and no
 
 | | |
 |---|---|
-| **Mac, signed** | "Homou is an app downloaded from the internet. Are you sure you want to open it?" Then it opens |
+| **Mac, signed** | "Homou is an app downloaded from the Internet. Are you sure you want to open it?" and below it "Apple checked it for malicious software and none was detected." **Open**, once. It needs macOS 13 or newer |
 | **Mac, not signed** | It is not opened. **System Settings > Privacy & Security > Open Anyway** helps. New versions have to be downloaded by hand |
 | **Windows** | "Windows protected your PC". **More info**, then **Run anyway**. The app is not signed for Windows, because that certificate costs money every year |
 | **Linux** | The file has to be allowed to run first: right-click it, **Properties**, **Executable as Program**. Some systems need `chmod +x` instead |
@@ -68,7 +68,12 @@ Not needed. It costs more: while the repository is private, a minute on their Ma
 | `APPLE_TEAM_ID` | Your team ID |
 
 3. Put `homou.p12` and its password into your password manager, and delete the file from your Desktop. Whoever has both can sign programs in your name.
-4. **Actions > Release > Run workflow** builds and opens the app on all three systems and publishes nothing. All green? Then steps 2 and 4 above are not needed any more.
+4. In `.github/workflows/release.yml`, take away the `#` in front of the line with `macos-latest`, and push that.
+5. **Actions > Release > Run workflow** builds and opens the app on all three systems and publishes nothing. All green? Then steps 2 and 4 above are not needed any more.
+
+## Who made it
+
+None of these questions names you. But the signature does, and everybody can read it, for example with `spctl -a -vv /Applications/Homou.app`: "Developer ID Application", the name of your team and its ID. System Settings may show the name too, under **Login Items & Extensions**. It cannot be left out, and changing it later means that no app out there can update itself any more.
 
 ## How it is made
 

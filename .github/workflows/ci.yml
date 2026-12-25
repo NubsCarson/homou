@@ -30,7 +30,7 @@ jobs:
       - name: Types
         run: npm run typecheck
       - name: Tests
-        run: npm test -- --maxWorkers=2
+        run: npm test
       - name: Build
         run: npm run build
       - name: Starts with an empty data folder

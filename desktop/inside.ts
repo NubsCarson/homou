@@ -167,12 +167,20 @@ export async function offerBefore() {
   const { before } = notes()
   if (!before || !isEmpty()) return
   if (!dataIn(before) || !await fits(dataIn(before)!)) return note({ before: null })
-  const { response } = await dialog.showMessageBox({ type: 'question', message: 'Take your data along?', detail: `There is a CRM in ${path.basename(before) === 'data' ? path.dirname(before) : before}. ${COPIED}`, buttons: ['Take it along', 'Start fresh'], defaultId: 0, cancelId: 1 })
-  if (!response) await takeAlong(dataIn(before)!, host.data).catch(sayFailed)
+  // It asks again when it did not work. Once there is something here, nobody would be asked any more.
+  for (let there = false; !there;) {
+    const { response } = await dialog.showMessageBox({ type: 'question', message: 'Take your data along?', detail: `There is a CRM in ${path.basename(before) === 'data' ? path.dirname(before) : before}. ${COPIED}`, buttons: ['Take it along', 'Start fresh'], defaultId: 0, cancelId: 1 })
+    there = !!response || await takeAlong(dataIn(before)!, host.data).then(() => true, sayFailed)
+  }
   // Not sooner: when the app is closed in the middle of copying, it asks again.
   note({ before: null })
 }
-const sayFailed = (err: Error) => dialog.showErrorBox('The data was not copied', `Nothing was changed. ${err.message}`)
+function sayFailed(err: Error & { code?: string }) {
+  // A Mac asks before an app may read your Documents, Desktop or Downloads, and somebody may have said no.
+  const no = mac && ['EPERM', 'EACCES'].includes(err.code ?? '')
+  dialog.showErrorBox('The data was not copied', no ? 'Nothing was changed. Your Mac does not let Homou read that folder. Allow it in System Settings, under Privacy & Security > Files & Folders, then try again.' : `Nothing was changed. ${err.message}`)
+  return false
+}
 /** Asks for the folder. `used`: there is something in this CRM already. */
 export async function bring(used: boolean) {
   const window = host.window(), pick = { title: 'Where is your CRM?', message: 'Choose the folder of the CRM you used before', buttonLabel: 'Take it along', properties: ['openDirectory' as const] }

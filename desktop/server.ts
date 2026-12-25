@@ -110,9 +110,9 @@ async function watch(s: Setup, kill: () => void, hear: (ended: (code: number | n
   const at = Date.now(), said = () => { try { return fs.readFileSync(logFile(s), 'utf8') } catch { return '' } }
   let gone = false, ready = false, code: number | null = null
   hear(how => { if (gone) return; gone = true; code = how; if (ready && !stopping) onGone(Date.now() - at, how) })
-  // An update of a lot of data can take minutes. Cutting it off would only make it start over.
+  // The app for Intel takes a minute the first time on a Mac with an Apple chip. An update of a lot of data can take longer still, and cutting it off would only make it start over.
   const updating = () => /Updating your data(?![^]*Your data is up to date)/.test(said())
-  for (let i = 0; (i < 300 || updating()) && !gone; i++) {
+  for (let i = 0; (i < 900 || updating()) && !gone; i++) {
     // Another CRM can have started in the same moment and been quicker.
     const up = await isUp(s.port)
     if (up && (!s.data || isOwn(up))) { ready = !gone; if (ready) return null }

@@ -327,7 +327,7 @@ function menu() {
   const versions: MenuItemConstructorOptions[] = whole ? [{ label: 'Check for updates', click: () => { show(); tell({ on: 'go', to: '/settings/data#app' }); void inside?.check() } }] : []
   return Menu.buildFromTemplate([
     ...(mac ? [{ label: 'Homou', submenu: [{ role: 'about' as const }, ...versions, { type: 'separator' as const }, { role: 'services' as const }, { type: 'separator' as const }, { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }, { type: 'separator' as const }, { role: 'quit' as const }] }] : []),
-    { label: 'File', submenu: mac ? [{ role: 'close' }] : [...versions, { role: 'close' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'File', submenu: mac ? [{ role: 'close' }] : [...versions, { role: 'close' }, { type: 'separator' }, /* Without a title bar no menu is shown, so on Windows too there has to be a key. */ { role: 'quit', accelerator: 'Ctrl+Q' }] },
     { role: 'editMenu' },
     { label: 'View', submenu: [
       { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: both(id => sites.move(id, 'reload'), page => page.reload()) }, { type: 'separator' },

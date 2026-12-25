@@ -16,7 +16,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { runner: macos-latest, for: '--mac --arm64 --x64' }
+          # The Mac app is made on your own Mac (docs/RELEASE.md). If GitHub should make it too, take the # away.
+          # - { runner: macos-latest, for: '--mac --arm64 --x64' }
           - { runner: windows-latest, for: '--win --x64' }
           - { runner: ubuntu-latest, for: '--linux --x64' }
     runs-on: ${{ matrix.runner }}
