@@ -1,0 +1,48 @@
+import { useQuery } from '@tanstack/react-query'
+import { Component, lazy, Suspense, useLayoutEffect, type ReactNode } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
+import { Button } from '@/components/ui/button'
+import { playOpening, useFilm } from '@/features/opening/play'
+import { SETUP, useBasics } from '@/lib/queries'
+
+export const useSetup = () => useQuery(SETUP)
+const Opening = lazy(() => import('@/features/opening/opening'))
+
+/** A brand new copy starts with the opening, which lies over Home and turns into it. Any other one opens as always. */
+export function FirstRun({ children }: { children: ReactNode }) {
+  const { data } = useSetup(), { pathname } = useLocation(), ready = useBasics(), navigate = useNavigate()
+  // It ends by itself, a while after there is nothing left to set up.
+  const playing = useFilm(), film = playing ?? (pathname === '/' && data?.pending ? 'first' : null)
+  useLayoutEffect(() => {
+    if (film && !playing) playOpening(film)
+    // The server saw a new copy, and in the meantime somebody was added to it.
+    if (ready && !film) delete document.documentElement.dataset.opening
+  }, [film, playing, ready])
+  // Known within a few milliseconds, so nothing shows up first and changes right after.
+  if (!ready) return null
+  return (
+    <>
+      <div className="contents" inert={!!film && film !== 'lights'}>{children}</div>
+      {film && <Unless onError={() => { playOpening(null); if (data?.pending) void navigate('/setup') }}><Suspense fallback={film === 'first' && <div className="fixed inset-0 z-45 bg-black" />}><Opening /></Suspense></Unless>}
+    </>
+  )
+}
+/** Whatever goes wrong with the pictures, the same questions are on a plain page. */
+class Unless extends Component<{ onError: () => void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(err: Error) { console.error(err); const { dataset } = document.documentElement; for (const key of ['opening', 'lit', 'far']) delete dataset[key]; document.getElementById('first')?.remove(); this.props.onError() }
+  render() { return this.state.failed ? null : this.props.children }
+}
+
+/** The way back while you are off connecting something. */
+export function SetupBar() {
+  const film = useFilm()
+  if (!useSetup().data?.pending || film) return null
+  return (
+    <div className="top-row flex min-h-(--room-top) shrink-0 items-center gap-3 border-b bg-brand-soft py-2 pr-[calc(1rem+var(--room-right))] pl-(--top-start)">
+      <p className="min-w-0 flex-1 text-[13px]">You are setting up your CRM. Go back when you are done here.</p>
+      <Button size="sm" variant="outline" asChild><Link to="/">Back to setup</Link></Button>
+    </div>
+  )
+}

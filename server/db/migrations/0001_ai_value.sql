@@ -1,0 +1,1 @@
+ALTER TABLE `ai_runs` ADD `value_usd` real DEFAULT 0 NOT NULL;

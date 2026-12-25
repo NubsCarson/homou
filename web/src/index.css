@@ -1,0 +1,359 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.21 0.006 285.9);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.006 285.9);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.21 0.006 285.9);
+  --primary: oklch(0.21 0.006 285.9);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.967 0.001 286.4);
+  --secondary-foreground: oklch(0.21 0.006 285.9);
+  --muted: oklch(0.967 0.001 286.4);
+  --muted-foreground: oklch(0.52 0.014 285.9);
+  --accent: oklch(0.967 0.001 286.4);
+  --accent-foreground: oklch(0.21 0.006 285.9);
+  --destructive: oklch(0.577 0.215 27.3);
+  --border: oklch(0.925 0.004 286.3);
+  --input: oklch(0.905 0.005 286.3);
+  --ring: oklch(0.62 0.17 256);
+  /* The one accent colour: links, active states, my own message bubbles, AI. */
+  --brand: oklch(0.545 0.2 260);
+  --brand-foreground: oklch(0.99 0 0);
+  --brand-soft: oklch(0.96 0.02 258);
+  --success: oklch(0.53 0.13 155);
+  --warning: oklch(0.56 0.14 55);
+  --chart-1: oklch(0.55 0.2 260);
+  --chart-2: oklch(0.65 0.13 175);
+  --chart-3: oklch(0.72 0.15 70);
+  --chart-4: oklch(0.6 0.19 310);
+  --chart-5: oklch(0.63 0.2 20);
+  --sidebar: oklch(0.984 0.001 286.4);
+  --sidebar-foreground: oklch(0.37 0.012 285.8);
+  --sidebar-primary: oklch(0.21 0.006 285.9);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.945 0.002 286.4);
+  --sidebar-accent-foreground: oklch(0.21 0.006 285.9);
+  --sidebar-border: oklch(0.925 0.004 286.3);
+  --sidebar-ring: oklch(0.62 0.17 256);
+}
+
+.dark {
+  --background: oklch(0.165 0.004 285.8);
+  --foreground: oklch(0.965 0.001 286.4);
+  --card: oklch(0.198 0.005 285.8);
+  --card-foreground: oklch(0.965 0.001 286.4);
+  --popover: oklch(0.215 0.006 285.8);
+  --popover-foreground: oklch(0.965 0.001 286.4);
+  --primary: oklch(0.945 0.002 286.3);
+  --primary-foreground: oklch(0.21 0.006 285.9);
+  --secondary: oklch(0.262 0.006 286);
+  --secondary-foreground: oklch(0.965 0.001 286.4);
+  --muted: oklch(0.25 0.006 286);
+  --muted-foreground: oklch(0.7 0.013 286);
+  --accent: oklch(0.262 0.006 286);
+  --accent-foreground: oklch(0.965 0.001 286.4);
+  --destructive: oklch(0.67 0.19 22.2);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.62 0.17 256);
+  --brand: oklch(0.66 0.17 256);
+  --brand-foreground: oklch(0.16 0.02 260);
+  --brand-soft: oklch(0.28 0.05 260);
+  --success: oklch(0.72 0.15 155);
+  --warning: oklch(0.8 0.14 75);
+  --chart-1: oklch(0.66 0.17 256);
+  --chart-2: oklch(0.695 0.12 175);
+  --chart-3: oklch(0.78 0.14 75);
+  --chart-4: oklch(0.7 0.17 310);
+  --chart-5: oklch(0.7 0.18 20);
+  --sidebar: oklch(0.145 0.004 285.8);
+  --sidebar-foreground: oklch(0.8 0.008 286);
+  --sidebar-primary: oklch(0.945 0.002 286.3);
+  --sidebar-primary-foreground: oklch(0.21 0.006 285.9);
+  --sidebar-accent: oklch(0.235 0.006 286);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar-ring: oklch(0.62 0.17 256);
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  html, body, #root { height: 100%; }
+  body { @apply bg-background text-foreground font-sans text-sm antialiased; font-feature-settings: "cv11", "ss01"; }
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]) { cursor: pointer; }
+  ::selection { background: color-mix(in oklab, var(--brand) 25%, transparent); }
+  * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--muted-foreground) 30%, transparent) transparent; }
+}
+/* What shadcn's chat components expect. An edge fades out while there is more to scroll to, and words shimmer while something is going on. */
+@property --fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes scroll-fade-start { from { --fade-start: 0px; } to { --fade-start: 28px; } }
+@keyframes scroll-fade-end { from { --fade-end: 28px; } to { --fade-end: 0px; } }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+@utility scroll-fade-b {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade-end)), transparent);
+  animation: scroll-fade-end linear both;
+  animation-timeline: scroll(self y);
+  animation-range: calc(100% - 48px) 100%;
+}
+@utility scroll-fade-x {
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+  animation: scroll-fade-start linear both, scroll-fade-end linear both;
+  animation-timeline: scroll(self x), scroll(self x);
+  animation-range: 0 48px, calc(100% - 48px) 100%;
+}
+@utility shimmer {
+  background: linear-gradient(105deg, var(--muted-foreground) 40%, color-mix(in oklab, var(--foreground) 85%, transparent) 50%, var(--muted-foreground) 60%) 100% 0 / 300% 100%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer 2.2s linear infinite;
+}
+/* Most of what a screen waits for is here within a blink. Grey bars that come and go that fast only flicker. */
+[data-slot='skeleton'] { animation: var(--animate-pulse), skeleton-wait 250ms step-end; }
+@keyframes skeleton-wait { from { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) {
+  /* Transitions end at once and not a moment later: with any time at all, every element would show each change one picture late, also those that never glide. */
+  *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0s !important; }
+  /* Waiting before the grey bars come is not motion. */
+  [data-slot='skeleton'] { animation-duration: 0.01ms, 250ms !important; }
+}
+/* An agent at work blinks and has three dots for a mouth. */
+@keyframes agent-blink { 0%, 92%, 100% { transform: none; } 95%, 97% { transform: scaleY(0.12); } }
+@keyframes agent-typing { 0%, 70%, 100% { opacity: 0.35; } 35% { opacity: 1; } }
+
+/*
+  The app has no title bar (desktop/main.ts), so the window's own buttons lie in the top row of the page: left on a Mac, right on Windows and
+  Linux. `--room-left` and `--room-right` are the room they take there. The system itself says how much, so it is none in full screen and in a
+  browser. `--room-top-left` is the height of that row when the buttons are on the left, `--room-top` when they are on either side, and otherwise 0.
+  A bar at the very top is a `top-row`: the window moves by its empty parts. Where it touches the edge it starts at `--top-start` and ends at
+  `--top-end`. `--menu-beside` is 1 while the menu takes the left edge (components/app/shell.tsx). Dialogs and side sheets keep clear by themselves.
+*/
+@property --menu-beside { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --room-left { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --room-right { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --room-top-left { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --room-top { syntax: '<length>'; inherits: true; initial-value: 0px; }
+:root {
+  --room-left: env(titlebar-area-x, 0px);
+  --room-right: max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  /* How high the bar at the top of every screen is. desktop/main.ts puts the window's own buttons in its middle. */
+  --top-h: 2.75rem;
+  --room-top-left: calc(clamp(0px, var(--room-left) - 8px, 1px) * 44);
+  --room-top: calc(clamp(0px, max(var(--room-left), var(--room-right)) - 8px, 1px) * 44);
+  --dialog-y: -50%;
+}
+.top-row { --top-start: calc(1rem + max(0px, var(--room-left) - 1rem) * (1 - var(--menu-beside))); }
+/* Under a bar that leads back, to the setup or to where you were, nothing is at the very top. */
+.top-row ~ :is([data-frame], .top-row) { --room-left: 0px; --room-right: 0px; }
+/* In the middle, as always, but never higher than below that row. */
+.app { --dialog-y: max(-50%, calc(var(--room-top) + 0.5rem - 50svh)); }
+.app [data-slot='sheet-content'][data-under-buttons] { top: var(--top-h); height: auto !important; }
+/* This one is inherited, so what is in a sheet has to say that it does not care. */
+.app [data-slot='sheet-content'] > * { -webkit-app-region: initial; }
+.app .top-row { -webkit-app-region: drag; }
+/* Something else lies over it. */
+.app [inert] .top-row { -webkit-app-region: initial; }
+/* What comes later in the page wins, and the button that lies on this bar comes earlier. */
+.app aside[aria-label='Ask AI'] > .top-row::after { content: ''; position: absolute; top: 0; right: 0; width: calc(3rem + var(--room-right)); height: var(--top-h); pointer-events: none; -webkit-app-region: no-drag; }
+.app :is(.top-row, [data-slot='sheet-content']) :is(a, button, input, textarea, select, label, [role='button'], [contenteditable='true'], [tabindex='0']),
+.app :is([data-ask-button], [role='separator'], [role='dialog'], [role='alertdialog'], [role='region'][aria-label='Phone'], [data-slot='select-content'], [data-radix-popper-content-wrapper]) { -webkit-app-region: no-drag; }
+/* A click next to an open menu closes it, also up there. */
+.app body:has(> [data-radix-popper-content-wrapper] > :not([data-slot='tooltip-content'])) .top-row { -webkit-app-region: no-drag; }
+/* Goes along with the menu as it folds away. On a narrow window the menu is gone at once, and so is the room. */
+@media (width >= 48rem) { .app .top-row { transition: --menu-beside 200ms linear; } }
+
+/*
+  Glass, on top of light or dark. The window is one pane. Menus, columns and top bars lie right on it (`glass-pane`), what you work in is a
+  calmer sheet on top (`glass-work`), and what floats (`bg-popover`, dialogs, side sheets) is a thicker piece of its own. Behind the pane is
+  the desktop, softened by the system, or a picture made to look the same (lib/scenes.ts): in dark never brighter than #8e8e8e, in light never
+  darker than #727272. The numbers here are tuned to that, so words keep 4.5 to 1 over any desktop. `--clear` goes from 0, frosted, to 1.
+  public/theme.js switches it on.
+*/
+.glass {
+  --pane: oklch(1 0 0 / calc(80% - 26% * var(--clear)));
+  --pane-foreground: oklch(0.2 0.01 285.9);
+  --pane-muted: oklch(0.37 0.014 285.9);
+  --pane-line: oklch(0.2 0.02 285.9 / 10%);
+  --pane-fill: oklch(0.2 0.02 285.9 / 7%);
+  --pane-well: oklch(1 0 0 / 45%);
+  --pane-brand: oklch(0.42 0.2 262);
+  --pane-red: oklch(0.4 0.155 27);
+  --pane-disc: oklch(1 0 0);
+  --pill: oklch(1 0 0);
+  --rim: oklch(0.2 0.02 285.9 / 8%);
+  --lit: oklch(1 0 0 / 90%);
+  --work: oklch(1 0 0 / 86%);
+  --float: oklch(0.995 0.001 286);
+  --float-clear: calc(92% - 10% * var(--clear));
+  --float-fill: ;
+  --float-behind: blur(40px) var(--float-fill) saturate(1.8) contrast(0.6) brightness(1.5);
+  --cast: oklch(0.3 0.03 280 / 24%);
+  --veil: oklch(0.3 0.025 280 / 20%);
+  background: oklch(0.93 0.006 286) center / cover;
+}
+.dark.glass {
+  --pane: oklch(0.13 0.008 285.8 / calc(70% - 27% * var(--clear)));
+  --pane-foreground: oklch(0.985 0 0);
+  --pane-muted: oklch(0.91 0.005 286);
+  --pane-line: oklch(1 0 0 / 11%);
+  --pane-fill: oklch(1 0 0 / 9%);
+  --pane-well: oklch(1 0 0 / 8%);
+  --pane-brand: oklch(0.84 0.09 252);
+  --pane-red: oklch(0.915 0.05 20);
+  --pane-disc: oklch(0.22 0.008 286);
+  --pill: oklch(0.965 0.001 286.4);
+  --rim: oklch(1 0 0 / 9%);
+  --lit: oklch(1 0 0 / 14%);
+  --work: oklch(0.24 0.012 285 / 45%);
+  --float: oklch(0.245 0.008 285.8);
+  --float-clear: calc(88% - 20% * var(--clear));
+  --float-behind: blur(40px) var(--float-fill) saturate(1.8) contrast(0.7) brightness(0.55);
+  --cast: oklch(0 0 0 / 60%);
+  --veil: oklch(0 0 0 / 40%);
+  background-color: oklch(0.2 0.01 286);
+}
+/*
+  A blur is painted over what it blurs. Where the page itself is see-through, the sharp words would still show underneath, so their blur is
+  first filled up until it covers. Each shadow takes away about half of what is left.
+*/
+.glass.see-through { background: none; --float-fill: drop-shadow(0 0 #fff) drop-shadow(0 0 #fff) drop-shadow(0 0 #fff) drop-shadow(0 0 #fff); }
+.dark.see-through { --float-fill: drop-shadow(0 0 #16161a) drop-shadow(0 0 #16161a) drop-shadow(0 0 #16161a) drop-shadow(0 0 #16161a); }
+.glass body { background: var(--pane); }
+
+.glass :is(.glass-pane, [data-sidebar='sidebar']) {
+  --foreground: var(--pane-foreground); --muted-foreground: var(--pane-muted); --brand: var(--pane-brand); --destructive: var(--pane-red);
+  --background: var(--pane-well); --accent: var(--pane-fill); --accent-foreground: var(--pane-foreground); --muted: var(--pane-fill);
+  --border: var(--pane-line); --input: var(--pane-line);
+  --sidebar-foreground: var(--pane-foreground); --sidebar-accent: var(--pane-fill); --sidebar-accent-foreground: var(--pane-foreground); --sidebar-border: var(--pane-line);
+  background: none; border-color: transparent; color: var(--foreground);
+}
+/* Small things with a colour of their own keep it. */
+.glass .glass-pane [data-slot='avatar'] { background: var(--pane-disc); }
+.glass .glass-pane [data-slot='calendar'] { background: none; }
+.glass :is(.glass-pane, [data-sidebar='sidebar']) [data-slot='kbd'] { color: var(--foreground); }
+.glass [data-slot='sidebar-inset'] { background: none; }
+.glass :is([data-slot='sidebar-container'], [data-slot='resizable-handle'], .glass-pane > .top-row) { background: none; border-color: transparent; }
+/* Where you are, as a bright pill, and what lies on it: a number or a menu button. */
+.glass :is(.glass-pane, [data-sidebar='sidebar']) :is([data-active='true'], [aria-current='page'], [aria-current='step'], [data-thread][aria-current]) {
+  &, & ~ :is(button:not([data-thread]), [data-slot='sidebar-menu-badge']) { --foreground: oklch(0.2 0.01 285.9); --muted-foreground: oklch(0.45 0.014 285.9); --accent: oklch(0 0 0 / 7%); --accent-foreground: var(--foreground); --brand: oklch(0.545 0.2 260); --destructive: oklch(0.5 0.2 27.3); --background: oklch(1 0 0); --border: oklch(0 0 0 / 10%); --pane-disc: oklch(1 0 0); color: var(--foreground); }
+  background: var(--pill); box-shadow: 0 1px 2px oklch(0 0 0 / 12%), 0 3px 10px -4px oklch(0 0 0 / 25%);
+}
+.glass .glass-work {
+  --destructive: oklch(0.55 0.21 27.3);
+  margin: 0 0.5rem 0.5rem 0; background: var(--work); border-radius: 0.75rem;
+  box-shadow: 0 0 0 1px var(--rim), 0 1px 2px oklch(0 0 0 / 6%), 0 10px 30px -16px oklch(0 0 0 / 40%);
+  @media (width < 48rem) { margin: 0; border-radius: 0.75rem 0.75rem 0 0; }
+}
+/*
+  What you work in lets a little of what is behind through as well. A solid black sheet on glass looked like a hole. `--background` is what
+  covers something else in there, such as the head of a table, in the tone the sheet has on average.
+*/
+.dark.glass .glass-work {
+  --background: oklch(calc(0.23 + 0.045 * var(--clear)) 0.013 280); --card: oklch(1 0 0 / 3.5%); --muted: oklch(1 0 0 / 7%); --accent: oklch(1 0 0 / 8%); --secondary: oklch(1 0 0 / 8%);
+  --border: oklch(1 0 0 / 10%); --input: oklch(1 0 0 / 14%);
+  --foreground: oklch(0.985 0.001 286.4); --muted-foreground: oklch(calc(0.76 + 0.06 * var(--clear)) 0.012 286);
+  --brand: oklch(calc(0.69 + 0.075 * var(--clear)) calc(0.155 - 0.035 * var(--clear)) 255); --destructive: oklch(calc(0.72 + 0.065 * var(--clear)) 0.135 22); --success: oklch(calc(0.73 + 0.05 * var(--clear)) 0.145 155);
+}
+/* Boxes and columns in there are as see-through as the rest. What lies over something keeps covering it, and what is held by the mouse. */
+.dark.glass .glass-work .bg-background:not(.absolute, .sticky, .z-10, .rounded-full, button, input, textarea) { background: none; &.border { background: var(--card); } }
+.dark.glass .glass-work .gap-px.bg-border { background: var(--card); > * { box-shadow: 1px 0 var(--border), 0 1px var(--border); } }
+.glass .glass-work .cursor-grabbing.bg-card { background: var(--float); }
+.dark.glass .glass-work .cursor-grabbing.bg-card { background: oklch(0.31 0.012 283); }
+.glass .react-flow { --xy-background-color: transparent; .react-flow__attribution a { color: var(--muted-foreground); } }
+/* What stays in place while the rest scrolls covers it only while it does. */
+@supports (container-type: scroll-state) {
+  .glass .sticky:is(.bg-background, .bg-card) {
+    container-type: scroll-state; background: none;
+    &:not(thead, tfoot)::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--background); opacity: 0; transition: opacity 120ms; }
+    :is(th, td) { transition: background-color 120ms; }
+  }
+  @container scroll-state((stuck: top) or (stuck: bottom) or (stuck: left)) {
+    .glass .sticky:is(.bg-background, .bg-card):not(thead, tfoot)::before { opacity: 1; }
+    .glass :is(thead, tfoot).sticky:is(.bg-background, .bg-card) :is(th, td) { background: var(--background); }
+  }
+}
+/* Rows and heads of tables only cover something once the table is scrolled. */
+.glass .glass-work [data-table]:not([data-across]) { --rest: transparent; }
+.glass .glass-work [data-table]:not([data-across], [data-down]) { --head: transparent; }
+/* Nothing to its left keeps it off the edge of the window. */
+.glass [data-slot='sidebar'][data-state='collapsed'] ~ * .glass-work { margin-left: 0.5rem; }
+
+/*
+  One look turns into another in a soft fade of everything at once (lib/look.ts). What lies behind the app's window cannot fade, so it changes
+  halfway, while a tone in between covers it.
+*/
+::view-transition { pointer-events: none; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 450ms; animation-timing-function: ease-in-out; }
+[data-behind='changes']::view-transition { animation: look-cover 450ms ease-in-out both; }
+[data-behind='stays'] { body { background: none; } #root { background: var(--background); } }
+@keyframes look-cover { 35%, 65% { background: #7c7c82; } }
+
+/* What moves along with the mouse stays solid. */
+.glass :is(.bg-popover, .bg-popover\/95, [data-slot='dialog-content'], [data-slot='alert-dialog-content'], [data-slot='sheet-content']):not(.cursor-grabbing) {
+  --background: var(--float); --popover: var(--float); --muted-foreground: oklch(0.44 0.014 285.9); --destructive: oklch(0.5 0.2 27.3);
+  background: color-mix(in oklab, var(--float) var(--float-clear), transparent); backdrop-filter: var(--float-behind);
+  border-color: var(--lit) transparent transparent; box-shadow: 0 0 0 1px var(--rim), 0 2px 6px oklch(0 0 0 / 8%), 0 18px 50px -14px var(--cast);
+}
+.dark.glass :is(.bg-popover, .bg-popover\/95, [data-slot='dialog-content'], [data-slot='alert-dialog-content'], [data-slot='sheet-content']) { --muted-foreground: oklch(0.77 0.012 286); --destructive: oklch(0.775 0.13 22); --brand: oklch(calc(0.69 + 0.065 * var(--clear)) 0.13 255); --success: oklch(0.77 0.14 155); }
+.glass [data-sonner-toast][data-styled='true'] { background: color-mix(in oklab, var(--float) var(--float-clear), transparent); backdrop-filter: var(--float-behind); border-color: var(--lit) transparent transparent; box-shadow: 0 0 0 1px var(--rim), 0 2px 6px oklch(0 0 0 / 8%), 0 18px 50px -14px var(--cast); }
+.glass [data-slot='command'] { background: none !important; backdrop-filter: none !important; box-shadow: none !important; }
+.glass :is([data-slot='dialog-overlay'], [data-slot='alert-dialog-overlay'], [data-slot='sheet-overlay']) { background: var(--veil); }
+/* A side sheet lies on the window like everything else, with the pane around it. No higher than the buttons in the top row, or they would peek out. */
+@media (width >= 40rem) {
+  .glass [data-slot='sheet-content']:is([data-side='left'], [data-side='right']) { height: calc(100% - 0.625rem); margin: 0.3125rem; border-width: 1px 0 0; border-radius: 0.875rem; --tw-exit-translate-x: calc(100% + 1rem) !important; }
+}
+/* Lying over the screen instead of next to it, they are glass of their own. */
+.glass [data-sidebar='sidebar'][data-mobile='true'] { background: color-mix(in oklab, var(--float) var(--float-clear), transparent); backdrop-filter: var(--float-behind); }
+@media (width < 64rem) { .glass aside[aria-label='Ask AI'] { background: color-mix(in oklab, var(--float) var(--float-clear), transparent); backdrop-filter: var(--float-behind); } }

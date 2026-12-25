@@ -1,0 +1,250 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { desc } from 'drizzle-orm'
+import type { FoundCrm, Keep, Project, ProjectList, ProjectLook, SupabaseStatus } from '../../shared/sync.ts'
+import { claudeStatus } from '../ai/client.ts'
+import { db, sqlite, syncConflicts, syncFiles } from '../db/index.ts'
+import { DATA } from '../db/update.ts'
+import { changed, tabsOpen } from '../lib/bus.ts'
+import { duty } from '../lib/duty.ts'
+import { AppError } from '../lib/errors.ts'
+import { ROOT } from '../lib/paths.ts'
+import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
+import { ownUrl } from '../providers/cloud.ts'
+import { accountIds, inAccount, mainAccount, state } from '../providers/google-auth.ts'
+import { choiceOf, inOrder } from '../providers/twilio-setup.ts'
+import { phone } from '../providers/twilio.ts'
+import { notify } from './activity.ts'
+import { holderIsOlder, isWaitedFor, mine, missingHere, resetDuty, startOfDay, theHolder, thisComputer, want, workHere, workState } from '../sync/duty.ts'
+import { forgetAttempt } from '../sync/convert.ts'
+import { forgetLive, live, logEverything, startEngine, syncIdle, syncNow, waiting } from '../sync/engine.ts'
+import { filesTooBig, filesWaiting } from '../sync/files.ts'
+import { access, link, RENEW, saveLink, SECRET, setLink, setStandby } from '../sync/state.ts'
+import { cleanToken, createProject, listProjects, lookInside, NEWER, newSecret, PUBLIC_BUCKET, rpc, setUp, SupabaseError, TAKEN, TOKEN_PAGE, VERSION, wholeSetup, type About, type Access } from '../sync/supabase.ts'
+import { partsOf, stopWatching, tableOf, TABLES, watchChanges, type Wire } from '../sync/tables.ts'
+
+mine.reach = () => {
+  const ids = accountIds()
+  return { phone: phone.connected() ? phone.from() : null, phones: inOrder().map(choiceOf), mail: Object.fromEntries(ids.map(id => [id, inAccount(id, state).email ?? 'a mailbox'])), everyday: mainAccount(), page: ownUrl(), claude: claudeStatus().connected }
+}
+
+mine.tookOver = (from, missing, asked, older) => {
+  // Practice mode would quietly swallow what used to go out for real.
+  if (missing.some(m => m !== 'AI' && m !== 'Cloudflare')) setSetting('practice_mode', false)
+  const list = new Intl.ListFormat('en').format(missing), who = from ?? 'The other computer'
+  if (missing.length) notify(`Connect ${list} on ${thisComputer()}`, { body: `${who} did the sending until now. Sign-ins stay on the computer they were made on, so this one needs its own.`, link: '/settings/connections' })
+  else if (!asked) notify(`${thisComputer()} now does the sending and the automations`, { body: older ? `${who} still has an older version of the CRM. Update it too, and you can use it again.` : `${who} has not been heard from for a while.`, link: '/settings/connections#supabase' })
+}
+
+export function startSync() {
+  startOfDay()
+  startEngine(tabsOpen)
+}
+
+/** Before the CRM closes: what was just changed goes up, if there is time. If not, it does so at the next start. */
+export const lastSync = () => (link() && !live.trouble ? syncNow().catch(() => {}) : Promise.resolve())
+
+// ---- Connecting ----
+
+const dashboard = (ref: string, page = '') => `https://supabase.com/dashboard/project/${ref}${page}`
+const paused = (ref: string) => new AppError('This project is paused. Open it in Supabase and choose Restore. It takes a few minutes until it can be used.', { status: 409, code: 'paused', data: { url: dashboard(ref) } })
+
+export const projects = async (token: string): Promise<ProjectList> => listProjects(cleanToken(token))
+export const newProject = async (input: { token: string; name: string; organization: string; region: 'americas' | 'emea' | 'apac' }): Promise<Project> => createProject(cleanToken(input.token), input)
+
+const foundIn = (about: About | null): FoundCrm | null => about && about.rows > 0 ? { people: about.people, rows: about.rows, computers: about.computers, lastUsedAt: about.computers[0]?.seenAt ?? null } : null
+async function inspect(token: string, ref: string) {
+  const project = (await listProjects(token)).projects.find(p => p.ref === ref)
+  if (!project) throw new AppError('This project is not in your account any more. Pick another one.', { status: 404, code: 'not_found' })
+  if (project.state === 'paused') throw paused(ref)
+  if (project.state !== 'ready') throw new AppError(project.state === 'starting' ? 'This project is still starting. Try again in a minute.' : 'Something is wrong with this project. Open it in Supabase to see what.', { status: 409, code: project.state, data: { url: dashboard(ref) } })
+  const { taken, about, openBucket } = await lookInside(token, ref)
+  if (taken) throw new AppError(TAKEN, { status: 409, code: 'taken' })
+  if (about && (about.version > VERSION || (about.data ?? 0) > DATA)) throw new AppError(NEWER, { status: 409, code: 'newer' })
+  if (openBucket) throw new AppError(PUBLIC_BUCKET, { status: 409, code: 'taken' })
+  return { project, about }
+}
+/** What is in a project, and what would be made. Changes nothing. */
+export async function look(token: string, ref: string): Promise<ProjectLook> {
+  const { about } = await inspect(cleanToken(token), ref)
+  return { tables: TABLES.map(t => t.name), found: foundIn(about) }
+}
+export const setupText = () => wholeSetup()
+
+const hasCrm = (found: FoundCrm) => new AppError('There is a CRM in this project already. Choose which one to keep.', { status: 409, code: 'has_crm', data: found })
+let connecting = false
+export async function connect(input: { token: string; ref: string; keep?: Keep }): Promise<SupabaseStatus> {
+  if (link()) throw new AppError('Disconnect the project that is connected now first')
+  if (connecting) throw new AppError('It is being connected already', { status: 409, code: 'busy' })
+  connecting = true
+  try {
+    const token = cleanToken(input.token), { project, about } = await inspect(token, input.ref), found = foundIn(about)
+    if (found && !input.keep) throw hasCrm(found)
+    // The token is used for this and forgotten. Only the project's own secret key is kept.
+    await begin(await setUpHere(token, input.ref), project, found ? input.keep! : 'mine')
+    return status()
+  } finally { connecting = false }
+}
+/** This computer keeps a key of its own to renew the functions in there later, so an update never asks for a token again. */
+async function setUpHere(token: string, ref: string): Promise<Access> {
+  const secret = getSetting<string>(RENEW) ?? newSecret(), to = await setUp(token, ref, secret)
+  setSecret(RENEW, secret)
+  return to
+}
+async function begin(to: Access, project: Pick<Project, 'name' | 'organization'>, keep: Keep) {
+  // Coming back under a new name. The old one must not stay behind as the computer that does the work.
+  const before = link()
+  if (before) await rpc(to, 'sync_leave', { device: before.device })
+  let about = await rpc<About>(to, 'sync_about', undefined)
+  if (keep === 'mine' && about.rows) { await rpc(to, 'sync_reset', {}); about = await rpc<About>(to, 'sync_about', undefined) }
+  setSecret(SECRET, to.key)
+  db.delete(syncFiles).run()
+  setStandby(false)
+  forgetAttempt()
+  setLink({
+    ref: to.ref, name: project.name, organization: project.organization, device: randomUUID(), epoch: about.epoch, after: 0, pushNo: 0, offset: 0,
+    // With its own data it goes on working all along. With someone else's, it asks first who does the work there.
+    ...(keep === 'mine' ? { phase: 'up' as const, total: 0, mine: true, alone: true } : { phase: 'down' as const, total: about.rows, mine: false, alone: false }),
+  })
+  watchChanges()
+  if (keep === 'mine') saveLink({ total: logEverything() })
+  resetDuty()
+  forgetLive()
+  changed('supabase', 'connections')
+  syncNow().catch(err => console.error('[supabase]', err))
+}
+/** A new token for the same project: for a key that was revoked, tables that were deleted or a newer version that needs more. */
+export async function renew(input: string): Promise<SupabaseStatus> {
+  const l = link()
+  if (!l) throw new AppError('Connect a project first')
+  const token = cleanToken(input)
+  await inspect(token, l.ref)
+  const to = await setUpHere(token, l.ref), about = await rpc<About>(to, 'sync_about', undefined)
+  setSecret(SECRET, to.key)
+  forgetLive()
+  if (about.epoch !== l.epoch) {
+    if (!about.rows) await begin(to, l, 'mine')
+    else saveLink({ apart: 'replaced', mine: false })
+  } else { saveLink({ check: true }); await syncNow().catch(err => console.error('[supabase]', err)) }
+  changed('supabase', 'connections')
+  return status()
+}
+/** The two sides have drifted apart, and only the owner can say which one is right. */
+export async function choose(keep: Keep): Promise<SupabaseStatus> {
+  const l = link(), to = access()
+  if (!l || !to) throw new AppError('Connect a project first')
+  await syncIdle()
+  try { await begin(to, l, keep) } catch (err) { throw err instanceof SupabaseError ? plain(err) : err }
+  return status()
+}
+const plain = (err: SupabaseError) => (/crm_newer/.test(err.message) ? new AppError(NEWER, { status: 409, code: 'newer' }) : new AppError(err.kind === 'offline' || err.kind === 'unknown_host' ? 'Could not reach Supabase. Check your internet connection and try again.' : 'Supabase does not answer properly right now. Try again in a minute.', { status: 502, code: 'supabase' }))
+export async function compare(): Promise<FoundCrm | null> {
+  const to = access()
+  if (!to) throw new AppError('Connect a project first')
+  try { return foundIn(await rpc<About>(to, 'sync_about', undefined)) } catch (err) { throw err instanceof SupabaseError ? plain(err) : err }
+}
+
+/** Everything stays where it is, on both sides. */
+export async function disconnect(): Promise<SupabaseStatus> {
+  const l = link(), to = access()
+  if (!l) return status()
+  if (to && !l.apart && l.phase !== 'down') {
+    // What was changed in the last seconds goes along, if Supabase answers.
+    if (l.phase === 'live' && !live.trouble) await Promise.race([syncNow().catch(() => {}), new Promise(resolve => setTimeout(resolve, 8_000).unref())])
+    await rpc(to, 'sync_leave', { device: l.device, secret: getSetting(RENEW) }).catch(() => {})
+  }
+  // Without this, both copies would send the same follow-ups.
+  setStandby(!link()!.alone || l.apart === 'replaced')
+  setLink(null)
+  removeSetting(SECRET)
+  removeSetting(RENEW)
+  forgetAttempt()
+  stopWatching()
+  db.delete(syncFiles).run()
+  resetDuty()
+  forgetLive()
+  changed('supabase', 'connections')
+  return status()
+}
+
+/** `yes` false takes the wish back. */
+export async function workOnThis(yes: boolean): Promise<SupabaseStatus> {
+  if (live.trouble === 'outdated') throw new AppError('Update the CRM on this computer first')
+  if (!link()) workHere()
+  else { want(yes); await syncNow().catch(err => console.error('[supabase]', err)) }
+  return status()
+}
+export async function syncByHand(): Promise<SupabaseStatus> { live.misses = live.failedAt = 0; await syncNow().catch(err => console.error('[supabase]', err)); return status() }
+
+// ---- How it is going ----
+
+function problem(): SupabaseStatus['problem'] {
+  const l = link()
+  if (!l) return null
+  if (l.apart) return { fix: 'choose', message: l.apart === 'replaced' ? 'Another computer put its own data in this project, so nothing is kept in step here any more. Choose which data to go on with.' : 'This computer and Supabase no longer fit together. One of them was set back to an earlier day, so nothing is kept in step until you choose which data to go on with.' }
+  if (!access()) return { fix: 'token', message: 'The saved key for Supabase cannot be read any more. Paste a new token.' }
+  const url = dashboard(l.ref)
+  switch (live.trouble) {
+    case 'paused': return { fix: 'open', url, message: 'Your Supabase project is paused. Free projects pause after a week without use. Open it and choose Restore, and everything goes on by itself.' }
+    case 'restricted': return { fix: 'open', url: 'https://supabase.com/dashboard/org/_/usage', message: 'Supabase has limited this project, because it went over its plan or a bill is open.' }
+    case 'full': return { fix: 'open', url, message: 'Your Supabase project is full, so nothing new can be saved there. The free plan holds 500 MB.' }
+    case 'key': return { fix: 'token', message: 'Supabase does not accept the saved key any more. Paste a new token.' }
+    case 'tables': return { fix: 'token', message: 'The CRM\'s tables are not in this project any more. Paste a token and they are made again from what is on this computer.' }
+    case 'hidden': return { fix: 'token', message: 'The Data API of this project no longer answers for the CRM\'s tables. Paste a token and the CRM switches it back on.' }
+    case 'old': return { fix: 'token', message: 'This version of the CRM needs a small addition in Supabase. Paste a token once, and later updates do it by themselves. Until then nothing is kept in step, and nothing is lost.' }
+    case 'outdated': return { fix: 'update', command: UPDATE, message: `Update the CRM on this computer. Another one already uses a newer version, so this one no longer syncs, sends or runs automations. What you change here is kept and goes up after the update. ${HOW}` }
+    case 'stuck': return { fix: null, message: `The data in Supabase could not be brought up to this version of the CRM yet, so nothing is kept in step for now. Nothing is lost, ${REST()}. The CRM tries again every hour, or right away with "Sync now".` }
+    case 'no_room': return { fix: null, message: `The disk of this computer is full, so nothing is kept in step with Supabase for now. Make some room, then choose "Sync now". Nothing is lost, ${REST()}.` }
+    case 'unknown_host': return { fix: 'open', url: 'https://supabase.com/dashboard/projects', message: 'This project cannot be found. It may have been deleted. Your data is still on this computer.' }
+    case 'busy': case 'slow': case 'failed': return live.misses > 2 ? { fix: null, message: 'Supabase does not answer properly right now. The CRM keeps trying, and nothing is lost.' } : null
+    default: return isWaitedFor() ? { fix: 'update', command: UPDATE, message: `Update the CRM on this computer too. Another one has a newer version and waits for this one, because it does the sending. ${HOW}` } : waitsForOther()
+  }
+}
+/** By itself a computer works on. With others around, whoever sends has to know what they sent. */
+const REST = () => (duty.mine() ? 'and everything here works' : 'but messages and automations wait until then')
+/** The one that does the sending has not finished its part, and this one cannot or must not do that by itself. */
+function waitsForOther(): SupabaseStatus['problem'] {
+  const missing = missingHere(), other = theHolder()?.name
+  if (!live.update || link()!.mine || !other) return null
+  if (workState() === 'nobody') return { fix: 'other', message: `${other} has a part of this update to do, and was not heard from for a while. Start the CRM there, and update it if it still has the older version. If you do not use that computer any more, choose "Run it on this computer".` }
+  if (!holderIsOlder() || !missing.length) return null
+  return { fix: 'other', message: `Update the CRM on ${other} too. It does the sending, and ${new Intl.ListFormat('en').format(missing)} ${missing.length > 1 || missing[0].endsWith('s') ? 'are' : 'is'} not connected on this computer. Until then, what you change or send here waits.` }
+}
+/** The one step that updates it: with git when the folder came that way, a new download, or by itself in the desktop app. */
+const UPDATE = fs.existsSync(path.join(ROOT, '.git')) ? 'git pull' : undefined
+const HOW = process.env.CRM_APP ? 'Go to Settings > Data and click "Check for updates".' : UPDATE ? 'Run "git pull" in the folder of the CRM, then close the CRM and start it again.' : 'Download the new version, move your data folder into it, and start the CRM from there.'
+/** What is going on while Supabase is not at this version yet. Nobody hears of it when it is over within a moment. */
+function updating(): SupabaseStatus['update'] {
+  if (!live.update || live.trouble || Date.now() - live.update.since < 2_000 || waitsForOther()) return null
+  const other = theHolder()?.name ?? 'Another computer'
+  if (live.update.share !== null) return { text: 'Bringing Supabase up to date', share: live.update.share }
+  if (!holderIsOlder()) return { text: link()!.mine ? 'Bringing Supabase up to date' : `${other} is bringing Supabase up to date`, share: null }
+  return { text: `Waiting for ${other} to finish what it is doing`, share: null }
+}
+
+const KINDS: Record<string, string> = {
+  companies: 'Company', contacts: 'Contact', opportunities: 'Opportunity', messages: 'Message', notes: 'Note', tasks: 'Task', appointments: 'Appointment', calendars: 'Calendar', tags: 'Tag', custom_fields: 'Field', custom_values: 'Custom value', settings: 'Setting',
+  templates: 'Template', workflows: 'Automation', workflow_people: 'Person in an automation', agents: 'Agent', dashboards: 'Dashboard', knowledge: 'Knowledge', files: 'File', smart_lists: 'List', pipelines: 'Pipeline', stages: 'Stage', mailboxes: 'Mailbox',
+}
+const kindOf = (table: string) => KINDS[table] ?? table.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
+const nameOf = (r: Wire) => String([r.first_name, r.last_name].filter(Boolean).join(' ') || r.name || r.title || r.subject || r.email || r.value || r.body || r.key || '').slice(0, 120)
+const LINKS: Record<string, (r: Wire) => string> = { contacts: r => `/contacts/${r.id}`, companies: r => `/companies/${r.id}`, opportunities: r => `/opportunities?open=${r.id}`, tasks: r => `/tasks?open=${r.id}`, notes: r => (r.contact_id ? `/contacts/${r.contact_id}` : ''), workflows: r => `/workflows/${r.id}`, agents: r => `/agents/${r.id}` }
+
+export function status(): SupabaseStatus {
+  const l = link(), held = l ? sqlite.prepare('select tbl, pk, max(error) error from sync_log where held_until is not null and error is not null group by tbl, pk limit 20').all() as { tbl: string; pk: string; error: string }[] : [], who = theHolder(), left = l ? waiting() : 0
+  return {
+    project: l && { ref: l.ref, name: l.name, organization: l.organization, tablesUrl: dashboard(l.ref, '/editor?schema=crm') },
+    phase: l?.phase ?? null,
+    progress: l?.phase === 'up' ? { done: Math.max(0, l.total - left), total: l.total } : l?.phase === 'down' ? { done: Math.min(live.arrived, l.total), total: l.total } : null,
+    update: updating(), lastSyncAt: live.lastSyncAt, waiting: left, offline: live.trouble === 'offline', problem: problem(),
+    refused: held.map(h => {
+      const t = tableOf.get(h.tbl), row = t && sqlite.prepare(`select * from "${t.name}" where ${t.pk.map(c => `"${c}" = @${c}`).join(' and ')}`).get(partsOf(t, h.pk)) as Wire | undefined
+      return { table: kindOf(h.tbl), name: row ? nameOf(row) : '', error: h.error }
+    }),
+    files: l ? { waiting: filesWaiting(), tooBig: filesTooBig() } : { waiting: 0, tooBig: [] },
+    conflicts: l ? db.select().from(syncConflicts).orderBy(desc(syncConflicts.createdAt)).limit(20).all().map(c => ({ id: c.id, kind: kindOf(c.tbl), name: nameOf(c.lost), why: c.why, at: c.createdAt, link: LINKS[c.tbl]?.(c.lost) || null })) : [],
+    work: { state: workState(), computer: who?.name ?? null, seenAt: who?.seenAt ?? null, missing: missingHere(), unsure: who?.unsure ?? false, alone: l?.alone ?? true },
+    thisComputer: thisComputer(), tokenUrl: TOKEN_PAGE,
+  }
+}

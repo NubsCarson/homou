@@ -1,0 +1,72 @@
+# Contributing
+
+Thanks for helping. Small, focused changes are the easiest to say yes to. For anything big, open an issue first so nobody builds the wrong thing.
+
+## Start
+You need Node 24 or newer.
+
+```
+npm install
+npm run dev        # http://localhost:4748, reloads when you change something
+```
+
+Work in a throwaway copy, never in the data you use every day:
+
+```
+CRM_DATA_DIR=data-test CRM_PORT=4757 CRM_WEB_PORT=4758 npm run dev
+```
+
+A new copy starts in practice mode, so nothing is sent. "Look around with sample data" in the setup gives you people to work with.
+
+## Before you open a pull request
+```
+npm run typecheck
+npm test
+npm run check:private
+npm run build
+```
+
+The same four run on every pull request. They need no accounts and no keys: `tests/` has stand-ins for Google, Twilio, Cloudflare and Supabase. No test may reach the internet.
+
+## Where things are
+Read `CLAUDE.md` first. It is short and holds the structure, the code rules and the design rules, for people and for AI alike. Then:
+
+- `logo/logo.svg`: the logo, and the only place where it is drawn. Run `npm run logo` after changing it.
+- `docs/api.md`: every route and who calls it.
+- `docs/DECISIONS.md`: what was decided and why. Add a line when you decide something.
+- `docs/SERVICES.md`: what we learned the hard way about Google, Twilio, Claude and the others.
+
+## Rules that matter most
+- The smallest change that does the job. No new dependency without a strong reason. If there is one, or a version changed, run `npm run notices`: people who get the app get the licence of everything in it.
+- Match the style around your change.
+- Something people will notice gets a line in `CHANGELOG.md`.
+- A fixed bug comes with a test that failed before.
+- Screens: try it at 1280 and 390 pixels wide, in light and dark. Put a screenshot in the pull request.
+- Everything that leaves the CRM goes through `sendMessage`. What an agent may do is decided in `decide()`, not in its prompt.
+
+## Adding a connection
+One entry in `TOPICS` in `shared/connections.ts`, under what people want it for. The Connections page, the first-time setup, Home and the search show it from there. The types then point to the rest: its logo in `web/src/components/app/brand-logo.tsx`, what is inside its card in `web/src/features/settings/connections.tsx`, how it is doing and what "Test it" does in `server/services/connection-tests.ts`, and whether it is connected in `server/services/setup.ts`.
+
+An AI company is the one exception: it is an entry in `shared/models.ts`, and the topic takes it from there. How to talk to it is in `server/ai/providers/`, its models and prices are in `server/ai/catalog.ts`.
+
+`more: true` folds it away until somebody connects it, for the ones few people need. A topic only exists once something in it works.
+
+## Changing the database
+Everybody gets your change by themselves with the update: the database on their computer, their Supabase, and every other computer on it. Nobody runs SQL by hand. What you do:
+
+1. Change `server/db/schema.ts` and run `npm run db:generate`. Records to convert? Add the SQL for it at the end of the new file in `server/db/migrations`. Too much for SQL? A line `SELECT in_code('name');` runs a function from `IN_CODE` in `server/db/update.ts` at that place, inside the same transaction. The rules below count for it too.
+2. Run `npm test` once. It writes `tests/versions/<your migration>.json`. Commit that too.
+
+That is all. `tests/updates.test.ts` takes a full database and a full Supabase of every earlier version through your change and compares every record. It also fails when a step is missing, and says which.
+
+- The same migration runs on several computers and on a copy of what is in Supabase. It has to come out the same everywhere: no `random()`, no current time, no `rowid`. Work ids and times out from what is in the records.
+- Renaming and dropping is fine. Never change a primary key, and never edit a migration that is already out: write another one.
+- Another name for a table is `ALTER TABLE ... RENAME TO`. Then what a computer changed while it was away still goes up. Moving records over with `INSERT ... SELECT` and `DROP TABLE` loses exactly that.
+- Records you make from others need a foreign key to them. Otherwise they come back from a computer that had not heard yet that the others were deleted.
+- Changed `server/sync/setup.sql`? Raise `VERSION` in `server/sync/supabase.ts`, and connected projects get it by themselves.
+- A table or column that should stay on the computer goes on the lists at the top of `server/sync/tables.ts`.
+
+## Nothing private
+Use made-up people everywhere, also in tests and screenshots: `name@example.com`, `(415) 555-0123`, keys with "example" in them. `npm run check:private` looks for real-looking addresses, numbers, keys and folder names, and for your own name.
+
+It cannot look into pictures or into old commits. Check those yourself.

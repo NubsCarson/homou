@@ -1,0 +1,77 @@
+import { Download, Mail, MessageSquare, Phone, ShieldCheck, Tag, Trash2, UserRoundCheck, X, Zap } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { TagPicker } from '@/components/app/tags'
+import { ConsentForList } from '@/features/settings/registration/consent-list'
+import { StartFromContacts } from '@/features/phone/start-calling'
+import { AddPeopleDialog } from '@/features/workflows/add-people'
+import { api, showError } from '@/lib/api'
+import { plural } from '@/lib/format'
+import { queryClient, useTags } from '@/lib/queries'
+import { moveToLeads, useDeleteContacts } from './data'
+import { MessageManyDialog } from './message-many'
+import { exportContacts } from './export'
+
+/** Floats over the bottom of a list while something in it is ticked. `children` are the things to do. */
+export function SelectionBar({ label, count, total, onSelectAll, onClear, children }: { label: string; count: number; total: number; onSelectAll: () => void; onClear: () => void; children: ReactNode }) {
+  return (
+    <>
+      {/* Toasts sit above the bar instead of on top of its buttons. */}
+      <style>{'[data-sonner-toaster] { --offset-bottom: 5rem !important; --mobile-offset-bottom: 5rem !important }'}</style>
+      <div role="toolbar" aria-label={label} className="absolute inset-x-3 bottom-4 z-30 mx-auto flex w-fit max-w-[calc(100%-1.5rem)] items-center gap-0.5 overflow-x-auto rounded-xl border bg-popover p-1.5 shadow-lg [scrollbar-width:none] [&>*]:shrink-0">
+        <Button variant="ghost" size="icon-sm" aria-label="Clear selection" title="Clear selection" onClick={onClear}><X /></Button>
+        <span className="pr-2 font-medium tabular-nums">{count.toLocaleString()} selected</span>
+        {count < total && <Button variant="ghost" size="sm" className="text-brand" onClick={onSelectAll}>Select all {total.toLocaleString()}</Button>}
+        <span className="mx-1 h-5 w-px bg-border" />
+        {children}
+      </div>
+    </>
+  )
+}
+/** What you can do to everyone who is ticked. */
+export function BulkBar({ ids, total, cold, onSelectAll, onClear }: { ids: string[]; total: number; /** Some of them are cold leads. */ cold: boolean; onSelectAll: () => void; onClear: () => void }) {
+  const { data: tags = [] } = useTags()
+  const [agreed, setAgreed] = useState(false)
+  const [message, setMessage] = useState<{ channel: 'sms' | 'email'; open: boolean }>({ channel: 'sms', open: false })
+  const [joining, setJoining] = useState(false), [calling, setCalling] = useState(false), remove = useDeleteContacts()
+  const setTag = async (tagId: string, on: boolean) => {
+    const change = (who: string[], add: boolean) => api.post<{ changed: string[] }>('/contacts/tags', { ids: who, [add ? 'add' : 'remove']: [tagId] })
+    // A few thousand people take a couple of seconds.
+    const id = ids.length > 500 ? toast.loading(`Updating ${plural(ids.length, 'person', 'people')}`) : undefined
+    try {
+      const { changed } = await change(ids, on)
+      const name = queryClient.getQueryData<typeof tags>(['tags'])?.find(t => t.id === tagId)?.name ?? 'Tag'
+      if (!changed.length) return void toast(on ? `They all have "${name}" already` : `None of them has "${name}"`, { id })
+      const undo = () => { const going = change(changed, !on); if (changed.length > 500) toast.promise(going, { loading: 'Taking it back', success: 'Taken back' }); going.catch(showError) }
+      toast.success(`"${name}" ${on ? 'added to' : 'removed from'} ${plural(changed.length, 'person', 'people')}`, { id, action: { label: 'Undo', onClick: undo } })
+    } catch (err) { toast.dismiss(id); showError(err) }
+  }
+  return (
+    <>
+      <SelectionBar label="Actions for the selected people" count={ids.length} total={total} onSelectAll={onSelectAll} onClear={onClear}>
+        {cold && <Button variant="ghost" size="sm" onClick={() => void moveToLeads(ids).then(onClear)}><UserRoundCheck />Move to leads</Button>}
+        <TagPicker value={[]} onChange={([id]) => void setTag(id, true)}><Button variant="ghost" size="sm"><Tag />Add tag</Button></TagPicker>
+        <Popover>
+          <PopoverTrigger asChild><Button variant="ghost" size="sm">Remove tag</Button></PopoverTrigger>
+          <PopoverContent className="w-60 p-0">
+            <Command><CommandInput placeholder="Find a tag" /><CommandList><CommandEmpty>No tags</CommandEmpty><CommandGroup>{tags.filter(t => t.contactCount).map(t => <CommandItem key={t.id} value={t.name} onSelect={() => void setTag(t.id, false)}><span className="size-2 rounded-full" style={{ background: t.color }} /><span className="truncate">{t.name}</span></CommandItem>)}</CommandGroup></CommandList></Command>
+          </PopoverContent>
+        </Popover>
+        <Button variant="ghost" size="sm" onClick={() => setJoining(true)}><Zap />Add to automation</Button>
+        <Button variant="ghost" size="sm" onClick={() => setMessage({ channel: 'sms', open: true })}><MessageSquare />Text</Button>
+        <Button variant="ghost" size="sm" onClick={() => setMessage({ channel: 'email', open: true })}><Mail />Email</Button>
+        <Button variant="ghost" size="sm" title="One after another" onClick={() => setCalling(true)}><Phone />Call</Button>
+        <Button variant="ghost" size="icon-sm" aria-label="They agreed to texts" title="They agreed to texts" onClick={() => setAgreed(true)}><ShieldCheck /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Export" title="Export" onClick={() => void exportContacts(ids)}><Download /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Delete" title="Delete" className="text-destructive hover:text-destructive" onClick={() => void remove({ ids }).then(ok => { if (ok) onClear() })}><Trash2 /></Button>
+      </SelectionBar>
+      <AddPeopleDialog contactIds={ids} open={joining} onOpenChange={setJoining} />
+      <StartFromContacts ids={ids} open={calling} onOpenChange={setCalling} />
+      <ConsentForList ids={ids} open={agreed} onOpenChange={setAgreed} />
+      <MessageManyDialog channel={message.channel} ids={ids} open={message.open} onOpenChange={open => setMessage(m => ({ ...m, open }))} />
+    </>
+  )
+}

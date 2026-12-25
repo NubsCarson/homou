@@ -1,0 +1,99 @@
+/*
+  The opening lies over the app, which is there from the first question on. What the film has not come to yet is dark, what it has shown waits at a
+  quarter of its light, and at the end only the lights go on. `data-opening` is there while it runs, `data-lit` says what is lit, and with
+  `data-far` one looks at the whole app from further away.
+*/
+:root { --glide: cubic-bezier(.16, 1, .3, 1); --rest: .28 }
+
+[data-opening=film]:not([data-far]) {
+  [data-slot=sidebar-container], [data-slot=sidebar-footer], [data-slot=sidebar-inset] > div > header { border-color: transparent }
+  :where([data-film=mark], [data-film=name], [data-film=hello], [data-slot=sidebar-inner] [data-slot=sidebar-menu-item], [data-slot=sidebar-header] button, [data-slot=sidebar-footer] > *, [data-slot=sidebar-inset] > div > header > *, [data-ask-button], [data-film=home] > :not(header), [data-film=home] > header > :not([data-film=hello]), [data-film=home] section, [data-film=home] section li) {
+    /* Light goes quickly and comes slowly. */
+    opacity: 0; transition: opacity .3s ease-out;
+  }
+  /* They light up by themselves, so what holds them does not count twice. */
+  [data-slot=sidebar-footer] > [data-slot=sidebar-menu] { opacity: 1 }
+}
+[data-opening=film]:not([data-far]) {
+  &[data-lit~=hello] [data-film=hello], &[data-lit~=name] [data-film=name] { opacity: var(--rest); transition: opacity .9s var(--glide) }
+  &[data-lit~=menu] [data-slot=sidebar-inner] [data-slot=sidebar-menu-item] { opacity: var(--rest); transition: opacity .9s var(--glide) calc(var(--i, 0) * 12ms) }
+  &[data-lit~=menu] [data-slot=sidebar-inner] [data-slot=sidebar-menu-item][data-near] { opacity: .75; transition-delay: 0s }
+}
+/* The light behind the curtain falls on the menu, and as it goes the room is dark again. */
+[data-opening=film][data-glimpse]:not([data-far]) :is([data-slot=sidebar-inner] [data-slot=sidebar-menu-item], [data-slot=sidebar-header] button) { opacity: .2; transition: none }
+[data-opening=film][data-glimpse=gone]:not([data-far]) :is([data-slot=sidebar-inner] [data-slot=sidebar-menu-item], [data-slot=sidebar-header] button) { opacity: 0; transition: opacity 1.1s ease-out }
+/* The light has landed in the logo, and from there the lights go on: `--far` says how far away something is, from 0 to 1. */
+[data-opening=film]:not([data-far])[data-lit~=all] {
+  :is([data-film=hello], [data-slot=sidebar-inner] [data-slot=sidebar-menu-item][data-slot], [data-slot=sidebar-header] button, [data-slot=sidebar-footer] > *, [data-slot=sidebar-inset] > div > header > *, [data-ask-button], [data-film=home] > :not(header), [data-film=home] > header > :not([data-film=hello]), [data-film=home] section, [data-film=home] section li) {
+    opacity: 1; transition: opacity calc(.8s * var(--pace, 1)) cubic-bezier(.3, 0, .3, 1) calc(var(--far, 0) * .9s * var(--pace, 1));
+  }
+  /* What holds the sections is not there to be seen. */
+  [data-film=home] > :has(section) { transition: none !important }
+}
+[data-opening=film][data-landed] :is([data-film=mark], [data-film=name]) { opacity: 1 !important; transition: none !important }
+/* What the film draws of the app before the app shows it itself. */
+[data-part=mark] { opacity: 0; transition: opacity .7s ease-out .3s, color 1.2s ease .15s }
+[data-part=edge] { transform: scaleY(0); transition: transform .9s var(--glide), opacity .6s .5s }
+[data-part=rule] { transition: transform .9s var(--glide), opacity .6s .5s }
+/* Beside the menu, as in the app, before the logo comes to where it was. */
+[data-lit~=mark] [data-part=rule] { transform: scaleX(var(--beside)) }
+[data-part=floor] { transition: opacity .5s .6s; animation: opening-floor .6s 1.3s backwards }
+@keyframes opening-floor { from { opacity: 0 } }
+[data-lit~=mark]:not([data-far]) [data-part=mark] { opacity: .5 }
+[data-lit~=edge]:not([data-far]) [data-part=edge] { transform: none }
+[data-lit~=mark][data-lands]:not([data-far]) [data-part=mark] { opacity: 1; transition: opacity calc(.9s * var(--pace, 1)) ease-in-out, color 1.2s ease .15s }
+[data-far] :is([data-part=mark], [data-part=edge], [data-part=rule], [data-part=floor]) { opacity: 0 !important; transition: opacity .12s }
+/* The steps of a connection need the whole height. */
+[data-stage]:has([data-panel]) ~ [data-row] { opacity: 0; pointer-events: none }
+
+/* Seen from further away everything is lit, once one has stepped back. */
+[data-opening=film][data-far] {
+  :is([data-film=mark], [data-film=name], [data-film=hello], [data-slot=sidebar-menu-item], [data-slot=sidebar-header] button, [data-slot=sidebar-footer] > *, [data-slot=sidebar-inset] > div > header > *, [data-ask-button], [data-film=home] > *, [data-film=home] > header > *) { transition: opacity .7s ease-out .25s }
+}
+
+/* The room that glass leaves around what one works in (web/src/index.css). */
+[data-opening=film][data-sheet] .glass-work { @media (width >= 48rem) { margin: 0 .5rem .5rem 0 } }
+
+/* Where one look is put in the place of another behind the black, nothing takes its time. */
+[data-opening=film][data-now] [data-slot=sidebar-wrapper] * { transition: none !important }
+
+/* Light and dark change into each other without a cut, and the film goes on moving above that. */
+[data-opening=film] {
+  &::view-transition { pointer-events: none }
+  /* The first picture of the new look takes a moment to draw, and the fade would be halfway when it is there. */
+  &::view-transition-old(root), &::view-transition-new(root) { animation-delay: .15s }
+  &[data-lit~=all]::view-transition-old(root), &[data-lit~=all]::view-transition-new(root) { animation-duration: 1.2s }
+  &::view-transition-old(film) { display: none }
+  &::view-transition-new(film) { animation: none }
+  &::view-transition-group(film) { animation: none }
+}
+[data-film-layer] { view-transition-name: film }
+
+/* The point: its light, the dot and the cursor. In the middle of a dot lies a brighter one, which goes when it turns into the dot of the logo. */
+[data-point] {
+  position: absolute; left: 0; top: 0; pointer-events: none;
+  & > div > div { will-change: opacity }
+  span, canvas { position: absolute; display: block }
+  [data-part=halo] { left: -120px; top: -120px; width: 240px; height: 240px;  transition: opacity .6s var(--glide) }
+  [data-dot] { left: -12px; top: -12px; width: 24px; height: 24px; border-radius: 50%; background: var(--brand); transform: scale(.25); transition: transform .45s var(--glide), opacity .25s }
+  [data-dot]::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(closest-side, #eaf2ff 25%, #9cc1ff 60%, #5b9bff); transition: opacity .5s .1s }
+  [data-dot][data-cool=yes]::after { opacity: 0 }
+  [data-bar] { left: -1.5px; top: -50px; width: 3px; height: 100px; border-radius: 1.5px; background: #6ea6ff; opacity: 0; transform: scaleY(.05); transition: transform .35s var(--glide), opacity .15s }
+  [data-breathe=yes] { animation: opening-breathe 2.4s ease-in-out var(--beat, 0s) infinite }
+  [data-breathe=blink] [data-bar] { animation: opening-blink 1.1s ease-in-out .5s infinite }
+}
+@keyframes opening-breathe { 0%, 100% { opacity: .62 } 50% { opacity: 1 } }
+@keyframes opening-blink { 0%, 45%, 100% { opacity: 1 } 65%, 85% { opacity: .2 } }
+
+/* Words that the light leaves behind. */
+[data-write] { display: inline-block; overflow: clip; overflow-clip-margin: 0; vertical-align: bottom; & > span { display: inline-block; white-space: pre } }
+
+@media (prefers-reduced-motion: reduce) {
+  /* Only the light changes. Everything else of these is there at once. */
+  [data-opening=film] :is([data-film], [data-slot], [data-part], [data-ask-button], [data-film=home] > *, [data-film=home] > header > *, [data-film=home] section, [data-film=home] section li, [data-point] span) { transition-property: opacity !important; transition-duration: .4s !important; transition-delay: 0s !important }
+  /* index.css gives everything a transition of no length, and then a place is only true one picture later. The light is aimed before that. */
+  [data-stage], [data-stage] * { transition-property: opacity, color !important }
+  [data-opening=film] [data-point] [data-breathe] { animation: none !important }
+  [data-opening=film]::view-transition-old(root), [data-opening=film]::view-transition-new(root) { animation-duration: .4s !important }
+}
+[data-opening=film] [data-sonner-toaster] { bottom: 4.5rem !important }

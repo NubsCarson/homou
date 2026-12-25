@@ -1,0 +1,132 @@
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { boxesOf, type MailboxView, type WorkflowPerson } from '../../shared/campaigns.ts'
+import type { Workflow } from '../../shared/types.ts'
+import { db, workflowPeople, workflowRuns } from '../db/index.ts'
+import { changed } from '../lib/bus.ts'
+import { AppError } from '../lib/errors.ts'
+import { getAccount } from '../lib/settings.ts'
+import { listMailboxes } from '../services/mailboxes.ts'
+import { freeAt, stopped } from '../services/protection.ts'
+import { minutesADay } from './plan.ts'
+import { findPerson, getWorkflow, GOING, setPerson } from './runs.ts'
+
+/** From which mailbox a person gets the emails of an automation. It is decided here and nowhere else. */
+
+/** A mailbox as one automation sees it. */
+export type Sender = {
+  id: string; email: string
+  /** It was picked, or has one of the tags. With none of either that is the main one. One that was taken out finishes the people it wrote to and gets nobody new. */
+  chosen: boolean
+  /** Why it cannot send, to follow after "which". Null when it can. */
+  why: string | null
+  /** Automation emails it may still send today. */
+  left: number
+  /** Part of today's emails that are out. */
+  used: number
+  freeAt: number
+  /** Emails a day, `day` days from now. */
+  room: (day: number) => number
+}
+/** Mailboxes were picked for it, one by one or by tag. A tag that no mailbox has any more is still a pick: then nothing goes out, and not from the main one either. */
+export const picksBoxes = ({ settings: { email } }: Pick<Workflow, 'settings'>) => !!(email?.mailboxes?.length || email?.mailboxTags?.length)
+/** Every mailbox, and what this automation may do with it. In practice there is always one. */
+export function listSenders(w: Pick<Workflow, 'settings' | 'practice'>, all: MailboxView[] = listMailboxes()): Map<string, Sender> {
+  const { sending, email } = w.settings, picked = boxesOf(email, all), day = sending ? minutesADay(sending) : 24 * 60
+  if (w.practice) {
+    const chosen = all.filter(m => picked.includes(m.id))
+    return new Map((chosen.length ? chosen : [{ id: 'main', email: getAccount().ownerEmail || 'practice' }]).map(m => [m.id, { id: m.id, email: m.email, chosen: true, why: null, left: Infinity, used: 0, freeAt: 0, room: () => 1000 }]))
+  }
+  return new Map(all.map((m): [string, Sender] => {
+    const gap = Math.max(m.gapMin + m.gapExtra / 2, sending ? (sending.gapMin ?? m.gapMin) + (sending.gapRandom ?? m.gapExtra) / 2 : 0), fits = day > 0 ? Math.floor(day / gap) + 1 : 0
+    return [m.id, {
+      id: m.id, email: m.email, chosen: picksBoxes(w) ? picked.includes(m.id) : m.main, why: stopped(m), left: Math.max(0, m.limitToday - m.sentToday), used: m.limitToday ? m.sentToday / m.limitToday : 1, freeAt: freeAt(m, sending),
+      room: day => Math.min(fits, m.rampUp ? Math.min(m.dailyLimit, m.limitToday + m.rampStep * (day - 1)) : m.dailyLimit),
+    }]
+  }))
+}
+
+// ---- Who takes the next person ----
+
+/**
+ * Hands out mailboxes one person after another. With shares the next one goes to whoever is furthest behind, so 50/30/20 is 5, 3 and 2 in every
+ * ten, and exact at every hundred. Only people who got an email or are still on their way count, so whoever drops out before leaves no hole.
+ * Without shares everybody gets the same.
+ */
+export function dealer(w: Workflow, among: string[]) {
+  const { shares, sharesSince = 0 } = w.settings.email ?? {}, share = (id: string) => (shares ? shares[id] ?? 0 : 1), all = among.filter(id => share(id) > 0), whole = all.reduce((n, id) => n + share(id), 0)
+  const have = new Map(db.all<{ id: string; n: number }>(sql`select p.mailbox_id id, count(*) n from workflow_people p left join workflow_runs r on r.id = p.run_id
+    where p.workflow_id = ${w.id} and p.mailbox_at >= ${sharesSince} and (p.first_email_at is not null or r.status in ('active', 'waiting')) group by 1`).map(r => [r.id, r.n]))
+  const has = (id: string) => have.get(id) ?? 0
+  return (): string | undefined => {
+    const next = all.reduce((n, id) => n + has(id), 0) + 1, behind = (id: string) => share(id) * next - whole * has(id)
+    const [to] = all.toSorted((a, b) => behind(b) - behind(a) || share(b) - share(a))
+    if (to) have.set(to, has(to) + 1)
+    return to
+  }
+}
+const give = (personId: string, mailboxId: string) => setPerson(personId, { mailboxId, mailboxAt: Date.now() })
+/**
+ * When someone gets in line for their first email. With set shares it is decided then, whether that mailbox is full or not. With no mailbox picked they
+ * hear from the one they know, or else from the main one. Otherwise whoever is free takes them.
+ */
+export function dealTo(w: Workflow, person: WorkflowPerson) {
+  if (person.mailboxId || w.practice) return
+  const all = listMailboxes(), picked = boxesOf(w.settings.email, all)
+  const to = !picksBoxes(w) ? knownTo(person.contactId, all) : w.settings.email?.shares ? dealer(w, picked)() : undefined
+  if (to) give(person.id, to)
+}
+/** The mailbox someone last wrote to, or else last heard from. Whoever is new hears from the main one. */
+function knownTo(contactId: string, all: MailboxView[]) {
+  const known = db.all<{ id: string }>(sql`select coalesce(mailbox_id, 'main') id from messages where contact_id = ${contactId} and channel = 'email' and provider = 'gmail' and status <> 'failed' order by direction = 'in' desc, created_at desc limit 50`).find(m => all.some(x => x.id === m.id))
+  return known?.id ?? all.find(m => m.main)?.id
+}
+/** With none picked an email goes out from the one they know or the main one, but not while the owner has that one switched off for automations. */
+export function switchedOff(contactId: string, picked?: string): string | null {
+  const all = listMailboxes(), id = picked ?? knownTo(contactId, all), m = all.find(x => x.id === id)
+  return m?.paused ? `${m.email}, which ${stopped(m)}` : null
+}
+/** Mailboxes or shares changed: whoever has not heard from theirs yet gets one anew, counted from now. Everyone else keeps theirs. */
+export function dealAgain(w: Workflow) {
+  const mine = and(eq(workflowPeople.workflowId, w.id), isNull(workflowPeople.firstEmailAt))
+  db.update(workflowPeople).set({ mailboxId: null, mailboxAt: null }).where(mine).run()
+  if (!w.settings.email?.shares) return
+  const next = dealer(w, boxesOf(w.settings.email, listMailboxes()))
+  for (const { id } of db.select({ id: workflowPeople.id }).from(workflowPeople).innerJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId)).where(and(mine, eq(workflowRuns.status, 'waiting'), sql`${workflowRuns.turnAt} is not null`)).orderBy(asc(workflowRuns.turnAt), asc(workflowRuns.createdAt), sql`${workflowRuns}.rowid`).all()) { const to = next(); if (to) give(id, to) }
+}
+
+/**
+ * For an email that goes out right away. `id` is left out when any mailbox will do, and sendMessage picks the one they know. `wait`: theirs cannot
+ * send, or none of them can.
+ */
+export function boxFor(w: Workflow, contactId: string, sample: boolean): { id?: string } | { wait: string } {
+  const person = findPerson(w.id, contactId), all = listMailboxes()
+  // Nothing of theirs ever leaves, or nothing is connected and it is practice anyway.
+  if (sample || w.practice || !all.length) return {}
+  const senders = listSenders(w, all), chosen = [...boxesOf(w.settings.email, all)], theirs = person?.mailboxId ? senders.get(person.mailboxId) : undefined
+  const blocked = (s: Sender | undefined) => `${s ? `${s.email}, which ${s.why}` : 'a mailbox that was removed'}`
+  if (person?.mailboxId && (person.firstEmailAt || (theirs?.chosen && !theirs.why))) return !theirs || theirs.why ? { wait: blocked(theirs) } : { id: theirs.id }
+  if (!picksBoxes(w)) { const off = switchedOff(contactId); return off ? { wait: off } : {} }
+  if (!chosen.length) return { wait: 'a mailbox with one of its tags' }
+  if (chosen.length === 1) { const only = senders.get(chosen[0]); return !only || only.why ? { wait: blocked(only) } : { id: only.id } }
+  // A mailbox with a share keeps its people, also while it cannot send.
+  const able = chosen.filter(id => !senders.get(id)?.why && senders.has(id)), to = dealer(w, w.settings.email?.shares ? chosen : able)()
+  if (!to) return { wait: 'a mailbox that can send' }
+  if (person) give(person.id, to)
+  const s = senders.get(to)
+  return !s || s.why ? { wait: blocked(s) } : { id: to }
+}
+
+/** Everyone who still gets something and has this mailbox goes on from another one, also those it already wrote to. Says how many that were. */
+export function letGo(workflowId: string, mailboxId: string): number {
+  const w = getWorkflow(workflowId), able = [...listSenders(w).values()].filter(s => s.chosen && !s.why && s.id !== mailboxId).map(s => s.id)
+  if (!able.length) throw new AppError('None of its other mailboxes can send right now. Pick or connect another one first.')
+  const people = db.select({ id: workflowPeople.id }).from(workflowPeople).leftJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId))
+    .where(and(eq(workflowPeople.workflowId, workflowId), eq(workflowPeople.mailboxId, mailboxId), isNull(workflowPeople.leftOut), or(isNull(workflowPeople.runId), inArray(workflowRuns.status, [...GOING])))).orderBy(asc(workflowPeople.createdAt), sql`${workflowPeople}.rowid`).all()
+  const next = dealer(w, able)
+  // Every mailbox that is left may have no share at all. Then they take turns.
+  db.transaction(() => people.forEach(({ id }, i) => give(id, next() ?? able[i % able.length])))
+  // Whoever gets everything right away was only held up by that mailbox.
+  db.update(workflowRuns).set({ resumeAt: Date.now() }).where(and(eq(workflowRuns.workflowId, workflowId), eq(workflowRuns.status, 'waiting'), sql`json_extract(${workflowRuns.vars}, '$.state.box') is not null`)).run()
+  changed('workflows', 'workflow-runs')
+  return people.length
+}

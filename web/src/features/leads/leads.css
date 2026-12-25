@@ -1,0 +1,2 @@
+/* The line under the tabs while a platform loads. */
+@keyframes lead-loading { from { transform: translateX(-100%); } to { transform: translateX(300%); } }

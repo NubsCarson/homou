@@ -1,0 +1,77 @@
+name: Release
+
+# Builds the downloads for a new version and puts them into a draft on the Releases page. Nobody sees it, and no app updates to it, until you
+# publish the draft. How to make a release, and which secrets it takes: docs/RELEASE.md.
+on:
+  push:
+    tags: ['v*']
+  # By hand, to see whether everything still builds. Makes no draft.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-latest, for: '--mac --arm64 --x64' }
+          - { runner: windows-latest, for: '--win --x64' }
+          - { runner: ubuntu-latest, for: '--linux --x64' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - name: The tag is the version in package.json
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          [ "$version" = "$GITHUB_REF_NAME" ] || { echo "::error::The tag is $GITHUB_REF_NAME and package.json says $version."; exit 1; }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build
+        # Without the secrets the Mac app is built all the same, only unsigned.
+        shell: bash
+        run: npm run app:build -- ${{ matrix.for }}
+        env:
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+      - name: It opens
+        shell: bash
+        run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum' || '' }} node scripts/try-app.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ runner.os }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            release/Homou-*
+            release/latest*.yml
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Only this job may write, and it runs nobody else's code.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Homou ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

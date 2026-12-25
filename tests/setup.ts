@@ -1,0 +1,13 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll } from 'vitest'
+
+// Tests never touch the real data folder.
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-test-'))
+process.env.CRM_DATA_DIR = dir
+process.env.CRM_DB_MEMORY = '1'
+process.env.CRM_UNDO_MS = '0'
+// The same on every computer. Set TZ yourself to try another one.
+process.env.TZ ??= 'America/Los_Angeles'
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))

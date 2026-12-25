@@ -1,0 +1,106 @@
+import { startOfDay } from 'date-fns'
+import { and, asc, eq, gte, inArray, isNotNull, isNull } from 'drizzle-orm'
+import { resultId, TWIN, type CallCheck, type CallRow } from '../../shared/calls.ts'
+import type { Call, ContactView } from '../../shared/types.ts'
+import { calls, db, tasks } from '../db/index.ts'
+import { takingLong } from '../lib/bus.ts'
+import { AppError } from '../lib/errors.ts'
+import { formatPhone } from '../lib/phone.ts'
+import { getSetting } from '../lib/settings.ts'
+import { openings, zonesOf } from '../lib/their-time.ts'
+import { readyState } from '../providers/twilio-api.ts'
+import { dayEnd, hasTime } from './call-results.ts'
+import { pickContacts } from './contact-bulk.ts'
+import { silentNumbers } from './contacts.ts'
+import { createTask } from './tasks.ts'
+
+/** The open call tasks are the list of people to call. Nothing else is kept: whoever was dealt with has no open task any more. */
+
+/** The CRM's own line calls the US and Canada. From your own phone everything goes. */
+export const lineCalls = (phone: string) => /^\+1[2-9]\d{2}[2-9]\d{6}$/.test(phone) && !phone.startsWith('+1900')
+/** Nothing rings: there is no line, and either it is a sample person or practice mode is on. */
+export const practiceCall = (contact: Pick<ContactView, 'sample'> | null | undefined, connected = readyState() != null) => !connected && (!!contact?.sample || getSetting('practice_mode') === true)
+
+/** The window that is on the phone right now, and until when that counts if it is not heard of again. One person cannot be on two calls. */
+let onCall: { tab: string; until: number } | null = null
+const LINE_HELD = 90_000
+/** Said when a call begins and every few seconds while it goes on. With a team this is one for each person. */
+export function holdLine(tab: string, on = true) {
+  const now = Date.now()
+  if (onCall && onCall.tab !== tab && onCall.until > now) { if (on) throw new AppError('You are on a call in another window of the CRM. If you closed that one, try again in a minute', { status: 409, code: 'busy' }); return }
+  onCall = on ? { tab, until: now + LINE_HELD } : null
+}
+
+const other = (c: Pick<Call, 'direction' | 'fromNumber' | 'toNumber'>) => (c.direction === 'in' ? c.fromNumber : c.toNumber)
+/** Numbers that turned out to belong to somebody else, as "contact number". Another result for that call takes it back. */
+export function wrongNumbers(contactId?: string): Set<string> {
+  const wrong = new Set<string>()
+  for (const c of db.select({ contactId: calls.contactId, direction: calls.direction, fromNumber: calls.fromNumber, toNumber: calls.toNumber, outcome: calls.outcome }).from(calls).where(and(isNotNull(calls.outcome), contactId ? eq(calls.contactId, contactId) : undefined)).orderBy(asc(calls.startedAt)).all()) {
+    const key = `${c.contactId} ${other(c)}`
+    if (resultId(c.outcome) === 'wrong_number') wrong.add(key); else wrong.delete(key)
+  }
+  return wrong
+}
+
+type Who = { contact: ContactView; phone: string | null; out?: string; opensAt: number; zone: string; agreed: boolean; practice: boolean }
+/** Whether each of these can be called now, by the same rules for a list, a window that asks first, and the call itself. `once`: in their order, and of two people with one number only the first one. */
+function standing(people: ContactView[], now = Date.now(), once = false): Who[] {
+  const connected = readyState() != null, wrong = wrongNumbers(), silent = silentNumbers('call'), opens = openings(now), later = (at: number) => (at > now ? at : 0), numbers = new Set<string>()
+  const today = new Map(db.select().from(calls).where(and(eq(calls.direction, 'out'), gte(calls.startedAt, startOfDay(now).getTime()))).all().map(c => [c.toNumber, c.contactId]))
+  return people.map(contact => {
+    const all = [contact.phone, ...contact.additionalPhones].filter(p => p != null), phone = all.find(p => !wrong.has(`${contact.id} ${p}`)) ?? null, zones = zonesOf(contact.timezone, phone)
+    const twin = phone && numbers.has(phone), called = phone ? today.get(phone) : undefined, practice = practiceCall(contact, connected)
+    const out = contact.dnd.all || contact.dnd.call ? 'Asked not to be called' : !all.length ? 'Without a phone number' : !phone ? 'With a wrong number' : contact.sample && connected ? 'Made up, from the sample data' : connected && !lineCalls(phone) ? 'With a number outside the US and Canada, which your line cannot call'
+      : phone && silent.has(phone) ? 'With the number of somebody who asked not to be called' : once && twin ? TWIN : called && called !== contact.id ? 'With a number that was called today already' : undefined
+    if (phone && !out) numbers.add(phone)
+    // With two clocks, the one that is in the way.
+    return { contact, phone, out, opensAt: later(opens(zones)), zone: zones.find(z => opens([z]) > now) ?? zones[0], agreed: ['all', 'info', 'marketing'].includes(String(contact.custom.text_consent)), practice }
+  })
+}
+
+/** Everybody with an open call task, soonest first. Somebody with two is there once. `tab`: the window that asks. */
+export function listCalls(taskIds?: string[], now = Date.now(), tab?: string): CallRow[] {
+  const all = db.select().from(tasks).where(and(eq(tasks.type, 'call'), isNull(tasks.completedAt), taskIds ? inArray(tasks.id, taskIds) : undefined)).orderBy(asc(isNull(tasks.dueAt)), asc(tasks.dueAt), asc(tasks.createdAt)).all()
+  const seen = new Set<string>(), open = all.filter(t => !t.contactId || (!seen.has(t.contactId) && seen.add(t.contactId)))
+  const who = new Map(standing(pickContacts([...seen]), now).map(w => [w.contact.id, w])), midnight = startOfDay(now).getTime()
+  // Closed in the middle of a call and opened again the next morning, it still wants to know. So it looks back to the day each of them was due.
+  const since = (t: (typeof open)[number]) => Math.max(t.createdAt, Math.min(midnight, t.dueAt ? startOfDay(t.dueAt).getTime() : midnight))
+  const unsaid = Map.groupBy(db.select().from(calls).where(and(gte(calls.startedAt, open.reduce((first, t) => Math.min(first, since(t)), midnight)), isNull(calls.outcome))).orderBy(asc(calls.startedAt)).all().filter(c => c.direction === 'out' || c.status === 'completed' || c.status === 'in_progress'), c => c.contactId)
+  return open.map((t): CallRow => {
+    const w = who.get(t.contactId ?? ''), planned = t.dueAt && t.dueAt > now ? (hasTime(t.dueAt) ? t.dueAt : t.dueAt > dayEnd(now) ? startOfDay(t.dueAt).getTime() : undefined) : undefined
+    if (!w) return { taskId: t.id, contactId: null, name: t.title, phone: null, out: 'Without a person on the task', opensAt: 0, zone: '', agreed: false, practice: false }
+    const call = unsaid.get(t.contactId ?? '')?.findLast(c => c.startedAt >= since(t))
+    return { taskId: t.id, contactId: t.contactId, name: w.contact.name, phone: w.phone, out: w.out, planned, opensAt: w.opensAt, zone: w.zone, agreed: w.agreed, practice: w.practice, ...(call && { call: { id: call.id, startedAt: call.startedAt, direction: call.direction, going: (call.status === 'ringing' || call.status === 'in_progress') && !!onCall && onCall.until > now && onCall.tab !== tab } }) }
+  })
+}
+
+/** What a list of calls may do and a single one by hand does not have to ask: not at night, not twice, not once it is dealt with. Returns the number. */
+export function mayCall(taskId: string, again = false, now = Date.now()): { contactId: string; phone: string } {
+  const row = listCalls(undefined, now).find(r => r.taskId === taskId)
+  if (!row) throw new AppError('This call is done already', { status: 409, code: 'done' })
+  if (row.out || !row.phone) throw new AppError(`${row.name} is left out: ${(row.out ?? 'Without a phone number').replace(/^./, c => c.toLowerCase())}`, { status: 409, code: 'left_out' })
+  if (row.opensAt > now) throw new AppError(`It is too early or too late to call ${row.name}. It is ${new Date(now).toLocaleTimeString('en-US', { timeZone: row.zone, hour: 'numeric', minute: '2-digit' })} there`, { status: 409, code: 'night', data: { opensAt: row.opensAt } })
+  if (row.call && !again) throw new AppError(`You were on the phone with ${row.name} already. Say how that went first`, { status: 409, code: 'called', data: row.call })
+  return { contactId: row.contactId!, phone: row.phone }
+}
+
+/** Whom calling these people one by one would reach, and who is left out and why. `agreed`: only those who said yes to texts at some point. */
+export function checkCalls(ids: string[], agreed = false, now = Date.now()): CallCheck {
+  const all = standing(pickContacts([...new Set(ids)]), now, true), fine = all.filter(w => !w.out), ready = agreed ? fine.filter(w => w.agreed) : fine, later = ready.filter(w => w.opensAt > now), why = Map.groupBy(all.filter(w => w.out), w => w.out!)
+  return {
+    ready: ready.map(w => w.contact.id), unasked: fine.filter(w => !w.agreed).length, wait: later.length ? { count: later.length, first: Math.min(...later.map(w => w.opensAt)) } : null,
+    left: [...why].map(([why, some]) => ({ why, count: some.length })).sort((a, b) => b.count - a.count), practice: ready.filter(w => w.practice).length,
+  }
+}
+function openTasks(ids: string[]) {
+  const wanted = new Set(ids)
+  return new Map(db.select({ id: tasks.id, contactId: tasks.contactId }).from(tasks).where(and(eq(tasks.type, 'call'), isNull(tasks.completedAt), isNotNull(tasks.contactId))).orderBy(asc(tasks.dueAt)).all().filter(t => wanted.has(t.contactId!)).toReversed().map(t => [t.contactId!, t.id]))
+}
+/** Puts them on the list of calls for today, each of them once. Whoever is on it already stays as they are. */
+export const addCalls = (ids: string[]): Promise<{ taskIds: string[]; added: number }> => takingLong(async () => {
+  const { ready } = checkCalls(ids), open = openTasks(ready), names = new Map(pickContacts(ready).map(c => [c.id, c.name])), fresh = ready.filter(id => !open.has(id)), dueAt = dayEnd(Date.now())
+  if (!ready.length) throw new AppError('None of them can be called')
+  db.transaction(() => { for (const contactId of fresh) open.set(contactId, createTask({ title: `Call ${names.get(contactId)}`, type: 'call', contactId, dueAt }).id) })
+  return { taskIds: ready.map(id => open.get(id)!), added: fresh.length }
+})
+export const wrongNumberText = (phone: string, name: string) => `${formatPhone(phone)} is marked as a wrong number for ${name}. Change the number, or what you said about that call`

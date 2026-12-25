@@ -1,0 +1,72 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
+import { useLocation } from 'react-router'
+import { CONNECTIONS, type ConnectionKey } from '@shared/connections'
+import { NEEDS } from '@shared/needs'
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import { AI_INSIDE } from './ai-models'
+import { CloudSettings } from './cloud'
+import { ConnectionCard, useConnectionCards } from './connection-card'
+import { ConnectionTopics } from './connection-topics'
+import { GithubSettings } from './github'
+import { GoogleSettings } from './google'
+import { PhoneSettings } from './phone'
+import { SupabaseSettings } from './supabase'
+
+/** What is inside each card. The opening shows the same. */
+export const INSIDE: Record<ConnectionKey, ComponentType> = { ...AI_INSIDE, supabase: SupabaseSettings, google: GoogleSettings, phone: PhoneSettings, cloud: CloudSettings, github: GithubSettings }
+const SPLIT = '@2xl:grid-cols-[11rem_minmax(0,1fr)] @2xl:gap-x-6 @4xl:grid-cols-[14rem_minmax(0,1fr)] @4xl:gap-x-8'
+const keyIn = (hash: string) => CONNECTIONS.find(k => k === hash.slice(1))
+
+export function ConnectionSettings() {
+  const { data: cards, error, refetch } = useConnectionCards(), location = useLocation()
+  const [open, setOpen] = useState(() => keyIn(location.hash)), [linked, setLinked] = useState<ConnectionKey>()
+  const all = useRef<HTMLDivElement>(null), clicked = useRef<{ key: ConnectionKey; top: number }>(undefined)
+  const card = (key: ConnectionKey) => cards?.find(c => c.key === key), known = !!cards || !!error
+  // A link to a card opens it, also when it is clicked a second time, and it lights up for a moment.
+  useEffect(() => {
+    const key = keyIn(location.hash)
+    if (!key || !known) return
+    setOpen(key)
+    setLinked(key)
+    requestAnimationFrame(() => document.getElementById(key)?.scrollIntoView({ block: 'start' }))
+    const timer = setTimeout(() => setLinked(undefined), 1_500)
+    return () => clearTimeout(timer)
+  }, [location, known])
+  // The address follows without the router hearing of it, which would scroll the page under your hand.
+  const toggle = (key: ConnectionKey) => {
+    const next = open === key ? undefined : key
+    clicked.current = { key, top: document.getElementById(key)!.getBoundingClientRect().top }
+    setOpen(next)
+    history.replaceState(history.state, '', `${window.location.pathname}${next ? `#${next}` : ''}`)
+  }
+  // The one above may have closed, so what you clicked is put back under your hand. What came out of it is brought into view.
+  useLayoutEffect(() => {
+    const { key, top } = clicked.current ?? {}, el = key && document.getElementById(key)
+    if (!el) return
+    clicked.current = undefined
+    const off = () => el.getBoundingClientRect().top - top!
+    el.closest('.overflow-y-auto')?.scrollBy(0, off())
+    const left = off()
+    if (open === key) el.lastElementChild!.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    // At the very top or bottom there is nothing left to scroll, so the rest of the way it glides.
+    if (Math.abs(left) > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) all.current?.animate([{ transform: `translateY(${-left}px)` }, { transform: 'none' }], { duration: 200, easing: 'ease-out' })
+  }, [open])
+  return (
+    <div ref={all}>
+      {error && !cards && <div className="mb-6 flex items-center gap-3"><p className="flex-1 text-muted-foreground">{error.message}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button></div>}
+      {/* All at once: connected ones come out of the fold and would push what is below them down. */}
+      {known && <>
+        <ConnectionTopics open={open} isOn={c => (card(c.key)?.state ?? 'off') !== 'off'} needsYou={c => !!card(c.key)?.problem} split={SPLIT}>
+          {c => { const Inside = INSIDE[c.key]; return <ConnectionCard connection={c} card={card(c.key)} open={open === c.key} linked={linked === c.key} onToggle={() => toggle(c.key)}><Inside /></ConnectionCard> }}
+        </ConnectionTopics>
+        <div className="@container mt-7">
+          <section aria-labelledby="online" className={cn('grid gap-y-2.5', SPLIT)}>
+            <div className="pt-0.5"><h3 id="online" className="font-medium">The whole CRM online</h3><p className="text-[13px] text-pretty text-muted-foreground">For a team, or with this computer off.</p></div>
+            <p className="self-start rounded-lg border px-4 py-3 text-[13px] text-pretty text-muted-foreground">{NEEDS.online.why} {NEEDS.online.without}</p>
+          </section>
+        </div>
+      </>}
+    </div>
+  )
+}

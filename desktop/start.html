@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'" />
+    <title>Homou</title>
+    <style>
+      :root { color-scheme: light dark; --back: #fff; --text: #18181b; --soft: #71717a; --line: #e4e4e7; --box: #f4f4f5 }
+      @media (prefers-color-scheme: dark) { :root { --back: #0f0f10; --text: #f4f4f5; --soft: #a1a1aa; --line: #2a2a2e; --box: #1c1c1f } }
+      * { box-sizing: border-box }
+      body { margin: 0; height: 100vh; display: grid; place-items: center; background: var(--back); color: var(--text); font: 14px/1.5 -apple-system, system-ui, sans-serif; user-select: none; cursor: default; -webkit-app-region: drag }
+      button, code { -webkit-app-region: no-drag }
+      main { width: min(26rem, calc(100vw - 3rem)); text-align: center }
+      img { width: 56px; height: 56px; display: block; margin: 0 auto 16px }
+      h1 { margin: 0; font-size: 15px; font-weight: 600 }
+      p { margin: 6px 0 0; color: var(--soft); text-wrap: pretty }
+      code { display: block; margin-top: 16px; padding: 10px 12px; border-radius: 8px; background: var(--box); text-align: left; font: 12px/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; user-select: text; cursor: text }
+      nav { margin-top: 20px; display: flex; justify-content: center; gap: 8px; flex-wrap: wrap }
+      button { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; font-weight: 500 }
+      button:hover { background: var(--box) }
+      button:focus-visible { outline: 3px solid #3b82f680; outline-offset: 1px }
+      button.main { background: var(--text); color: var(--back); border-color: transparent }
+      button.main:hover { opacity: .9 }
+      [hidden] { display: none !important }
+      .busy img { animation: breathe 2.4s ease-in-out infinite }
+      @keyframes breathe { 50% { opacity: .55 } }
+      @media (prefers-reduced-motion: reduce) { .busy img { animation: none } }
+      /* The first picture of the opening of a new copy, the same as in web/index.html, which goes on with it. */
+      #light { display: none }
+      .opening { background: #000 }
+      .opening main { opacity: 0 }
+      .opening #light { display: block; position: fixed; left: 50%; top: 50%; animation: light-in .9s .6s ease-out backwards }
+      #light b { position: absolute; border-radius: 50%; animation: light-breath 2.4s var(--beat, 0s) ease-in-out infinite }
+      #light b { inset: -120px; background: radial-gradient(closest-side, rgb(86 148 255 / 0.420), rgb(86 148 255 / 0.338) 8%, rgb(86 148 255 / 0.267) 16%, rgb(86 148 255 / 0.192) 26%, rgb(86 148 255 / 0.121) 38%, rgb(86 148 255 / 0.062) 52%, rgb(86 148 255 / 0.018) 70%, transparent) }
+      #light b + b { inset: -3px; background: radial-gradient(closest-side, #eaf2ff 25%, #9cc1ff 60%, #5b9bff) }
+      @keyframes light-in { from { opacity: 0 } }
+      @keyframes light-breath { 0%, 100% { opacity: .62 } 50% { opacity: 1 } }
+      @media (prefers-reduced-motion: reduce) { #light b { animation: none } }
+    </style>
+  </head>
+  <body>
+    <div id="light" aria-hidden="true"><b></b><b></b></div>
+    <main id="main">
+      <img src="mark.svg" alt="" />
+      <h1 id="title" role="status"></h1>
+      <p id="text"></p>
+      <code id="command" hidden></code>
+      <nav id="buttons" hidden>
+        <button type="button" id="update" class="main"></button>
+        <button type="button" id="again" class="main">Try again</button>
+        <button type="button" id="copy">Copy the line</button>
+        <button type="button" id="link"></button>
+        <button type="button" id="log">Show details</button>
+      </nav>
+    </main>
+    <script src="start.js"></script>
+  </body>
+</html>

@@ -1,0 +1,45 @@
+name: Windows and Linux
+
+# By hand, before a release: the whole test suite on the systems it is not written on.
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        type: choice
+        options: [both, windows, linux]
+        default: both
+      only:
+        description: Only these test files, with a space between them
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.system == 'windows' && '["windows-latest"]' || inputs.system == 'linux' && '["ubuntu-latest"]' || '["windows-latest", "ubuntu-latest"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Types
+        if: ${{ !inputs.only }}
+        run: npm run typecheck
+      - name: Screens
+        if: ${{ !inputs.only }}
+        run: npm run build
+      - name: Tests
+        shell: bash
+        run: npm test -- $ONLY
+        env:
+          ONLY: ${{ inputs.only }}

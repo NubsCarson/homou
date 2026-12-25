@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>Homou</title>
+    <!-- A new copy opens with this before anything else is loaded: black, and a point of light that breathes. features/opening goes on from there. -->
+    <style>
+      #first { display: none }
+      [data-opening='first'] #first, #first[data-on] { display: block; position: fixed; inset: 0; z-index: 50; background: #000 }
+      #first i { position: absolute; left: 50%; top: 50% }
+      html:not([data-seen]) #first i { animation: first-in 0.9s 0.6s ease-out backwards }
+      #first b { position: absolute; border-radius: 50%; animation: first-breath 2.4s var(--beat, 0s) ease-in-out infinite }
+      #first b { inset: -120px; background: radial-gradient(closest-side, rgb(86 148 255 / 0.420), rgb(86 148 255 / 0.338) 8%, rgb(86 148 255 / 0.267) 16%, rgb(86 148 255 / 0.192) 26%, rgb(86 148 255 / 0.121) 38%, rgb(86 148 255 / 0.062) 52%, rgb(86 148 255 / 0.018) 70%, transparent) }
+      #first b + b { inset: -3px; background: radial-gradient(closest-side, #eaf2ff 25%, #9cc1ff 60%, #5b9bff) }
+      @keyframes first-in { from { opacity: 0 } }
+      @keyframes first-breath { 0%, 100% { opacity: 0.62 } 50% { opacity: 1 } }
+      @media (prefers-reduced-motion: reduce) { #first b { animation: none } }
+    </style>
+    <script src="/theme.js"></script>
+  </head>
+  <body>
+    <div id="first" aria-hidden="true"><i><b></b><b></b></i></div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

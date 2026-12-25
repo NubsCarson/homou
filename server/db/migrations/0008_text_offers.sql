@@ -1,0 +1,1 @@
+ALTER TABLE `messages` ADD `offer` integer DEFAULT false NOT NULL;

@@ -1,0 +1,757 @@
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { format } from 'date-fns'
+import { z } from 'zod'
+import { resultId } from '../../shared/calls.ts'
+import { getPath, matches } from '../../shared/conditions.ts'
+import { lookUp, needOfTag, needText, NEEDS, type NeedKey, type UseKey } from '../../shared/needs.ts'
+import type { AiRun, ConditionGroup, WaitFor, Workflow, WorkflowGraph, WorkflowRun, WorkflowSettings, WorkflowStep } from '../../shared/types.ts'
+import { ANY_VALUE, durationMs, emailsAList, resultsOf, stepDef, type Duration, type ExtractField, type FieldValue, type KeyValue } from '../../shared/workflows.ts'
+import { runAgent } from '../ai/agents.ts'
+import { requestApproval } from '../ai/approvals.ts'
+import { aiInTrouble, aiSettings, askJson, askText, assertReady, claudeReady } from '../ai/client.ts'
+import { describeContact } from '../ai/context.ts'
+import { agents, aiRuns, approvals, appointments, calls, conversations, db, files, messages, opportunities, stages, tags, tasks, workflowPeople, workflowRuns } from '../db/index.ts'
+import { AppError } from '../lib/errors.ts'
+import { missingTags, render } from '../lib/merge.ts'
+import { formatPhone, normalizePhone } from '../lib/phone.ts'
+import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
+import { undoWindow } from '../lib/undo.ts'
+import { WAITING } from '../providers/google.ts'
+import { notify } from '../services/activity.ts'
+import { bookingLinks } from '../services/booking.ts'
+import { dayEnd, listResults, resultHeld, sayResult } from '../services/call-results.ts'
+import { bookAppointment, changeHeld, findAppointment, freeSlots, getCalendar, listAppointments, listCalendars, updateAppointment } from '../services/calendars.ts'
+import { heldBack } from '../services/consent.ts'
+import { inWords } from '../services/context.ts'
+import { createContact, deleteContacts, findByAddress, findContact, setDnd } from '../services/contacts.ts'
+import { ensureConversation, getMessage, updateConversation } from '../services/conversations.ts'
+import { listValues, updateValue } from '../services/fields.ts'
+import { sendMessage } from '../services/messages.ts'
+import { isThere } from '../services/needs.ts'
+import { BLOCKED, blockedAs } from '../services/never-email.ts'
+import { createOpportunity, findOpportunity, getPipeline, listOpportunities, updateOpportunity } from '../services/opportunities.ts'
+import { checkNumbers } from '../services/phone-numbers.ts'
+import { addTag, listTags, removeTag } from '../services/tags.ts'
+import { createNote, createTask } from '../services/tasks.ts'
+import { switchedOff } from './boxes.ts'
+import { copies, emailStep, gotAlready, heldBy, messageId, writtenBefore } from './email.ts'
+import { enrollAs, stopRuns, type Turn } from './engine.ts'
+import { setFields, writableFields } from './fields.ts'
+import { isAhead, locate } from './graph.ts'
+import { admission, endPerson, stillIn } from './people.ts'
+import { DAY, dueAfter, HOUR, MINUTE, opening, PRACTICE_DAY } from './plan.ts'
+import { alertOnce, clearAlert, dealOf, findPerson, getWorkflow, stepName, type Vars } from './runs.ts'
+import { rawValue, renderHtml, renderPrompt, toNumber } from './text.ts'
+import { clockTime, local, nextBirthday, nextClock, nextOpening, savedDate, sayDuration, sayWhen, shift } from './time.ts'
+import { callWebhook, REPEATABLE } from './webhook.ts'
+
+/** One step being run. `state` is what it wrote down on an earlier visit, if it is waiting. */
+export type Visit = {
+  run: WorkflowRun; w: Workflow; vars: Vars; step: WorkflowStep; config: Record<string, any>; graph: WorkflowGraph; settings: WorkflowSettings
+  ctx: Record<string, any>; state: Record<string, any>; now: number; test: boolean
+  /** Nothing leaves this computer, and a day takes a minute. */
+  practice: boolean
+  /** Emails to them go out a few at a time, in the sending hours. */
+  paced: boolean
+  /** Their turn just came. */
+  turn?: Turn
+}
+type Moves = Partial<Pick<WorkflowRun, 'contactId' | 'opportunityId' | 'appointmentId'>>
+/** The step is over. `end` finishes the run and says why. `over`: this person is out, before they got to the end. */
+export type Outcome = { detail: string; status?: 'done' | 'skipped'; output?: Record<string, unknown>; branch?: string; goTo?: string; end?: string; over?: { outcome: NonNullable<WorkflowRun['outcome']>; reason: string | null }; run?: Moves; vars?: Partial<Vars> }
+/** The step wants to be visited again: at `until`, or when what it waits `for` happens. `turnAt`: they stand in line for an email from then on. `what` completes "Waiting ..." */
+export type Hold = { until: number | null; for?: WaitFor; turnAt?: number; what: string; state?: Record<string, any>; testBranch?: string }
+/**
+ * What a step returns. Anything that changes the CRM or leaves it sits inside `act` or `send`, which a test run never calls.
+ * `would` completes "Would ...", and `pretend` lists the changes so that later conditions in a test see them.
+ * `plays`: it knows what to do in practice, so it is really called then. `id`: what it sends always has this id. `again`: asking for it a second time is safe.
+ */
+export type Plan = Outcome | Hold
+  | { would: string; output?: Record<string, unknown>; pretend?: Record<string, unknown>; branch?: string; act: () => Outcome | Hold }
+  | { would: string; output?: Record<string, unknown>; plays?: boolean; id?: string; again?: boolean; send: (id: string) => Promise<Outcome | Hold> }
+
+export const skip = (detail: string, more: Partial<Outcome> = {}): Outcome => ({ status: 'skipped', detail: `Skipped: ${detail}`, ...more })
+export const text = (c: Pick<Visit, 'ctx'>, template: string | undefined) => render(template, c.ctx).trim()
+export const short = (s: string, max = 200) => { const flat = s.replace(/\s+/g, ' ').trim(); return flat.length > max ? `${flat.slice(0, max)}...` : flat }
+export const firstName = (c: Visit) => c.ctx.contact.first_name || c.ctx.contact.name || 'This contact'
+const CHANNEL = { sms: { what: 'text', name: 'texts', address: 'phone number' }, email: { what: 'email', name: 'emails', address: 'email address' } }
+
+// ---- Messages ----
+
+/** More automated messages than this to one person in an hour means something is looping. */
+export const MESSAGE_CAP = 10
+export function assertUnderCap(contactId: string, name: string) {
+  const sent = db.select({ n: count() }).from(messages).where(and(eq(messages.contactId, contactId), eq(messages.direction, 'out'), inArray(messages.channel, ['sms', 'email']), inArray(messages.source, ['workflow', 'agent']), gt(messages.createdAt, Date.now() - HOUR), sql`${messages.status} <> 'failed'`)).get()!.n
+  if (sent >= MESSAGE_CAP) throw new AppError(`${name} already got ${sent} automated messages in the last hour, so this was stopped to be safe`, { code: 'message_cap' })
+}
+/** A tag from a step that never ran would leave a hole in the middle of a message. */
+export function assertFilled(c: Visit, ...templates: (string | undefined)[]) {
+  const hole = templates.flatMap(t => missingTags(t ?? '', c.ctx)).find(t => t.startsWith('steps.'))
+  if (!hole) return
+  const from = locate(c.graph, hole.split('.')[1])?.step
+  throw new AppError(`It uses the result of "${from ? stepName(from) : hole.split('.')[1]}", and that step gave no result`)
+}
+
+// ---- What only the owner can set up ----
+
+const DAYS = 3
+/** `waits`: the name of a need, or the tag of a booking link. In practice nothing is ever missing, because nothing really leaves. */
+export const isSetUp = (waits: string) => getSetting('practice_mode') === true || (waits.startsWith('booking.') ? !!bookingLinks()[waits.slice(8)] : isThere(waits as NeedKey))
+const pageOf = (tag: string) => listCalendars().find(x => x.slug === tag.slice(8))
+/** What it waited for is there, so nothing is left of that. */
+export function resumed(c: Visit): Visit {
+  const { waits, waitsSince, begins, label, ...state } = c.state
+  if (!waits || !isSetUp(waits)) return c
+  clearAlert(`waits:${waits}`)
+  return { ...c, state }
+}
+/** They wait and go on by themselves once it is there, as with AI. Failing would leave a Retry for every single person. */
+export function untilSetUp(c: Visit, waits: string): Outcome | Hold {
+  const visit = findAppointment(c.run.appointmentId), begins: number | null = c.state.begins ?? (visit && isOn(visit) && visit.startAt > c.now ? visit.startAt : null), since = c.state.waits === waits ? c.state.waitsSince : c.now
+  const page = waits.startsWith('booking.') ? pageOf(waits) : null
+  if (page === undefined) throw new AppError(`{{${waits}}} belongs to no appointment type any more. Pick another link in this step`)
+  const { name, to } = page ? { name: 'a booking page', to: '/calendar#booking-links' } : lookUp(waits)!, why = page ? `The booking page of "${page.name}" is turned off` : needText(waits as NeedKey)
+  if (begins && begins <= c.now) return skip('the appointment began before it could go out')
+  // A list has time. Anything else is late by then.
+  const until = c.paced ? null : since + DAYS * DAY
+  if (until && until <= c.now) throw new AppError(`It waited ${DAYS} days. ${why}`)
+  alertOnce(`waits:${waits}`, 7 * DAY, `Automations are waiting for ${name}`, { body: `${why}. They carry on by themselves once it is there.`, link: to! })
+  return { until: until && begins ? Math.min(until, begins) : until ?? begins, what: `for ${name}. ${why}`, state: { ...c.state, waits, waitsSince: since, begins, label: `Waiting for ${name}` } }
+}
+/** For tags that came out blank because of something of yours. Nobody gets a message with nothing behind "Pick a time". Null when there is no such tag. */
+export function waitsFor(c: Visit, blank: string[]): Outcome | Hold | null {
+  if (c.practice || c.test || findContact(c.run.contactId)?.sample) return null
+  const waits = blank.flatMap((tag): string[] => { const need = needOfTag(tag); return need && !isSetUp(need) ? [need] : tag.startsWith('booking.') && !isSetUp(tag) && (!c.paced || pageOf(tag)) ? [tag] : [] })[0]
+  return waits ? untilSetUp(c, waits) : null
+}
+/** Refused because the account it goes through is not connected at all. When it is, something else is wrong, and waiting would not help. */
+export const notThere = (err: unknown, through: 'texts' | 'email') => err instanceof AppError && err.code === 'not_connected' && typeof err.data === 'string' && !isSetUp(through)
+
+const isOn = (a: { status: string } | null) => !!a && !['cancelled', 'invalid'].includes(a.status)
+/** It had an appointment, and that was deleted since. */
+const visitDeleted = ({ vars }: Visit) => !!vars.appointmentId && !vars.snapshot && !findAppointment(vars.appointmentId)
+/** Whether a message says something about an appointment. */
+export const aboutVisit = (said: (string | undefined)[]) => said.some(t => /\{\{\s*(appointment|calendar)\./.test(t ?? ''))
+/** What a message is about went away while it waited: the appointment was deleted, or cancelled. */
+export const aboutNothing = (c: Visit, ...said: (string | undefined)[]) => aboutVisit(said) && (visitDeleted(c) || (c.state.visit && !isOn(findAppointment(c.run.appointmentId))))
+/** From when on messages may go out: people from a list keep to its sending hours, everyone else to the hours for messages. After its last day a list is paused, so then a day later is as good as any. */
+const opens = (c: Visit, at: number) => (c.practice ? at : c.paced ? opening(c.settings.sending!, at) ?? at + DAY : nextOpening(at, c.settings.window))
+/** Asking for a yes at 3 am is no better than sending then. Null when messages may go out now. */
+export function outOfHours(c: Visit): Outcome | Hold | null {
+  const from = opens(c, c.now)
+  if (from <= c.now || c.test) return null
+  const visit = findAppointment(c.run.appointmentId)
+  // Held until then, a reminder would arrive after the appointment has begun.
+  if (visit && isOn(visit) && visit.startAt > c.now && visit.startAt <= from) return skip('the appointment starts before messages may go out again')
+  return { until: from, what: `until ${sayWhen(from)}, when messages may go out`, state: { ...c.state, aiOff: false, label: undefined, visit: isOn(visit) } }
+}
+
+/** The number they gave when they booked is somebody else's here, and stays there. */
+function notTheirs({ run }: Visit) {
+  for (const { value } of findAppointment(run.appointmentId)?.answers ?? []) {
+    const phone = normalizePhone(value), owner = phone && findByAddress({ phone })
+    if (owner && owner.id !== run.contactId) return ` of their own. ${formatPhone(phone)}, which they gave when they booked, belongs to ${owner.name}. If they are the same person, merge them`
+  }
+  return ''
+}
+const TRACKED: Record<string, { tracksOpens: boolean; tracksClicks: boolean }> = { opens: { tracksOpens: true, tracksClicks: false }, clicks: { tracksOpens: false, tracksClicks: true }, both: { tracksOpens: true, tracksClicks: true } }
+/** Texts, and email steps from before there was a choice of thread and mailbox. Those go out the way they always did. */
+function message(visit: Visit, channel: 'sms' | 'email'): Plan {
+  const c = resumed(visit), { config, ctx, run } = c, words = CHANNEL[channel], through = channel === 'sms' ? 'texts' : 'email'
+  if (c.state.approvalId) return afterApproval(c, channel)
+  if (c.vars.mute) return skip('the time it was meant for has passed')
+  const email = channel === 'email' && !c.test, got = email ? gotAlready(c) : null
+  if (got) return got
+  if (ctx.contact[`dnd_${channel}`]) return skip(`${firstName(c)} asked not to get ${words.name}`)
+  if (!ctx.contact[channel === 'sms' ? 'phone' : 'email']) return skip(`${firstName(c)} has no ${words.address}${channel === 'sms' ? notTheirs(c) : ''}`)
+  const offer = config.about === 'offer', held = channel === 'sms' && !config.approve && run.contactId ? heldBack(run.contactId, undefined, { offer }) : null
+  if (held) return skip(held)
+  const listed = channel === 'email' && blockedAs(ctx.contact.email)
+  if (listed) return skip(`${firstName(c)}: ${BLOCKED[listed].toLowerCase()}`)
+  if (aboutNothing(c, config.body, config.subject, config.html)) return skip('the appointment it is about was cancelled')
+  const later = outOfHours(c)
+  if (later) return later
+  const off = channel === 'email' && !c.practice && !c.test && !findContact(run.contactId)?.sample ? switchedOff(run.contactId!, config.mailboxId) : null
+  if (off) return heldBy(c, off)
+  const before = email ? writtenBefore(c, [config.subject, config.html]) : null
+  if (before && ('detail' in before || 'what' in before)) return before
+
+  const waits = waitsFor(c, [config.body, config.subject, config.html].flatMap(t => missingTags(t ?? '', ctx)))
+  if (waits) return waits
+  assertFilled(c, config.body, config.subject, config.html)
+  const said = { ...c, ctx: inWords(ctx) }
+  const body = channel === 'sms' ? text(said, config.body) : '', html = channel === 'email' ? renderHtml(config.html, said.ctx) : undefined
+  const subject = text(said, config.subject).replace(/\s+/g, ' '), cc = email ? copies(c, findContact(run.contactId)!, text(c, config.cc)) : text(c, config.cc) || undefined
+  if (channel === 'sms' ? !body : !html!.replace(/<[^>]+>|&nbsp;/g, '').trim() && !/<img/i.test(html!)) throw new AppError('The message is empty once its merge tags are filled in')
+  const shown = channel === 'sms' ? body : `${subject}\n\n${plain(html!)}`
+  const fileIds = attached(c)
+  const args = { contactId: run.contactId!, fileIds, ...(channel === 'sms' ? { body, ...(offer && { offer }), ...(config.fromNumbers?.length && { fromNumbers: config.fromNumbers }) } : { subject, body: '', html, cc, ...(config.mailboxId && { mailboxId: config.mailboxId }), ...(TRACKED[config.track] && { origin: TRACKED[config.track] }) }) }
+  const output = channel === 'sms' ? { body } : { subject }
+  if (channel === 'sms') checkNumbers(config.fromNumbers)
+
+  if (config.approve && !c.practice) return {
+    would: `ask you before sending this ${words.what}: ${shown}`, output,
+    act: () => {
+      const approval = requestApproval({ tool: channel === 'sms' ? 'send_sms' : 'send_email', args, title: `${channel === 'sms' ? 'Text' : 'Email'} ${ctx.contact.name}: ${short(channel === 'sms' ? body : subject)}`, contactId: run.contactId })
+      return { until: null, what: `for your yes before sending: ${short(shown)}`, state: { approvalId: approval.id } }
+    },
+  }
+  return {
+    would: `send this ${words.what}: ${shown}`, output, plays: true, ...(channel === 'email' && { id: messageId(run.id, c.step.id, c.vars.laps), again: true }),
+    send: async id => {
+      if (!c.practice) assertUnderCap(run.contactId!, firstName(c))
+      const sent = await (before && 'send' in before ? before.send() : sendMessage({ id, channel, practice: c.practice, ...args })).catch(err => { if (err instanceof AppError && (err.code === 'not_registered' || notThere(err, through))) return err; throw err })
+      if (sent instanceof AppError) return sent.code === 'not_registered' ? skip(sent.message) : untilSetUp(c, through)
+      if (goesLater(sent.error)) return { detail: `${LATER}: ${shown}`, output, vars: { sentAt: sent.createdAt } }
+      if (sent.status === 'failed') throw new AppError(sent.error ?? 'It could not be sent')
+      return { detail: `Sent ${words.what}: ${shown}${sent.simulated ? ' (practice, not really sent)' : ''}`, output, vars: { sentAt: sent.createdAt } }
+    },
+  }
+}
+export function attached({ config }: Visit): string[] | undefined {
+  const fileIds: string[] | undefined = config.fileIds?.length ? config.fileIds : undefined
+  if (fileIds && db.select({ id: files.id }).from(files).where(inArray(files.id, fileIds)).all().length < fileIds.length) throw new AppError('A file it attaches was deleted. Pick another one in this step.')
+  return fileIds
+}
+/** Held back because Google cannot be reached. That is no failure: trying the step again would send it a second time. */
+export const goesLater = (said: string | null) => Object.values(WAITING).some(why => said?.includes(why))
+export const LATER = 'Waiting for the connection to Google, then this email goes out by itself'
+export const plain = (html: string) => html.replace(/<br\s*\/?>|<\/(p|div|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim()
+
+export function afterApproval(c: Visit, channel: 'sms' | 'email'): Outcome | Hold {
+  const asked = db.select().from(approvals).where(eq(approvals.id, c.state.approvalId)).get()
+  const { what } = CHANNEL[channel]
+  if (!asked) return skip('the question about sending it was removed')
+  const args = asked.args as { body: string; subject?: string; html?: string }
+  const shown = channel === 'sms' ? args.body : args.subject ?? ''
+  if (asked.status === 'pending' || (asked.status === 'approved' && asked.result == null && c.now - (asked.decidedAt ?? 0) < 5 * MINUTE)) return { until: null, what: `for your yes before sending: ${short(shown)}`, state: c.state }
+  if (asked.status === 'denied') return skip(`you said no to this ${what}`)
+  if (asked.status === 'expired') return skip(`nobody said yes to this ${what} in time`)
+  const later = goesLater(asked.result)
+  if (asked.status === 'failed' && !later) throw new AppError(asked.result ?? 'It could not be sent')
+  if (asked.result == null) throw new AppError(MAYBE_SENT)
+  return { detail: later ? `${LATER}: ${shown}` : `Sent ${what} after your yes: ${shown}`, output: channel === 'sms' ? { body: args.body } : { subject: args.subject }, vars: { sentAt: asked.decidedAt ?? c.now } }
+}
+export const MAYBE_SENT = 'The CRM closed while this was going out, so it may have been sent. Check before you try again.'
+
+// ---- AI ----
+
+/** You have to do something about these. */
+const YOURS = ['not_connected', 'ai_paused', 'ai_limit', 'model_gone', 'model_closed']
+/** Not a problem with the step: AI is off, out of its limit or unreachable, or the model it uses is gone, so trying again later makes sense. */
+const AWAY = [...YOURS, 'ai_busy', 'ai_timeout', 'offline']
+const RETRY = 15 * MINUTE, GIVE_UP = 3 * DAY
+/** Switched off by the owner, so the moment it is back on is known and waiting out the 15 minutes makes no sense. */
+export const aiOff = () => !claudeReady() || aiSettings().paused
+/** Calls AI, or says to come back later when it is away. */
+async function ask<T>(c: Visit, call: () => Promise<T>): Promise<{ answer: T } | { hold: Hold }> {
+  try {
+    const answer = await call()
+    if (!c.test) clearAlert('ai')
+    return { answer }
+  } catch (err) {
+    if (c.test || !(err instanceof AppError) || !AWAY.includes(err.code)) throw err
+    const since = c.state.aiSince ?? c.now
+    if (c.now - since > GIVE_UP) throw new AppError(`AI was away for 3 days. ${err.message}`)
+    // The AI side already tells the owner about limits and sign-in problems that a company itself reports.
+    if (YOURS.includes(err.code) && !aiInTrouble()) alertOnce('ai', 7 * DAY, 'Automations are waiting for AI', { body: `${err.message}. They carry on by themselves once ${/^model_/.test(err.code) ? 'that is done' : 'it is back'}.`.replace('..', '.'), link: NEEDS.ai.to })
+    const until = c.now + RETRY
+    return { hold: { until, what: `for AI. ${err.message.replace(/\.$/, '')}. Trying again ${sayWhen(until)}`, state: { ...c.state, aiSince: since, aiOff: aiOff(), label: 'Waiting for AI' } } }
+  }
+}
+const idsOf = (c: Visit) => ({ contactId: c.run.contactId, opportunityId: c.run.opportunityId, appointmentId: c.run.appointmentId, messageId: c.vars.messageId })
+function aiCall(c: Visit, instructions: string) {
+  const about = c.run.contactId ? describeContact(idsOf(c), { conversation: !!c.config.includeConversation, notes: !!c.config.includeNotes, knowledge: !!c.config.includeKnowledge }) : ''
+  return { kind: 'workflow' as const, model: c.config.model, contactId: c.run.contactId, title: `${getWorkflow(c.run.workflowId).name}: ${stepName(c.step)}`, prompt: [about, instructions].filter(Boolean).join('\n\n') }
+}
+
+async function aiWrite(c: Visit): Promise<Plan> {
+  const words = Number(c.config.maxWords) || 0
+  const call = aiCall(c, `Your task:\n${renderPrompt(c.config.prompt, c.ctx)}\n\nAnswer with only the finished text, ready to use as it is: no introduction, no quotes around it, no notes, no placeholders like [name].${words ? ` Use at most ${words} words.` : ''}`)
+  const fallback = text(c, c.config.fallback)
+  try {
+    const got = await ask(c, () => askText(call))
+    if ('hold' in got) return fallback ? { detail: `AI was not available, so your fallback was used: ${fallback}`, output: { text: fallback } } : got.hold
+    if (!got.answer.text) throw new AppError('AI gave an empty answer', { code: 'ai_failed' })
+    return { detail: `AI wrote: ${got.answer.text}`, output: { text: got.answer.text } }
+  } catch (err) {
+    if (!fallback || !(err instanceof AppError)) throw err
+    return { detail: `AI did not manage, so your fallback was used: ${fallback}`, output: { text: fallback } }
+  }
+}
+
+async function aiDecide(c: Visit): Promise<Plan> {
+  const branches = c.step.branches ?? [], input = renderPrompt(c.config.input, c.ctx)
+  const choices = branches.map((b, i) => `${i + 1}. ${b.name}${i === branches.length - 1 ? ' (pick this when none of the others clearly fits)' : `: ${b.description ?? ''}`}`).join('\n')
+  const got = await ask(c, () => askJson({
+    ...aiCall(c, `Your task:\n${renderPrompt(c.config.prompt, c.ctx)}${input ? `\n\nText to look at:\n${input}` : ''}\n\nPick exactly one:\n${choices}`),
+    schema: z.object({ reason: z.string().describe('Why, in one short sentence'), choice: z.number().int().describe('The number of your pick') }),
+  }))
+  if ('hold' in got) return got.hold
+  const { choice, reason } = got.answer.data
+  const branch = branches[choice - 1] ?? branches.at(-1)!
+  return { detail: `AI picked "${branch.name}": ${reason}`, output: { branch: branch.name, reason }, branch: branch.id }
+}
+
+async function aiExtract(c: Visit): Promise<Plan> {
+  const defs = writableFields(), wanted = (c.config.fields ?? []) as ExtractField[]
+  const shape = Object.fromEntries(wanted.map(f => {
+    const def = f.saveTo ? defs.get(f.saveTo) : undefined, kind = def?.kind ?? f.kind ?? 'text'
+    const options = def?.options?.map(o => o.value)
+    const one = kind === 'number' || kind === 'money' ? z.number() : kind === 'checkbox' ? z.boolean() : options?.length ? z.enum(options as [string, ...string[]]) : z.string()
+    return [f.key, (kind === 'multiselect' ? z.array(one) : one).nullable().describe([f.label || def?.label || f.key, f.hint, kind === 'date' && 'as YYYY-MM-DD', 'null if it is not there'].filter(Boolean).join(', '))]
+  }))
+  const got = await ask(c, () => askJson({ ...aiCall(c, `Find these details. Use only what is really said, and null for anything that is missing or unclear. Never guess.\n\nText to read:\n${renderPrompt(c.config.input, c.ctx)}`), schema: z.object(shape) }))
+  if ('hold' in got) return got.hold
+  const found = Object.fromEntries(Object.entries(got.answer.data as Record<string, unknown>).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)))
+  const save = Object.fromEntries(wanted.filter(f => f.saveTo && f.key in found).map(f => [f.saveTo!, found[f.key]]))
+  const said = wanted.map(f => `${f.label || f.key}: ${f.key in found ? [found[f.key]].flat().join(', ') : 'not found'}`).join('. ')
+  if (!Object.keys(save).length) return { detail: `AI found ${said}`, output: found }
+  return { would: `save what AI found. ${said}`, output: found, pretend: save, act: () => { setFields(c.run, save); return { detail: `AI found and saved ${said}`, output: found } } }
+}
+
+function agentResult(c: Visit, result: AiRun): Outcome | Hold {
+  const name = db.select({ name: agents.name }).from(agents).where(eq(agents.id, c.config.agentId)).get()?.name ?? 'The agent'
+  if (result.status === 'needs_approval' || result.status === 'running') return { until: null, what: result.status === 'running' ? `for ${name} to finish` : `for your yes to what ${name} wants to do`, state: { ...c.state, label: undefined, aiRunId: result.id } }
+  if (result.status === 'failed') throw new AppError(result.error ?? `${name} could not finish`)
+  if (result.status === 'skipped') return skip(result.error ?? `${name} did not run`)
+  // It may have written to them, so a reply from here on counts as an answer.
+  return { detail: `${name}: ${result.output || 'Done'}`, output: { text: result.output ?? '' }, vars: { sentAt: result.createdAt } }
+}
+async function aiAgent(c: Visit): Promise<Plan> {
+  if (c.state.aiRunId) {
+    const run = db.select().from(aiRuns).where(eq(aiRuns.id, c.state.aiRunId)).get()
+    return run ? agentResult(c, run) : skip('what the agent was doing was removed')
+  }
+  const agent = db.select({ tools: agents.tools, model: agents.model }).from(agents).where(eq(agents.id, c.config.agentId)).get(), ready = () => assertReady({ background: true, model: agent?.model })
+  const later = agent?.tools.some(t => t.mode === 'auto' && ['send_sms', 'send_email'].includes(t.name)) ? outOfHours(c) : null
+  if (later) return later
+  const go = async () => {
+    const got = await ask(c, async () => {
+      // An agent run reports trouble in its result instead of throwing, so whether AI is away is asked separately.
+      ready()
+      const result = await runAgent(c.config.agentId, { ...idsOf(c), task: renderPrompt(c.config.task, c.ctx) || undefined, depth: c.run.depth, test: c.test || c.practice })
+      if (result.status === 'failed' && !result.steps.some(s => s.type === 'tool')) ready()
+      return result
+    })
+    return 'hold' in got ? got.hold : agentResult(c, got.answer)
+  }
+  return c.test ? go() : { would: '', plays: true, send: go }
+}
+
+// ---- Deals and appointments ----
+
+/** The deal this workflow is about, or else the one that best fits. */
+function dealFor(c: Visit, pipelineId?: string, status: 'open' | 'any' = 'open') {
+  const own = findOpportunity(c.run.opportunityId)
+  if (own || !c.run.contactId) return own
+  const all = listOpportunities({ contactId: c.run.contactId, ...(status === 'open' && { status }) }).sort((a, b) => b.createdAt - a.createdAt)
+  return all.find(o => o.pipelineId === pipelineId) ?? all[0] ?? null
+}
+const stageOf = (pipelineId: string, stageId: string) => {
+  const pipeline = getPipeline(pipelineId), index = pipeline.stages.findIndex(s => s.id === stageId)
+  if (index < 0) throw new AppError('That stage was deleted. Pick another one in this step.')
+  return { pipeline, index, name: pipeline.stages[index].name }
+}
+
+// ---- Goals ----
+
+type GoalConfig = { event: 'replied' | 'booked' | 'tag' | 'won' | 'stage'; tagIds?: string[]; stageId?: string; otherwise?: 'wait' | 'continue' | 'end' }
+const goalText = (c: Visit) => ({
+  replied: 'they reply', booked: 'they book an appointment', won: 'an opportunity is won', stage: 'an opportunity reaches the stage',
+  tag: `they get the tag ${listTags().filter(t => c.config.tagIds?.includes(t.id)).map(t => t.name).join(' or ')}`,
+})[(c.config as GoalConfig).event]
+const newestReply = (contactId: string, since: number, channel?: string) => db.select().from(messages).where(and(eq(messages.contactId, contactId), eq(messages.direction, 'in'), channel && channel !== ANY_VALUE ? eq(messages.channel, channel as 'sms') : inArray(messages.channel, ['sms', 'email']), gt(messages.createdAt, since))).orderBy(desc(messages.createdAt)).limit(1).get()
+function goalReached({ run, config }: Visit) {
+  const goal = config as GoalConfig, contactId = run.contactId!, deal = dealOf(run)
+  const theirs = deal ? eq(opportunities.id, deal) : eq(opportunities.contactId, contactId)
+  switch (goal.event) {
+    case 'replied': return !!newestReply(contactId, run.createdAt)
+    case 'booked': return listAppointments({ contactId, upcoming: true }).length > 0 || !!db.select({ id: appointments.id }).from(appointments).where(and(eq(appointments.contactId, contactId), gte(appointments.createdAt, run.createdAt), sql`${appointments.status} not in ('cancelled', 'invalid')`)).get()
+    case 'tag': return findContact(contactId)!.tags.some(t => goal.tagIds?.includes(t.id))
+    case 'won': return !!db.select({ id: opportunities.id }).from(opportunities).where(and(theirs, eq(opportunities.status, 'won'), gte(opportunities.closedAt, run.createdAt))).get()
+    case 'stage': return !!db.select({ id: opportunities.id }).from(opportunities).where(and(theirs, eq(opportunities.stageId, goal.stageId ?? ''))).get()
+  }
+}
+/** Why nobody can reach this goal any more: every tag it names, or its stage, was deleted. */
+export function goalLost({ config }: WorkflowStep) {
+  const { event, tagIds = [], stageId = '' } = config as GoalConfig
+  if (event === 'tag' && !db.select({ id: tags.id }).from(tags).where(inArray(tags.id, tagIds)).get()) return 'The tag it waits for was deleted'
+  if (event === 'stage' && !db.select({ id: stages.id }).from(stages).where(eq(stages.id, stageId)).get()) return 'The stage it waits for was deleted'
+  return null
+}
+
+// ---- Waits ----
+
+/**
+ * When a wait that began at `from` is over. People from a list wait whole days until its hours open on that day, everyone else to the minute.
+ * It is always worked out from the beginning, so a changed wait or changed hours count for everyone who is in the middle of it.
+ */
+export function waitEnd({ settings: { sending }, paced, practice }: Pick<Visit, 'settings' | 'paced' | 'practice'>, from: number, d: Duration) {
+  if (practice) return from + Math.round(durationMs(d) / DAY * PRACTICE_DAY)
+  const days = d.unit === 'days' ? Number(d.amount) : d.unit === 'weeks' ? d.amount * 7 : NaN
+  return (paced && sending && Number.isInteger(days) ? dueAfter(sending, from, days) : null) ?? shift(from, d)
+}
+const TOO_LATE = { continue: {}, skip: { vars: { mute: true } }, end: null }
+/** What to do when the time to wait for is already behind us. */
+function passed(c: Visit, why: string, choice = (c.config.ifPassed ?? 'continue') as keyof typeof TOO_LATE): Outcome {
+  if (choice === 'end') return { detail: `${why}, so the automation ended`, end: why }
+  return { detail: choice === 'skip' ? `${why}, so messages are skipped until the next wait` : `${why}, so it carried on`, vars: { mute: choice === 'skip' } }
+}
+function waitStep(c: Visit): Plan {
+  const { config, now, state, run } = c
+  if (config.mode === 'duration' || config.mode === 'time') {
+    const from: number = state.from ?? now, until: number = state.until != null && (state.from == null || config.mode === 'time') ? state.until : config.mode === 'duration' ? waitEnd(c, from, config.duration) : c.practice ? now + PRACTICE_DAY : nextClock(now, config.time, config.days)
+    if (now >= until) return { detail: config.mode === 'duration' ? `Waited ${sayDuration(config.duration)}` : `Waited until ${sayWhen(until, now)}`, vars: { mute: false } }
+    return { until, what: `until ${sayWhen(until)}`, state: { until, from } }
+  }
+  // These follow the record: when the date or the appointment changes, the wait changes with it.
+  const before = config.direction !== 'after'
+  let moment: number | null, about: string
+  if (config.mode === 'appointment') {
+    const a = findAppointment(run.appointmentId)
+    about = 'the appointment'
+    // Changed by hand a moment ago, and Undo would not wake this wait again.
+    if (a && changeHeld(a.id)) return { until: now + undoWindow.ms, what: 'a moment, because the appointment was just changed', state: { ...state, follows: true } }
+    if (a && !isOn(a) && run.trigger.type !== 'appointment_status') return { detail: 'The appointment was cancelled, so the automation ended', end: 'The appointment was cancelled' }
+    moment = a ? (before ? a.startAt : a.endAt) : null
+    if (moment == null) return state.until != null || visitDeleted(c) ? { detail: 'The appointment was deleted, so the automation ended', end: 'The appointment was deleted' } : passed(c, 'There is no appointment in this automation')
+  } else {
+    about = writableFields().get(config.field)?.label ?? 'the date'
+    const saved = getPath(c.ctx, config.field)
+    moment = config.field === 'contact.date_of_birth' ? nextBirthday(saved, state.from ?? now) : savedDate(saved)
+    if (moment == null) return state.until != null ? { detail: `${about} was cleared, so the automation ended`, end: `${about} was cleared` } : passed(c, `${about} is empty`)
+    // The dates on a deal are saved as the midnight they begin with, on the clock of the business or of this computer.
+    const day = typeof saved === 'number' && [local(saved), new Date(saved)].find(d => !d.getHours() && !d.getMinutes())
+    if (day) moment = clockTime(day, '09:00')
+  }
+  const real = shift(moment, config.offset, before ? -1 : 1), until: number = c.practice ? state.until ?? now + Math.round(Math.max(0, real - now) / DAY * PRACTICE_DAY) : real
+  if (now < until) return { until, what: `until ${sayWhen(until)}, ${sayDuration(config.offset)} ${before ? 'before' : 'after'} ${about}`, state: { until, from: state.from ?? now, follows: true } }
+  if (state.until == null) return passed(c, `${sayWhen(until, now)} had already passed`)
+  // The Mac slept through it. A reminder is pointless once the thing itself has started.
+  if (before && now >= moment) return passed(c, `${about} had already started when the CRM was back`, config.ifPassed === 'end' ? 'end' : 'skip')
+  return { detail: `Waited until ${sayWhen(until, now)}`, vars: { mute: false } }
+}
+function waitReply(c: Visit): Plan {
+  const { config, now, state, vars, run } = c
+  const since: number = state.since ?? Math.max(vars.sentAt ?? now, vars.seen ?? 0), from: number = state.from ?? now, until: number = state.until != null && state.from == null ? state.until : waitEnd(c, from, config.timeout)
+  const reply = c.test ? undefined : newestReply(run.contactId!, since, config.channel)
+  if (reply) return { detail: `They replied: ${short(reply.body)}`, branch: 'replied', output: { body: reply.body }, vars: { messageId: reply.id, seen: reply.createdAt, mute: false } }
+  if (now >= until) return { detail: `No reply in ${sayDuration(config.timeout)}`, branch: 'timeout', vars: { mute: false } }
+  return { until, for: { type: 'reply', channel: config.channel === ANY_VALUE ? 'any' : config.channel }, what: `for a reply until ${sayWhen(until)}`, state: { since, from, until }, testBranch: 'timeout' }
+}
+/** The call this automation asked for, or the one that was on the list already, so that it did not ask again. */
+const callAsked = ({ run }: Visit) => {
+  const ours = and(eq(tasks.workflowId, run.workflowId), gte(tasks.createdAt, run.createdAt))
+  return db.select().from(tasks).where(and(eq(tasks.contactId, run.contactId!), eq(tasks.type, 'call'), or(ours, isNull(tasks.completedAt), gte(tasks.completedAt, run.createdAt)))).orderBy(desc(sql`${ours}`), desc(tasks.createdAt)).limit(1).get()
+}
+function waitCall(c: Visit): Plan {
+  const { config, now, state, run, step } = c, task = c.test ? undefined : callAsked(c)
+  // A call from before was about something else.
+  const since: number = state.since ?? Math.min(Math.max(task?.createdAt ?? now, run.createdAt), now), from: number = state.from ?? now, until: number = waitEnd(c, from, config.timeout)
+  const paths = step.branches!, last = paths.at(-1)!, hold = (until: number, what: string): Hold => ({ until, for: { type: 'call' }, what, state: { since, from, until }, testBranch: last.id })
+  const said = c.test ? [] : db.select().from(calls).where(and(eq(calls.contactId, run.contactId!), gte(calls.startedAt, since), isNotNull(calls.outcome))).orderBy(asc(calls.startedAt)).all()
+  // Picked a moment ago, and Undo would not bring them back here.
+  if (said.some(k => resultHeld(k.id))) return hold(now + undoWindow.ms + 1_000, 'a moment, because the result was only just picked')
+  const results = listResults(), done = (id: string) => results.find(r => r.id === id)?.then !== 'next_day' && results.find(r => r.id === id)?.then !== 'ask'
+  for (const k of said.toReversed()) {
+    const id = resultId(k.outcome)!, path = paths.slice(0, -1).find(b => resultsOf(b).includes(id))
+    // Nobody picked up, so the call is still to be made. Unless there is a path for just that.
+    if (path || done(id)) return { detail: `The call: ${sayResult(id)}. Took "${(path ?? last).name}"`, branch: (path ?? last).id, output: { result: sayResult(id) }, vars: { mute: false } }
+  }
+  if (task?.completedAt && !said.length && now - task.completedAt >= undoWindow.ms) return { detail: `The call was ticked off. Took "${last.name}"`, branch: last.id, vars: { mute: false } }
+  if (now >= until) return { detail: `No call in ${sayDuration(config.timeout)}. Took "${last.name}"`, branch: last.id, vars: { mute: false } }
+  if (task?.completedAt && !said.length) return hold(now + undoWindow.ms, 'a moment, because the call was only just ticked off')
+  return hold(until, `for a call with them until ${sayWhen(until)}`)
+}
+function waitUntil(c: Visit): Plan {
+  const { config, now, state, run } = c
+  const since: number = state.since ?? now, until: number = state.until != null && state.since == null ? state.until : waitEnd(c, since, config.timeout)
+  const reply = run.contactId && !c.test ? newestReply(run.contactId, since) : undefined
+  const ctx = reply ? { ...c.ctx, message: { id: reply.id, body: reply.body, subject: reply.subject, channel: reply.channel } } : c.ctx
+  // What they wrote was what it waited for, so it does not count against them any more.
+  const used = reply && (config.filters as ConditionGroup).conditions.some(f => f.field.startsWith('message.'))
+  if (matches(ctx, config.filters)) return { detail: 'It became true', branch: 'met', vars: { mute: false, ...(reply && { messageId: reply.id }), ...(used && { seen: reply.createdAt }) } }
+  if (now >= until) return { detail: `Not true after ${sayDuration(config.timeout)}`, branch: 'timeout', vars: { mute: false } }
+  return { until, for: { type: 'conditions', filters: config.filters as ConditionGroup }, what: `for the conditions to be true, until ${sayWhen(until)}`, state: { since, until }, testBranch: 'timeout' }
+}
+
+export const dripKey = (workflowId: string) => `workflow_drip:${workflowId}`
+/** Books this run into the first batch with room and says when that batch goes. */
+function dripSlot(c: Visit): number {
+  const every = c.config.every as Duration, all = getSetting<Record<string, { at: number; used: number }>>(dripKey(c.run.workflowId)) ?? {}
+  const last = all[c.step.id]
+  let slot = !last || shift(last.at, every) <= c.now ? { at: c.now, used: 0 } : last
+  if (slot.used >= Math.max(1, Number(c.config.batch))) slot = { at: shift(slot.at, every), used: 0 }
+  // Batches line up inside the send window, so a night's worth does not go out at once in the morning.
+  slot.at = opens(c, slot.at)
+  setSetting(dripKey(c.run.workflowId), { ...all, [c.step.id]: { ...slot, used: slot.used + 1 } })
+  return slot.at
+}
+
+// ---- Data ----
+
+const NUMERIC: Record<string, (a: number, b: number) => number> = { add: (a, b) => a + b, subtract: (a, b) => a - b, multiply: (a, b) => a * b, divide: (a, b) => a / b, round: a => Math.round(a) }
+function calculate(c: Visit): unknown {
+  const { config, ctx } = c, input = rawValue(config.input, ctx), value = text(c, config.input)
+  if (config.operation in NUMERIC) {
+    const b = config.operation === 'round' ? 0 : toNumber(rawValue(config.second, ctx))
+    if (config.operation === 'divide' && !b) throw new AppError('It cannot divide by zero')
+    // Keeps 0.1 + 0.2 at 0.3.
+    return Number(NUMERIC[config.operation](toNumber(input), b).toPrecision(12))
+  }
+  switch (config.operation) {
+    case 'uppercase': return value.toUpperCase()
+    case 'lowercase': return value.toLowerCase()
+    case 'titlecase': return value.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (_, gap, letter) => gap + letter.toUpperCase())
+    case 'first_word': return value.split(/\s+/)[0]
+    case 'replace': { const find = render(config.second, ctx); return find ? value.replaceAll(find, () => render(config.third, ctx)) : value }
+    case 'currency': { const n = toNumber(input); return n.toLocaleString('en-US', { style: 'currency', currency: getAccount().currency, maximumFractionDigits: n % 1 ? 2 : 0 }) }
+    case 'phone': return formatPhone(normalizePhone(value)) || value
+    case 'date': case 'add_days': {
+      if (!value) return ''
+      const at = savedDate(input)
+      if (at == null) throw new AppError(`"${value}" is not a date`)
+      const day = local(config.operation === 'date' ? at : shift(at, { amount: Math.round(toNumber(rawValue(config.second, ctx))), unit: 'days' }))
+      try { return format(day, config.format || 'MMMM d, yyyy') } catch { throw new AppError(`"${config.format}" is not a date format. Try MMMM d, yyyy`) }
+    }
+    default: return value
+  }
+}
+
+function webhook(c: Visit): Plan {
+  const { config, ctx, run, step } = c
+  assertFilled(c, config.url, ...((config.data ?? []) as KeyValue[]).map(d => d.value), ...((config.headers ?? []) as KeyValue[]).map(h => h.value))
+  // A tag at the very start may hold the whole address. Anywhere else it is one piece of it.
+  let url = String(config.url ?? '').trim().replace(/\{\{[^}]*\}\}/g, (tag, at) => (at === 0 ? text(c, tag) : encodeURIComponent(text(c, tag))))
+  const method = config.method ?? 'POST', rows = ((config.data ?? []) as KeyValue[]).filter(d => d.key?.trim())
+  const data = Object.fromEntries(rows.map(d => [d.key.trim(), rawValue(d.value, ctx)]))
+  let body: string | undefined
+  if (method === 'GET') {
+    if (rows.length && URL.canParse(url)) { const u = new URL(url); for (const [k, v] of Object.entries(data)) u.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v)); url = u.href }
+  } else body = JSON.stringify(rows.length ? data : { workflow: { id: run.workflowId, name: getWorkflow(run.workflowId).name }, ...Object.fromEntries(['contact', 'company', 'opportunity', 'appointment', 'message'].filter(k => Object.keys(ctx[k]).length).map(k => [k, ctx[k]])) })
+  const headers = { 'user-agent': 'homou-webhook/1.0', ...(body !== undefined && { 'content-type': 'application/json' }), ...Object.fromEntries(((config.headers ?? []) as KeyValue[]).filter(h => h.key?.trim()).map(h => [h.key.trim().toLowerCase(), text(c, h.value).replace(/[\r\n]+/g, ' ')])) }
+  const host = URL.canParse(url) ? new URL(url).hostname : url
+  return {
+    would: `send ${method} to ${url}${body ? ` with ${short(body, 1_000)}` : ''}`, output: { status: 200, body: '(their reply)' },
+    send: async () => {
+      const reply = await callWebhook({ method, url, headers, body })
+      const size = JSON.stringify(reply.body).length
+      const output = { status: reply.status, body: size > 50_000 ? JSON.stringify(reply.body).slice(0, 50_000) : reply.body }
+      // A workflow that looks at the status code wants to handle errors itself.
+      if (reply.status >= 400 && !JSON.stringify(c.graph).includes(`steps.${step.id}.status`)) throw new AppError(`${host} answered with an error (${reply.status}). ${short(typeof reply.body === 'string' ? reply.body.replace(/<[^<>]+>/g, ' ') : JSON.stringify(reply.body))}`.trim())
+      return { detail: `${host} answered ${reply.status}`, output }
+    },
+  }
+}
+/** Whether running a step again after a crash could repeat something outside the CRM. */
+export const cannotRepeat = (step: WorkflowStep) => step.type === 'ai_agent' || (step.type === 'webhook' && !REPEATABLE.includes(step.config.method ?? 'POST'))
+
+// ---- The list ----
+
+const tagNames = (ids: string[]) => { const all = listTags(); const found = ids.map(id => all.find(t => t.id === id)).filter(t => t != null); if (!found.length) throw new AppError('The tag it uses was deleted. Pick another one in this step.'); return found }
+const quoted = (names: string[]) => names.map(n => `"${n}"`).join(', ')
+const sayField = (path: string) => writableFields().get(path)?.label ?? path
+
+export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
+  send_sms: c => message(c, 'sms'),
+  send_email: c => (c.config.thread || c.paced || c.settings.email ? emailStep(c) : message(c, 'email')),
+  notify_me: c => {
+    const title = text(c, c.config.title), body = text(c, c.config.body)
+    return { would: `notify you: ${title}${body ? `. ${body}` : ''}`, act: () => { notify(title, { body: body || undefined, link: c.run.contactId ? `/contacts/${c.run.contactId}` : `/workflows/${c.run.workflowId}` }); return { detail: `Notified you: ${title}` } } }
+  },
+  add_comment: visit => {
+    const c = resumed(visit), waits = waitsFor(c, missingTags(c.config.body ?? '', c.ctx))
+    if (waits) return waits
+    assertFilled(c, c.config.body)
+    const body = text(c, c.config.body)
+    return { would: `add this comment: ${body}`, send: async id => { await sendMessage({ id, contactId: c.run.contactId!, channel: 'comment', body }); return { detail: `Commented: ${body}` } } }
+  },
+  update_conversation: c => {
+    const [patch, does, did] = ({
+      close: [{ status: 'closed' }, 'close', 'Closed'], open: [{ status: 'open', snoozedUntil: null }, 'open', 'Opened'], read: [{ unread: 0 }, 'mark as read', 'Marked as read:'], unread: [{ unread: 1 }, 'mark as unread', 'Marked as unread:'],
+      star: [{ starred: true }, 'star', 'Starred'], unstar: [{ starred: false }, 'remove the star from', 'Removed the star from'],
+    } as const)[c.config.action as 'close']
+    return { would: `${does} the conversation`, act: () => { updateConversation(ensureConversation(c.run.contactId!).id, patch as Partial<typeof conversations.$inferSelect>); return { detail: `${did} the conversation` } } }
+  },
+
+  ai_write: aiWrite, ai_decide: aiDecide, ai_extract: aiExtract, ai_agent: aiAgent,
+
+  add_tag: c => {
+    const tags = tagNames(c.config.tagIds), names = quoted(tags.map(t => t.name))
+    return {
+      would: `add ${names}`, pretend: { 'contact.tag_ids': [...new Set([...c.ctx.contact.tag_ids, ...tags.map(t => t.id)])], 'contact.tags': [...new Set([...c.ctx.contact.tags, ...tags.map(t => t.name)])] },
+      act: () => { for (const t of tags) addTag(c.run.contactId!, t.id); return { detail: `Added ${names}` } },
+    }
+  },
+  remove_tag: c => {
+    const tags = tagNames(c.config.tagIds), names = quoted(tags.map(t => t.name))
+    return {
+      would: `remove ${names}`, pretend: { 'contact.tag_ids': c.ctx.contact.tag_ids.filter((id: string) => !tags.some(t => t.id === id)), 'contact.tags': c.ctx.contact.tags.filter((n: string) => !tags.some(t => t.name === n)) },
+      act: () => { for (const t of tags) removeTag(c.run.contactId!, t.id); return { detail: `Removed ${names}` } },
+    }
+  },
+  update_fields: c => {
+    const rows = (c.config.values as FieldValue[]).filter(r => r.field), values: Record<string, unknown> = {}, kept: string[] = []
+    for (const { field, value } of rows) {
+      const v = rawValue(value, c.ctx)
+      // Left blank on purpose clears the field. A merge tag that came out blank does not.
+      if (String(value ?? '').trim() && (v == null || v === '')) kept.push(sayField(field)); else values[field] = v
+    }
+    if (!Object.keys(values).length) return skip(`there was nothing to put in ${kept.join(', ')}`)
+    const note = kept.length ? `. Left alone because the new value was blank: ${kept.join(', ')}` : ''
+    return { would: `set ${Object.entries(values).map(([k, v]) => `${sayField(k)} to "${v}"`).join(', ')}${note}`, pretend: values, act: () => ({ detail: `Updated ${setFields(c.run, values).join(', ')}${note}` }) }
+  },
+  create_contact: c => {
+    const email = text(c, c.config.email), phone = text(c, c.config.phone), name = text(c, c.config.name), keep = !!c.config.switch
+    if (!email && !phone && !name) return skip('there was no email, phone or name to look for')
+    const found = (email && findByAddress({ email })) || (phone && findByAddress({ phone })) || null
+    const move = (id: string): Partial<Outcome> => (keep ? { run: { contactId: id, opportunityId: null, appointmentId: null } } : {})
+    if (found) return { detail: `Found ${found.name}`, output: { id: found.id, name: found.name }, ...move(found.id) }
+    return {
+      would: `add ${name || email || phone} as a new contact`, output: { id: 'new', name: name || email || phone },
+      act: () => { const added = createContact({ email: email || undefined, phone: phone || undefined, name: name || undefined, source: 'Automation' }); return { detail: `Added ${added.name}`, output: { id: added.id, name: added.name }, ...move(added.id) } },
+    }
+  },
+  add_note: c => { const body = text(c, c.config.body); return { would: `add this note: ${body}`, act: () => { createNote({ contactId: c.run.contactId, opportunityId: c.run.opportunityId, body }); return { detail: `Added note: ${body}` } } } },
+  create_task: c => {
+    const { config } = c, title = text(c, config.title), by = config.due?.amount != null ? shift(c.now, config.due) : null
+    // A call that is due in days is due on that day: at a time of day it would only come up then. And 0 days is today, not already over.
+    const dueAt = by && ['days', 'weeks'].includes(config.due.unit) && (config.type === 'call' || !config.due.amount) ? dayEnd(by) : by
+    // One call to somebody is enough, however many automations ask for it. One that is planned for later than this is another call.
+    const listed = config.type === 'call' && c.run.contactId && !c.test ? db.select({ title: tasks.title, dueAt: tasks.dueAt }).from(tasks).where(and(eq(tasks.type, 'call'), eq(tasks.contactId, c.run.contactId), isNull(tasks.completedAt))).all().find(t => !t.dueAt || !dueAt || t.dueAt <= dueAt) : undefined
+    if (listed) return skip(`${firstName(c)} is on your list of calls already, with "${listed.title}"`)
+    return {
+      would: `add the task "${title}"${dueAt ? `, due ${sayWhen(dueAt)}` : ''}`,
+      act: () => { createTask({ title, description: text(c, config.description) || null, type: config.type, priority: config.priority, dueAt, contactId: c.run.contactId, opportunityId: c.run.opportunityId }); return { detail: `Added the task "${title}"${dueAt ? `, due ${sayWhen(dueAt)}` : ''}` } },
+    }
+  },
+  set_dnd: c => {
+    const { channel, on } = c.config as { channel: 'all' | 'sms' | 'email' | 'call'; on: boolean }
+    const what = { all: 'anything', sms: 'texts', email: 'emails', call: 'calls' }[channel], each = channel === 'all' ? ['sms', 'email', 'call'] : [channel]
+    // "Everything" counts for more than one channel, so they would still not get any.
+    if (!on && channel !== 'all' && findContact(c.run.contactId)?.dnd.all) return skip(`everything is turned off for ${firstName(c)}, so ${what} stay off. Pick "Everything" in this step to turn them back on`)
+    const dnd = on || channel !== 'all' ? { [channel]: on } : { all: false, sms: false, email: false, call: false }
+    return { would: `turn ${what} ${on ? 'off' : 'back on'} for ${firstName(c)}`, pretend: Object.fromEntries(each.map(k => [`contact.dnd_${k}`, on])), act: () => { setDnd(c.run.contactId!, dnd, `An automation turned ${what} ${on ? 'off' : 'back on'}`); return { detail: `Turned ${what} ${on ? 'off' : 'back on'}` } } }
+  },
+  delete_contact: c => ({
+    would: `delete ${c.ctx.contact.name} for good and end the automation`,
+    act: () => {
+      // The run would be deleted along with the contact, and with it the only trace of why.
+      db.update(workflowRuns).set({ contactId: null, opportunityId: null }).where(eq(workflowRuns.id, c.run.id)).run()
+      deleteContacts([c.run.contactId!])
+      return { detail: `Deleted ${c.ctx.contact.name}`, end: 'The contact was deleted', run: { contactId: null, opportunityId: null } }
+    },
+  }),
+
+  create_opportunity: c => {
+    const { config, run } = c, { index, name: stage } = stageOf(config.pipelineId, config.stageId)
+    const name = text(c, config.name) || c.ctx.contact.name, valueCents = text(c, config.value) ? Math.round(toNumber(rawValue(config.value, c.ctx)) * 100) : undefined
+    const open = config.duplicates ? undefined : listOpportunities({ contactId: run.contactId!, pipelineId: config.pipelineId, status: 'open' })[0]
+    const shown = open ? open.name : name
+    const pretend = { 'opportunity.name': shown, 'opportunity.stage_id': config.stageId, 'opportunity.pipeline_id': config.pipelineId, 'opportunity.stage_name': stage, 'opportunity.status': 'open', ...(valueCents != null && { 'opportunity.value': valueCents / 100 }) }
+    if (!open) return { would: `add the opportunity "${name}" in ${stage}`, output: { id: 'new' }, pretend, act: () => { const o = createOpportunity({ contactId: run.contactId, pipelineId: config.pipelineId, stageId: config.stageId, name, valueCents, source: 'Automation' }); return { detail: `Added the opportunity "${o.name}" in ${stage}`, output: { id: o.id }, run: { opportunityId: o.id } } } }
+    // A deal that is already further along is not pulled back.
+    const forward = index > stageOf(config.pipelineId, open.stageId).index
+    return {
+      would: `update the open opportunity "${open.name}"${forward ? ` and move it to ${stage}` : ''}`, output: { id: open.id }, pretend: { ...pretend, ...(!forward && { 'opportunity.stage_id': open.stageId, 'opportunity.stage_name': open.stageName }) },
+      act: () => { if (forward || valueCents != null) updateOpportunity(open.id, { ...(forward && { pipelineId: config.pipelineId, stageId: config.stageId }), ...(valueCents != null && { valueCents }) }); return { detail: `Already had the open opportunity "${open.name}"${forward ? `, moved it to ${stage}` : ', left it in its stage'}`, output: { id: open.id }, run: { opportunityId: open.id } } },
+    }
+  },
+  move_opportunity: c => {
+    const { name: stage } = stageOf(c.config.pipelineId, c.config.stageId), deal = dealFor(c, c.config.pipelineId)
+    if (!deal) return skip(`${firstName(c)} has no open opportunity`)
+    return { would: `move "${deal.name}" to ${stage}`, pretend: { 'opportunity.stage_id': c.config.stageId, 'opportunity.pipeline_id': c.config.pipelineId, 'opportunity.stage_name': stage }, act: () => { updateOpportunity(deal.id, { pipelineId: c.config.pipelineId, stageId: c.config.stageId }); return { detail: `Moved "${deal.name}" to ${stage}`, run: { opportunityId: deal.id } } } }
+  },
+  opportunity_status: c => {
+    const { status } = c.config, deal = dealFor(c, undefined, status === 'open' ? 'any' : 'open')
+    if (!deal) return skip(`${firstName(c)} has no ${status === 'open' ? '' : 'open '}opportunity`)
+    const lostReason = status === 'lost' ? text(c, c.config.lostReason) || null : null
+    return { would: `mark "${deal.name}" as ${status}`, pretend: { 'opportunity.status': status }, act: () => { updateOpportunity(deal.id, { status, ...(lostReason && { lostReason }) }); return { detail: `Marked "${deal.name}" as ${status}`, run: { opportunityId: deal.id } } } }
+  },
+
+  book_appointment: c => {
+    const calendar = getCalendar(c.config.calendarId), from = shift(c.now, c.config.after)
+    const startAt = freeSlots(calendar.id, from, from + calendar.maxDaysAhead * DAY)[0]
+    if (!startAt) throw new AppError(`There is no open time on "${calendar.name}"`)
+    const time = format(local(startAt), "EEEE, MMMM d 'at' h:mm a")
+    return { would: `book ${calendar.name} for ${time}`, output: { time }, act: () => { const a = bookAppointment({ calendarId: calendar.id, contactId: c.run.contactId, opportunityId: c.run.opportunityId, startAt, onlyIfFree: true }); return { detail: `Booked ${calendar.name} for ${time}`, output: { time }, run: { appointmentId: a.id }, vars: { appointmentId: a.id } } } }
+  },
+  appointment_status_set: c => {
+    const { status } = c.config, all = listAppointments({ contactId: c.run.contactId! }).filter(a => !['cancelled', 'invalid'].includes(a.status))
+    // Without one in the workflow: what is still to come for confirming or cancelling, what was last for showed or no-show.
+    const a = findAppointment(c.run.appointmentId) ?? (status === 'confirmed' || status === 'cancelled' ? all.find(x => x.endAt > c.now) : all.findLast(x => x.startAt <= c.now))
+    if (!a) return skip(`${firstName(c)} has no appointment to update`)
+    const says = status === 'no_show' ? 'no-show' : status
+    return { would: `mark "${a.title}" as ${says}`, pretend: { 'appointment.status': status }, act: () => { updateAppointment(a.id, { status }); return { detail: `Marked "${a.title}" as ${says}`, run: { appointmentId: a.id }, vars: { appointmentId: a.id } } } }
+  },
+
+  wait: waitStep, wait_reply: waitReply, wait_call: waitCall, wait_until: waitUntil,
+  if_else: c => { const all = c.step.branches!, hit = all.slice(0, -1).find(b => matches(c.ctx, b.filters)) ?? all.at(-1)!; return { detail: `Took "${hit.name}"`, branch: hit.id } },
+  split: c => {
+    const all = c.step.branches!
+    let left = Math.random() * 100
+    const hit = all.find(b => (left -= b.percent ?? 0) < 0) ?? all.at(-1)!
+    return { detail: `Took "${hit.name}"`, branch: hit.id }
+  },
+  goal: c => {
+    const what = goalText(c), { otherwise } = c.config as GoalConfig
+    if (c.state.jumped) return { detail: `Goal reached (${what}), so it skipped ahead to here`, vars: { mute: false } }
+    if (goalReached(c)) return { detail: `Goal reached: ${what}`, vars: { mute: false } }
+    if (otherwise === 'end') return { detail: `Goal not reached (${what}), so the automation ended`, end: 'The goal was not reached' }
+    if (otherwise === 'continue') return { detail: `Goal not reached (${what}), so it carried on` }
+    return { until: null, what: `until ${what}`, state: { goal: true } }
+  },
+  drip: c => {
+    const batch = `${c.config.batch} every ${sayDuration(c.config.every)}`
+    if (c.state.until != null) return c.now >= c.state.until ? { detail: `Let through, ${batch}` } : { until: c.state.until, what: `for its turn at ${sayWhen(c.state.until)}, ${batch}`, state: c.state }
+    return { would: `let people through ${batch}`, act: () => { const until = dripSlot(c); return until <= c.now ? { detail: `Let through, ${batch}` } : { until, what: `for its turn at ${sayWhen(until)}, ${batch}`, state: { until } } } }
+  },
+  go_to: c => {
+    const to = locate(c.graph, c.config.stepId)?.step
+    // Trying out one step runs it without the rest around it.
+    const elsewhere = !to && c.test ? locate(getWorkflow(c.run.workflowId).draft, c.config.stepId)?.step : null
+    if (elsewhere) return { detail: `Would go to "${stepName(elsewhere)}"` }
+    if (!to) throw new AppError('The step it jumps to was deleted')
+    // Waits take no time in a test, so a loop would spin forever.
+    if (c.test && !isAhead(c.graph, c.step.id, to.id)) return { detail: `Would go back to "${stepName(to)}" and repeat from there. The test stops here`, end: 'The test stopped where the automation repeats' }
+    if ((c.vars.jumps ?? 0) >= 500) throw new AppError('It jumped back 500 times, so it was stopped')
+    return { detail: `Went to "${stepName(to)}"`, goTo: to.id, vars: { jumps: (c.vars.jumps ?? 0) + 1, laps: (c.vars.laps ?? 0) + 1 } }
+  },
+  add_to_workflow: c => {
+    const other = getWorkflow(c.config.workflowId), list = other.settings.sending
+    return { would: `add ${firstName(c)} to "${other.name}"`, act: () => {
+      const label = `"${getWorkflow(c.run.workflowId).name}"`, no = list ? admission(other, c.run.contactId!)(findContact(c.run.contactId)!) : null
+      if (no && no.kind !== 'wait') return skip(`not added to "${other.name}". ${no.reason}`)
+      // A list that is off or paused keeps them until it goes on.
+      if (list && (other.status !== 'published' || no)) {
+        if (findPerson(other.id, c.run.contactId)) return skip(`not added to "${other.name}". They are already in it`)
+        db.insert(workflowPeople).values({ workflowId: other.id, contactId: c.run.contactId!, source: label }).run()
+        return { detail: `Added to the list of "${other.name}"` }
+      }
+      const got = enrollAs(other, idsOf(c), { type: 'workflow', label: `Added by ${label}` })
+      return 'why' in got ? skip(`not added to "${other.name}". ${got.why}`) : { detail: `Added to "${other.name}"` }
+    } }
+  },
+  remove_from_workflow: c => {
+    const { scope, workflowId } = c.config, one = scope !== 'others' && scope !== 'campaigns', name = one ? `"${getWorkflow(workflowId).name}"` : scope === 'campaigns' ? 'all email campaigns' : 'all other automations'
+    if (one && workflowId === c.run.workflowId) return { detail: 'Left this automation', end: 'It removed itself' }
+    const which = (id: string) => (one ? id === workflowId : id !== c.run.workflowId && (scope === 'others' || emailsAList(getWorkflow(id))))
+    return { would: `stop ${name} for ${firstName(c)}`, act: () => {
+      const why = `Stopped by "${getWorkflow(c.run.workflowId).name}"`, waiting = stillIn(c.run.contactId!).filter(x => !x.p.runId && which(x.w.id))
+      for (const { p } of waiting) endPerson(p, 'stopped', why)
+      const n = waiting.length + stopRuns(r => r.contactId === c.run.contactId && r.id !== c.run.id && which(r.workflowId), why)
+      return n ? { detail: `Stopped ${name}` } : skip(`${firstName(c)} was not in ${one ? name : scope === 'campaigns' ? 'any email campaign' : 'any other automation'}`)
+    } }
+  },
+  end: () => ({ detail: 'Ended here', end: 'Reached an end step' }),
+
+  set_value: c => { const value = calculate(c); return { detail: `Result: ${value === '' ? '(blank)' : value}`, output: { value } } },
+  update_custom_value: c => {
+    const row = listValues().find(v => v.key === c.config.key)
+    if (!row) throw new AppError('The custom value it changes was deleted')
+    const value = text(c, c.config.value)
+    return { would: `set "${row.name}" to "${value}"`, pretend: { [`custom_values.${row.key}`]: value }, act: () => { updateValue(row.id, { value }); return { detail: `Set "${row.name}" to "${value}"` } } }
+  },
+  webhook,
+}

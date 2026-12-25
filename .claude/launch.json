@@ -1,0 +1,24 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "crm",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "start"
+      ],
+      "port": 4747
+    },
+    {
+      "name": "crm-test",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "CRM_DATA_DIR=data-test",
+        "CRM_PORT=4757",
+        "npm",
+        "start"
+      ],
+      "port": 4757
+    }
+  ]
+}

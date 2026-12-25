@@ -1,0 +1,27 @@
+/* Inputs in a detail row look like plain text until you point at them. */
+.inline-field {
+  & input:not([type='checkbox']), & textarea, & [role='combobox'], & [data-date] > div > button:first-child {
+    border-color: transparent;
+    background-color: transparent;
+    box-shadow: none;
+    min-height: 2rem;
+    padding-inline: 0.5rem;
+    text-overflow: ellipsis;
+    &:hover, &[data-state='open'] { border-color: var(--input); }
+    &:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 35%, transparent); }
+  }
+  & input:not([type='checkbox']), & [role='combobox'], & [data-date] > div > button:first-child { height: 2rem; }
+  & textarea { padding-block: 0.375rem; resize: none; }
+  /* A phone draws inputs at 16px so it does not zoom in. The rest of the list keeps up. */
+  @media (width < 48rem) { & [role='combobox'], & [data-date] > div > button:first-child { font-size: 1rem; } }
+  /* On touch the buttons at the end are always there, so the text stops before them. */
+  @media (pointer: coarse) { &:has(> [data-action]) input { padding-right: 3.75rem; } }
+  &[data-empty] [role='combobox'] { color: var(--muted-foreground); }
+  & [role='combobox'] { position: relative; }
+  & [role='combobox'] > svg:last-child { position: absolute; right: 0.375rem; background: var(--background); }
+  & [role='combobox'] > span > svg { display: none; }
+  /* The arrows and calendar icon only matter while you are changing something. */
+  & [role='combobox'] > svg:last-child, & [data-date] > div > button:first-child > svg { opacity: 0; }
+  & [data-date] > div > button:first-child > svg { display: none; }
+  & [role='combobox']:is(:hover, :focus-visible, [data-state='open']) > svg:last-child { opacity: 0.5; }
+}
