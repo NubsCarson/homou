@@ -38,7 +38,7 @@ async function shot(name) {
 const click = async (px, py) => { if (win) await ask('click', Math.round(px), Math.round(py)); else x('mousemove', Math.round(px), Math.round(py), 'sleep', 0.15, 'click', 1) }
 /** "ctrl+k", "alt", "Enter" */
 const NAMES = { ctrl: '^', alt: '%', shift: '+', Enter: '{ENTER}', Escape: '{ESC}', Up: '{UP}', Down: '{DOWN}' }
-const keys = async what => { if (win) await ask('keys', what === 'alt' ? '%' : what.split('+').map(k => NAMES[k] ?? k).join('')); else x('key', what === 'alt' ? 'Alt_L' : what.replace('Enter', 'Return')) }
+const keys = async what => { if (win) await ask('keys', what === 'alt' ? '%' : what.split('+').map(k => NAMES[k] ?? k).join('')); else x('key', what.replace('Enter', 'Return').replace('=', 'equal')) }
 const type = async text => { if (win) await ask('keys', text.replace(/[+^%~(){}[\]]/g, '{$&}')); else x('type', '--delay', 25, text) }
 /** The windows of the app that can be seen, the biggest first. */
 async function windows() {
@@ -60,7 +60,8 @@ const run = (args = [], env = {}) => { spawn(app, args, { env: { ...process.env,
 async function start({ env, args = [], early } = {}) {
   const at = Date.now()
   run([`--remote-debugging-port=${DEBUG}`, ...args], env)
-  if (early) { await until(front); await sleep(300); await shot(early) }
+  // Nothing may flash before the app is there.
+  if (early) { await until(front); for (let i = 0; i < 4; i++) { await shot(early); await sleep(150) } }
   browser = await until(() => chromium.connectOverCDP(`http://127.0.0.1:${DEBUG}`, { timeout: 5_000 }), 60_000)
   if (!browser) throw new Error('The app did not open')
   page = await until(() => browser.contexts()[0].pages().find(p => /^(file|http)/.test(p.url())), 20_000)
@@ -71,14 +72,15 @@ async function start({ env, args = [], early } = {}) {
   await page.waitForURL(/^http/, { timeout: 60_000 })
   return Date.now() - at
 }
-/** Its own menu, as with the keyboard: Alt, the first menu, the last thing in it. */
+const stop = () => { try { execFileSync(...(win ? ['taskkill', ['/F', '/IM', 'Homou.exe']] : ['pkill', ['-9', '-f', '[Hh]omou.*(AppImage|--type=|remote-debugging)']]), { stdio: 'ignore' }) } catch { /* nothing was left */ } }
+/** With the keys, as somebody without a mouse would: on Windows Alt, the first menu and the last thing in it. Linux shows no menu there. */
 async function quit(name) {
-  await (await front()) ?? run()
-  await keys('alt'); await sleep(500); await keys(win ? 'Enter' : 'Down'); await sleep(500)
-  if (name) await shot(name)
-  await keys('Up'); await sleep(200); await keys('Enter')
+  if (!await front()) { run(); await until(front); await sleep(700) }
+  if (win) { await keys('alt'); await sleep(500); await keys('Enter'); await sleep(500); if (name) await shot(name); await keys('Up'); await sleep(200); await keys('Enter') } else await keys('ctrl+q')
   const gone = await until(async () => !await health() && !copies(), 30_000)
   await browser?.close().catch(() => {})
+  // What comes next has to meet its own copy and not this one.
+  if (!gone) stop()
   return !!gone
 }
 const go = async (at, ms = 1200) => { await page.goto(`${HOME}${at}`); await sleep(ms) }
@@ -181,7 +183,9 @@ await step('Light, dark and glass', async () => {
     await go('/contacts'); await page.getByText(PERSON).first().click(); await sleep(900); await shot(`${name}-sheet`); await page.keyboard.press('Escape'); await sleep(500)
     await go('/settings/appearance')
   }
-  check('the look is written down', JSON.parse(fs.readFileSync(path.join(notes, 'look.json'), 'utf8')).glass === true)
+  // On Linux nothing shines through the window: the glass lies over a picture of its own.
+  const { theme, glass: through } = JSON.parse(fs.readFileSync(path.join(notes, 'look.json'), 'utf8'))
+  check('the look is written down', theme === 'dark' && through === win, { theme, through })
 })
 
 // ---- The window ----
@@ -201,7 +205,7 @@ await step('The buttons of the window', async () => {
   await press(2); check('it is put away', !await front())
   run(); check('opening the app again brings it back', await until(front, 8_000)); await sleep(700)
   await press(0); await sleep(500); await shot('closed-says')
-  check('it says that it keeps running', (await windows()).length || !win); await keys('Enter'); await sleep(900)
+  check('it says that it keeps running', (await windows()).length || !win); if (win) await keys('Enter'); else { await keys('Tab'); await keys('Enter') } await sleep(900)
   await shot('closed'); check('the window is gone and the CRM still runs', !await front() && (await health())?.ok)
   const pid = (await health()).pid
   run(); check('a second start shows the same one', await until(front, 8_000) && (await health()).pid === pid); await sleep(700); await shot('second-start')
@@ -218,7 +222,7 @@ await step('Closing and opening again', async () => {
   check('the look stayed', await page.evaluate(() => document.documentElement.classList.contains('glass')) || !JSON.parse(fs.readFileSync(path.join(notes, 'look.json'), 'utf8')).glass)
 })
 await step('It is cut off in the middle', async () => {
-  if (win) execFileSync('taskkill', ['/F', '/IM', 'Homou.exe'], { stdio: 'ignore' }); else execFileSync('pkill', ['-9', '-f', '[Hh]omou.*(AppImage|--type=|remote-debugging)'])
+  stop()
   await until(async () => !await health(), 10_000); await sleep(1000)
   await start(); await page.waitForSelector('[data-sidebar] a')
   check('it opens again with everything in it', (await read(`/contacts?search=${encodeURIComponent(PERSON)}`)).total === 1)
@@ -251,7 +255,8 @@ if (win && next) await step('A new version', async () => {
   const old = installed().version, people = async () => (await read('/contacts')).total
   await start(); await page.waitForSelector('[data-sidebar] a'); await go('/settings/data')
   const had = await people(), { pid } = await health(), about = () => page.evaluate(() => window.crmApp.send({ do: 'about' }))
-  check('it finds and gets the new one', await until(async () => (await about()).update.state === 'ready', 120_000), await about()); await sleep(500); await shot('update-ready')
+  if (!check('it finds and gets the new one', await until(async () => ['ready', 'failed'].includes((await about()).update.state), 120_000) && (await about()).update.state === 'ready', await about())) console.log(fs.readFileSync(path.join(notes, 'updates.log'), 'utf8').slice(0, 3000))
+  await sleep(500); await shot('update-ready')
   await page.getByRole('button', { name: /^(Update|Restart)/ }).first().click()
   for (let i = 0; i < 6; i++) { await sleep(1500); await shot('update-running') }
   await browser.close().catch(() => {})

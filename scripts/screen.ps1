@@ -35,6 +35,8 @@ public static class Win {
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   $what, $rest = $line -split "`t"
+  # One word alone would be taken apart into letters.
+  $rest = @($rest)
   $said = 'ok'
   try {
     switch ($what) {

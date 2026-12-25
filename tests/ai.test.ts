@@ -120,7 +120,7 @@ describe('the sign-in never reads files on this computer', () => {
     expect(sent).toHaveLength(1)
     expect(usage).toMatchObject({ input: 5, output: 2 })
     expect(usage.usd).toBeCloseTo(price('fast', usage), 9)
-    expect(body).toContain(`@${secret}`)
+    expect(JSON.parse(body).messages[0].content[0].text).toContain(`@${secret}`)
     expect(body).not.toContain('PELICAN')
     // Only the CRM's own tools reach Claude: no terminal, no files, no web.
     expect(sent.flatMap(b => (JSON.parse(b).tools ?? []).map((t: { name: string }) => t.name))).toEqual(['mcp__crm__get_contact'])

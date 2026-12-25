@@ -11,7 +11,7 @@ const stop = message => { console.error(`\n${message}\n`); process.exit(1) }
 const say = what => console.log(`\n[${Math.round((Date.now() - since) / 1000)} s] ${what}`)
 /** What a program says, also what it says about errors: codesign and spctl say everything there. */
 const ask = (what, ...args) => { const { status, stdout, stderr } = spawnSync(what, args, { cwd: root, encoding: 'utf8' }); return { ok: status === 0, said: `${stdout ?? ''}${stderr ?? ''}`.trim() } }
-const must = (name, { ok, said }, like = /./) => { if (!ok || !like.test(said)) stop(`${name}: no.\n${said}`); console.log(`  yes  ${name}`); return said }
+const must = (name, { ok, said }, like = /^/) => { if (!ok || !like.test(said)) stop(`${name}: no.\n${said}`); console.log(`  yes  ${name}`); return said }
 
 if (process.platform !== 'darwin') stop('Only a Mac can sign and check a Mac app.')
 if (ask('git', 'status', '--porcelain').said) stop('Something is not committed, and would be missing in the app. Commit it, then try again.')
@@ -22,8 +22,14 @@ if (!ask('xcrun', 'notarytool', 'history', '--keychain-profile', PROFILE).ok) st
 
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')), to = path.join(root, 'release', version)
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'homou-release-'))), made = path.join(work, 'release')
-process.on('exit', () => fs.rmSync(work, { recursive: true, force: true }))
+const at = path.join(work, 'disk')
 process.on('SIGINT', () => process.exit(1))
+process.on('exit', code => {
+  if (fs.existsSync(at)) ask('hdiutil', 'detach', at, '-force')
+  // Apple's part takes long, so what was made is not thrown away because of one thing that is wrong with it.
+  if (code && fs.existsSync(path.join(made, 'latest-mac.yml'))) return console.error(`What was made is still in ${made}`)
+  fs.rmSync(work, { recursive: true, force: true })
+})
 // Whatever else is set for signing in this Terminal is not meant for this.
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CSC_|WIN_CSC_|APPLE_|ELECTRON_|CRM_(?!PORT$)|GH_|GITHUB_)/.test(name)))
 const run = (what, ...args) => { try { execFileSync(what, args, { cwd: work, env: { ...env, GITHUB_REPOSITORY: repo, APPLE_KEYCHAIN_PROFILE: PROFILE }, stdio: 'inherit' }) } catch { stop(`That did not work: ${what} ${args.join(' ')}`) } }
@@ -43,13 +49,14 @@ function look(app, where) {
 let signer = ''
 for (const arch of ['arm64', 'x64']) {
   say(`Looking at the one for ${arch === 'arm64' ? 'Apple chips' : 'Intel'}`)
-  const dmg = path.join(made, `Homou-mac-${arch}.dmg`), at = path.join(work, `disk-${arch}`), out = path.join(work, `zip-${arch}`)
+  const dmg = path.join(made, `Homou-mac-${arch}.dmg`), out = path.join(work, `zip-${arch}`)
   signer = /origin=(.+)/.exec(must('Disk image: a Mac opens it', ask('spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', dmg), /source=Notarized Developer ID/))?.[1] ?? ''
   must("Disk image: it carries Apple's answer along", ask('xcrun', 'stapler', 'validate', dmg))
-  fs.mkdirSync(at)
+  fs.mkdirSync(at, { recursive: true })
   must('Disk image: it opens', ask('hdiutil', 'attach', dmg, '-readonly', '-nobrowse', '-mountpoint', at))
-  try { look(path.join(at, 'Homou.app'), 'In the disk image') } finally { ask('hdiutil', 'detach', at, '-force') }
-  must('Zip: it opens', ask('ditto', '-x', '-k', path.join(made, `Homou-mac-${arch}.zip`), out), /^/)
+  look(path.join(at, 'Homou.app'), 'In the disk image')
+  must('Disk image: it closes', ask('hdiutil', 'detach', at, '-force'))
+  must('Zip: it opens', ask('ditto', '-x', '-k', path.join(made, `Homou-mac-${arch}.zip`), out))
   look(path.join(out, 'Homou.app'), 'In the zip')
   // The other kind of chip runs only with Rosetta, which not every Mac has.
   if (arch === process.arch || (arch === 'x64' && ask('/usr/bin/arch', '-x86_64', '/usr/bin/true').ok)) run('node', 'scripts/try-app.mjs', path.join(out, 'Homou.app/Contents/MacOS/Homou'))

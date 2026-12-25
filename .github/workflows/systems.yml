@@ -46,7 +46,7 @@ jobs:
         run: npm run build
       - name: Tests
         shell: bash
-        run: npm test -- $ONLY
+        run: npm test -- --maxWorkers=2 $ONLY
         env:
           ONLY: ${{ inputs.only }}
 

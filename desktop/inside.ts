@@ -81,6 +81,8 @@ export const openedQuietly = () => process.argv.includes(QUIET) || (mac && app.g
 // ---- New versions ----
 
 const feed = path.join(process.resourcesPath, 'app-update.yml')
+/** What GitHub says while the repository is private, its first version is still a draft, or a version has nothing for this system. There is no newer one then, and nothing is wrong. */
+const NOTHING_OUT = ['HTTP_ERROR_404', 'ERR_XML_MISSED_ELEMENT', 'ERR_UPDATER_NO_PUBLISHED_VERSIONS', 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND']
 /** Linux can only replace the one file it was started from. */
 const knowsHow = fs.existsSync(feed) && (process.platform !== 'linux' || !!process.env.APPIMAGE)
 let update: AppUpdate = { state: knowsHow ? 'current' : 'off', version: null }, renewing = false
@@ -100,7 +102,8 @@ function startUpdates() {
   // On a Mac the system looks at the new one first, and says so in a word of its own.
   if (mac) native.on('update-downloaded', () => now('ready'))
   else autoUpdater.on('update-downloaded', info => now('ready', info.version))
-  autoUpdater.on('error', () => {
+  autoUpdater.on('error', err => {
+    if (update.state === 'checking' && NOTHING_OUT.includes((err as { code?: string }).code ?? '')) return now('current', null)
     now('failed')
     if (renewing) { renewing = false; void host.open() }
   })

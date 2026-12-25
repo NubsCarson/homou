@@ -38,7 +38,7 @@ let fake: FakeSupabase, project: Awaited<ReturnType<FakeSupabase['addProject']>>
 beforeAll(async () => { fake = await new FakeSupabase().start(); project = await fake.addProject(); token = fake.addToken() })
 afterAll(() => fake.stop())
 beforeEach(async () => { vi.spyOn(console, 'error').mockImplementation(() => {}); await project.db.exec('drop schema if exists crm cascade; truncate storage.buckets'); Object.assign(project, { schemas: 'public,graphql_public', known: 'public,graphql_public', status: 'ACTIVE_HEALTHY' }); project.objects.clear(); fake.calls = [] })
-afterEach(() => { fake.trouble = fake.reword = null; fake.slowToNotice = 0; for (const c of copies.splice(0)) { c.close(); fs.rmSync(c.dir, { recursive: true, force: true }) } })
+afterEach(() => { fake.trouble = fake.reword = null; fake.slowToNotice = 0; const all = copies.splice(0); for (const c of all) c.close(); for (const c of all) fs.rmSync(c.dir, { recursive: true, force: true }) })
 
 const there = (sql: string, ...values: unknown[]) => fake.byHand(project, sql, values)
 const everything = (c: Copy) => Object.fromEntries(c.model.TABLES.map(t => [t.name, c.all(`select ${t.columns.map(x => `"${x.name}"`).join(', ')} from "${t.name}" order by ${t.pk.map(k => `"${k}"`).join(', ')}`).map(r => c.model.toWire(t, r)).filter(r => t.name !== 'settings' || c.model.shareSetting(r))]))
