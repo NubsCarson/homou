@@ -16,6 +16,7 @@
     "app": "npm run build && node desktop/build.ts",
     "app:dev": "electron desktop/main.ts",
     "app:build": "npm run build && electron-builder --config desktop/download.mjs --publish never",
+    "release:mac": "node scripts/release-mac.mjs",
     "dev": "node scripts/dev.mjs",
     "build": "vite build",
     "typecheck": "tsc --noEmit",

@@ -1,12 +1,17 @@
 name: Windows and Linux
 
-# By hand, before a release: the whole test suite on the systems it is not written on.
+# By hand, before a release: the whole test suite on the systems it is not written on, and the app itself, installed and used like a person would.
+# The pictures of that are under the run.
 on:
   workflow_dispatch:
     inputs:
       system:
         type: choice
         options: [both, windows, linux]
+        default: both
+      part:
+        type: choice
+        options: [both, tests, app]
         default: both
       only:
         description: Only these test files, with a space between them
@@ -17,6 +22,7 @@ permissions:
 
 jobs:
   tests:
+    if: inputs.part != 'app'
     strategy:
       fail-fast: false
       matrix:
@@ -43,3 +49,52 @@ jobs:
         run: npm test -- $ONLY
         env:
           ONLY: ${{ inputs.only }}
+
+  app:
+    if: inputs.part != 'tests'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.system == 'windows' && '["windows-latest"]' || inputs.system == 'linux' && '["ubuntu-latest"]' || '["windows-latest", "ubuntu-latest"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # The same app is not built twice.
+      - uses: actions/cache@v5
+        id: made
+        with:
+          path: |
+            release/Homou-*
+            next/Homou-*
+            next/latest*.yml
+          key: app-${{ runner.os }}-${{ hashFiles('desktop/**', 'server/**', 'shared/**', 'cloud/**', 'web/**', 'package.json', 'package-lock.json', 'vite.config.ts') }}
+      - name: Build
+        if: steps.made.outputs.cache-hit != 'true'
+        shell: bash
+        run: npm run app:build -- ${{ runner.os == 'Windows' && '--win' || '--linux' }} --x64
+      - name: Build the version after it
+        if: steps.made.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: bash
+        run: npx electron-builder --config desktop/download.mjs --publish never --win --x64 -c.extraMetadata.version=9.9.9 -c.directories.output=next
+      - name: Use it (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/use-app.mjs release pictures next
+      - name: Use it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xdotool openbox imagemagick x11-xserver-utils > /dev/null
+          xvfb-run --auto-servernum --server-args='-screen 0 1920x1080x24' dbus-run-session -- bash -c 'openbox & sleep 1; xsetroot -solid "#3a6ea5"; node scripts/use-app.mjs release pictures'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ runner.os }}
+          path: pictures
+          retention-days: 3

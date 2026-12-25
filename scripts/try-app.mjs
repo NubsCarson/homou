@@ -1,12 +1,13 @@
 // Opens the app that was just built, with an empty folder for its data, and sees whether the CRM in it answers. `node scripts/try-app.mjs`
+// Another one than this computer's own: put its program behind it.
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const made = path.resolve(import.meta.dirname, '../release'), port = 4790 + process.pid % 100
-const app = path.join(made, { darwin: `mac${process.arch === 'arm64' ? '-arm64' : ''}/Homou.app/Contents/MacOS/Homou`, win32: 'win-unpacked/Homou.exe', linux: 'linux-unpacked/homou' }[process.platform])
+const made = path.resolve(import.meta.dirname, '../release'), port = Number(process.env.CRM_PORT) || 4790 + process.pid % 100
+const app = process.argv[2] ?? path.join(made, { darwin: `mac${process.arch === 'arm64' ? '-arm64' : ''}/Homou.app/Contents/MacOS/Homou`, win32: 'win-unpacked/Homou.exe', linux: 'linux-unpacked/homou' }[process.platform])
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-try-')), log = path.join(dir, 'server.log')
 // It would wait for an answer to whether it may move to the Applications folder.
 fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ moved: true, stays: true }))

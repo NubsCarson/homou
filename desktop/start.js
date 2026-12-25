@@ -14,5 +14,8 @@ at('link').hidden = !said.get('link')
 at('log').hidden = !said.get('log')
 at('update').textContent = said.get('update')
 at('update').hidden = !said.get('update')
-if (said.get('update')) at('again').className = ''
+at('close').hidden = !said.get('close')
+// One of them is the main one.
+if (said.get('update')) at('close').className = ''
+if (said.get('update') || said.get('close')) at('again').className = ''
 for (const button of document.querySelectorAll('button')) button.addEventListener('click', () => { void window.crmStart.press(button.id); if (button.id === 'copy') button.textContent = 'Copied' })

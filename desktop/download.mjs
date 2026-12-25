@@ -2,11 +2,13 @@
  * What goes into the app people download, for electron-builder: `npm run app:build`. Everything is inside: the window, the server as it is in
  * this folder, the screens and the database. Read docs/RELEASE.md before a release.
  */
-const { CSC_LINK, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID, GITHUB_REPOSITORY } = process.env, signed = !!CSC_LINK, [owner, repo] = GITHUB_REPOSITORY?.split('/') ?? []
+const { CSC_LINK, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID, APPLE_KEYCHAIN_PROFILE, GITHUB_REPOSITORY } = process.env, [owner, repo] = GITHUB_REPOSITORY?.split('/') ?? []
+// On your own Mac (scripts/release-mac.mjs) the certificate and the sign-in for Apple's check stay in the keychain. GitHub gets them as secrets.
+const signed = !!CSC_LINK || !!APPLE_KEYCHAIN_PROFILE, apple = APPLE_KEYCHAIN_PROFILE ? { keychainProfile: APPLE_KEYCHAIN_PROFILE } : { appleId: APPLE_ID, appleIdPassword: APPLE_APP_SPECIFIC_PASSWORD, teamId: APPLE_TEAM_ID }
 // GitHub hands over an empty one where there is no secret, and that is not a certificate.
-if (!signed) delete process.env.CSC_LINK
+if (!CSC_LINK) delete process.env.CSC_LINK
 // Signed and not looked at by Apple is worth nothing: a Mac refuses to open it.
-if (signed && !(APPLE_ID && APPLE_APP_SPECIFIC_PASSWORD && APPLE_TEAM_ID)) throw new Error('The certificate is there, but APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD or APPLE_TEAM_ID is missing. See docs/RELEASE.md.')
+if (signed && !Object.values(apple).every(Boolean)) throw new Error('The certificate is there, but APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD or APPLE_TEAM_ID is missing. See docs/RELEASE.md.')
 export default {
   appId: 'io.homou.app',
   productName: 'Homou',
@@ -39,6 +41,10 @@ export default {
       NSDesktopFolderUsageDescription: 'To take along the data of a CRM you kept there.',
     },
   },
+  // Apple looks at the disk image too, and it carries the answer along, so a Mac without internet believes it as well. That changes the file after its
+  // checksum would have been written down, and an update never takes the disk image, only the zip.
+  dmg: { sign: signed, writeUpdateInfo: false },
+  artifactBuildCompleted: async ({ file }) => { if (signed && file.endsWith('.dmg')) await (await import('@electron/notarize')).notarize({ appPath: file, ...apple }) },
   // Only a Mac wants room around its icon (logo/make.mjs).
   win: { target: 'nsis', icon: 'desktop/icon-full.png' },
   linux: { target: 'AppImage', icon: 'desktop/icon-full.png', category: 'Office', syncDesktopName: true },

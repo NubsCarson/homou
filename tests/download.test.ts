@@ -28,7 +28,7 @@ describe('what goes into the download', () => {
     }
     expect([...missing]).toEqual([])
   })
-  const config = async (env: Record<string, string>) => { vi.resetModules(); vi.unstubAllEnvs(); for (const name of ['CSC_LINK', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'GITHUB_REPOSITORY']) vi.stubEnv(name, env[name]); return ((await import(DOWNLOAD)) as { default: unknown }).default }
+  const config = async (env: Record<string, string>) => { vi.resetModules(); vi.unstubAllEnvs(); for (const name of ['CSC_LINK', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_KEYCHAIN_PROFILE', 'GITHUB_REPOSITORY']) vi.stubEnv(name, env[name]); return ((await import(DOWNLOAD)) as { default: unknown }).default }
   it('leaves out everybody\'s data and Claude Code, and nothing from this folder slips in', async () => {
     const { files } = await config({}) as { files: string[] }
     expect(files.filter(f => !f.startsWith('!') && !f.includes('node_modules')).map(f => f.split('/')[0]).sort()).toEqual(['cloud', 'desktop', 'dist', 'package.json', 'server', 'shared'])
@@ -49,6 +49,8 @@ describe('what goes into the download', () => {
     expect(process.env.CSC_LINK).toBeUndefined()
     await expect(config({ CSC_LINK: 'made-up' })).rejects.toThrow(/APPLE_ID/)
     expect(await config({ CSC_LINK: 'made-up', APPLE_ID: 'name@example.com', APPLE_APP_SPECIFIC_PASSWORD: 'made-up', APPLE_TEAM_ID: 'EXAMPLE123' })).toMatchObject({ forceCodeSigning: true, mac: { identity: undefined, hardenedRuntime: true }, extraMetadata: { signed: true }, publish: null })
+    // On your own Mac the keychain has all of it.
+    expect(await config({ APPLE_KEYCHAIN_PROFILE: 'made-up' })).toMatchObject({ forceCodeSigning: true, mac: { identity: undefined, hardenedRuntime: true }, extraMetadata: { signed: true }, dmg: { sign: true } })
   })
 })
 

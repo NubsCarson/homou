@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, screen, session, shell, systemPreferences, type BrowserWindowConstructorOptions, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from 'electron'
 import type { AppAbout, AppCommand, AppInfo, AppNews, LeadSite, Rect } from '../shared/leads.ts'
 import { homeOf } from './home.ts'
-import { addressOf, cannotWrite, hasOwn, isUp, keep, logOf, startServer, stopServer, type Setup, type Trouble } from './server.ts'
+import { addressOf, cannotWrite, closeOther, hasOwn, isUp, keep, logOf, startServer, stopServer, type Setup, type Trouble } from './server.ts'
 import * as sites from './sites.ts'
 
 /**
@@ -180,7 +180,7 @@ function startScreen(t: Trouble | null) {
   // It may have been opened without a window, or be put away.
   if (t && whole) show()
   const { state, version } = inside?.about().update ?? {}
-  return win?.loadURL(`${pathToFileURL(START).href}?${new URLSearchParams(t ? { trouble: '1', title: t.title, text: t.text, command: t.command ?? '', link: t.link?.label ?? '', log: t.log ? '1' : '', update: state === 'ready' ? `Update to ${version}` : state === 'by-hand' ? `Get version ${version}` : '' } : { title: 'Starting Homou', text: 'This takes a few seconds.', ...(style.opening && { opening: '1' }) }).toString()}`)
+  return win?.loadURL(`${pathToFileURL(START).href}?${new URLSearchParams(t ? { trouble: '1', title: t.title, text: t.text, command: t.command ?? '', link: t.link?.label ?? '', log: t.log ? '1' : '', close: t.close ? '1' : '', update: state === 'ready' ? `Update to ${version}` : state === 'by-hand' ? `Get version ${version}` : '' } : { title: 'Starting Homou', text: 'This takes a few seconds.', ...(style.opening && { opening: '1' }) }).toString()}`)
 }
 let booting: Promise<void> | null = null
 /** Starts the CRM when it does not run yet, and shows it. */
@@ -196,7 +196,7 @@ const boot = () => (booting ??= (async () => {
   if (quitting) return
   if (problem?.other && whole) {
     const data = (await ask<{ dataDir?: string }>('/account'))?.dataDir
-    if (data) problem.text = `It runs from the folder ${path.dirname(data)}, with data of its own. Close it there, then try again.${inside?.remember(data) ? ' After that you can take its data along.' : ''}`
+    if (data) problem.text = `It runs from the folder ${path.dirname(data)}, with data of its own. ${problem.close ? 'Only one of the two can run.' : 'Close it there, then try again.'}${inside?.remember(data) ? ' Once it is closed, you can take its data along.' : ''}`
   }
   if (problem) return void await startScreen(problem)
   trouble = null
@@ -250,6 +250,11 @@ const from = (event: IpcMainInvokeEvent, ok: (url: string) => boolean) => event.
 ipcMain.handle('start', async (event, what: unknown) => {
   if (!from(event, isStart)) return
   if (what === 'again') await boot()
+  if (what === 'close' && trouble?.close) {
+    const was = trouble
+    await startScreen(null)
+    if (await closeOther(setup.port)) await boot(); else await startScreen({ ...was, text: 'It did not close. Close it where you started it, or restart your computer, then try again.', close: false })
+  }
   if (what === 'copy' && trouble?.command) clipboard.writeText(trouble.command)
   if (what === 'link' && trouble?.link) outside(trouble.link.url)
   if (what === 'log') await shell.openPath(logOf(setup))
