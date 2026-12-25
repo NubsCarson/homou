@@ -56,7 +56,7 @@ export function jobText(a: Pick<Agent, 'trigger' | 'scope' | 'tools' | 'descript
 export function lastWords(a: Pick<AgentView, 'latest' | 'working' | 'enabled' | 'trigger' | 'missed'>, noAi = false): { text: string; note?: string } {
   const { latest: l, missed } = a, who = missed.length === 1 ? missed[0].name : `${missed.length} people`
   if (a.working) return { text: 'I am on it right now.' }
-  if (missed.length) return { text: noAi ? `${who} came by, and I need an AI to look at them.` : `${who} came by when no AI was connected. Shall I look at them now?` }
+  if (missed.length) return { text: noAi ? `${who} came by, and I need an AI to look at them.` : `${who} came by when no AI could answer. Shall I look at them now?` }
   if (noAi && a.enabled && a.trigger.type !== 'manual') return { text: 'I start as soon as an AI is connected.' }
   if (!l) return { text: a.trigger.type === 'manual' ? 'Ready when you are. Start me when you need me.' : a.enabled ? 'Ready. Nothing to do so far.' : 'Ready when you are. Switch me on to start.' }
   return { note: [l.contactName, ago(l.at)].filter(Boolean).join(', '), text: !l.failed ? withoutMarks(l.text ?? 'Done, and nothing to tell you.') : l.text === 'Stopped' ? 'You stopped me halfway.' : `That did not work. ${l.text ?? ''}`.trim() }

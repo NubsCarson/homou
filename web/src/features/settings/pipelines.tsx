@@ -121,7 +121,8 @@ function PipelineEditor({ pipeline: p, fresh, movable, onDelete }: { pipeline: P
     setAdding('')
     const stages = latest(p).stages
     const used = stages.map(s => s.color.toUpperCase())
-    if (!await save(p, { stages: [...stages, { name, color: (COLORS.find(([c]) => !used.includes(c)) ?? COLORS[0])[0], probability: Math.min(100, stages.at(-1)?.probability ?? 0) }] })) setAdding(name)
+    // Mostly it lands below Won and Lost, and is neither.
+    if (!await save(p, { stages: [...stages, { name, color: (COLORS.find(([c]) => !used.includes(c)) ?? COLORS[0])[0], probability: stages.findLast(s => s.probability > 0 && s.probability < 100)?.probability ?? 50 }] })) setAdding(name)
   }
   const countDeals = async (stageId?: string) => (await api.get<OpportunityView[]>(`/opportunities${qs({ pipelineId: p.id })}`)).filter(o => !stageId || o.stageId === stageId).length
   const removeStage = async (s: StageView) => {
@@ -198,7 +199,7 @@ function DeleteForm({ target: { pipeline, stage, deals }, pipelines, onClose }: 
   })
   const confirm = useConfirm()
   const count = plural(deals, 'opportunity', 'opportunities')
-  const deleteAll = async () => { if (await confirm({ title: `Delete ${pipeline.name} and ${count}?`, description: 'Their tasks, notes and files are deleted too. This cannot be undone.', action: 'Delete all', destructive: true })) run.mutate(undefined) }
+  const deleteAll = async () => { if (await confirm({ title: `Delete ${pipeline.name} and ${count}?`, description: 'Their tasks, notes and files are deleted too, except those of a person or company. This cannot be undone.', action: 'Delete all', destructive: true })) run.mutate(undefined) }
   return (
     <>
       <DialogHeader><DialogTitle>Delete the {stage ? 'stage' : 'pipeline'} "{name}"?</DialogTitle><DialogDescription>{deals ? `${count} ${deals === 1 ? 'is' : 'are'} in it, counting closed ones. Where should ${deals === 1 ? 'it' : 'they'} go?` : 'It has no opportunities. This cannot be undone.'}</DialogDescription></DialogHeader>

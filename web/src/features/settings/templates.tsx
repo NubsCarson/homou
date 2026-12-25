@@ -92,11 +92,13 @@ function TemplateEditor({ template, onBack, onDelete }: { template: Template; on
     if (waiting.current) clearTimeout(waiting.current.timer)
     waiting.current = { value: next, timer: window.setTimeout(() => latest.current(), 600) }
   }
+  // Opened and left again without a word: nothing stays behind in the list.
+  const back = () => { if (/^New (text|email)$/.test(value.name) && !value.subject && !plainText(value.body).trim()) { if (waiting.current) clearTimeout(waiting.current.timer); waiting.current = null; void api.del(`/templates/${template.id}`).catch(showError) } onBack() }
   const drop = () => { if (waiting.current) clearTimeout(waiting.current.timer); waiting.current = null; onDelete({ ...value, name: value.name.trim() || template.name }) }
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between">
-        <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={onBack}><ArrowLeft />All templates</Button>
+        <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={back}><ArrowLeft />All templates</Button>
         <div className="flex items-center gap-2"><span role="status" className="text-xs text-muted-foreground">{save.isPending ? 'Saving' : save.isError ? 'Not saved' : save.isSuccess ? 'Saved' : ''}</span><Button variant="ghost" size="icon-sm" aria-label="Delete template" title="Delete" onClick={drop}><Trash2 /></Button></div>
       </div>
       <div className="space-y-2"><Label htmlFor="template-name">Name</Label><Input id="template-name" autoFocus={!template.body} value={value.name} onFocus={e => { if (!template.body) e.target.select() }} onChange={e => change({ name: e.target.value })} /></div>

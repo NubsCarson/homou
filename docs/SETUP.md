@@ -88,7 +88,7 @@ Keeps all your data in a database of your own, and the same on every computer yo
 
 Go to **Settings > Connections > Supabase**.
 
-1. **Open Supabase** and choose **Generate new token**. Tick the five permissions the CRM lists. No account yet? Make a free one first.
+1. **Open Supabase** and choose **Generate new token**. Give it the five permissions the CRM lists. No account yet? Make a free one first.
 2. Paste the token and click **Show my projects**. It is used to set things up and never saved.
 3. Pick a project, or make a new one from there.
 4. Click **Create tables**. They go into a part of their own called `crm`. Nothing else in the project is read or changed.
@@ -109,9 +109,9 @@ Email and calendar, free. Google wants everyone who connects a program like this
 
 Go to **Settings > Connections > Google**. Each step there has a button that opens the right page.
 
-1. **Turn on Gmail and Calendar.** Sign in with the account that should own the app. Make a project when Google asks, with any name.
-2. **Name it.** Choose **Get started** and type any name. Under Audience pick **External**, so that every account can use it, and finish with **Create**.
-3. **Publish it.** Choose **Publish app**. Otherwise everyone is signed out after 7 days.
+1. **Turn on Gmail and Calendar.** Sign in with the account that should own the app. Google wants 2-Step Verification switched on for it first. Make a project when Google asks, with any name.
+2. **Name it.** Choose **Get started**, type any name without "Google" in it, and pick your own email address where it asks for one. Under Audience pick **External**, so that every account can use it, and finish with **Create**.
+3. **Publish it.** Choose **Publish app** and confirm. Otherwise everyone is signed out after 7 days. What Google says there about verification does not matter for an app of your own.
 4. **Make the sign-in.** Pick **Web application**, add the address the CRM shows you, choose **Create**, then **Download JSON**. Google shows the secret only this once.
 5. **Bring it here.** Drop that file into the CRM.
 6. **Connect your account.** Google says the app is not verified. That is your own app: choose **Advanced**, then go on. Tick every box and choose **Allow**.
@@ -187,11 +187,11 @@ The computer has to be awake and the CRM open during your sending hours.
 Texts, calls and voicemail. Paid. $1.15 a month for the number, about 1 cent a text, 1 to 2 cents a minute, 5 cents a minute to write out voicemails, and $19.50 once plus $1.50 a month for most businesses to be allowed to text US numbers. 200 texts and 200 minutes come to about $9 a month.
 
 1. Go to **Settings > Connections > Twilio** and click **Create a Twilio account**.
-2. In Twilio, upgrade from the trial and add a card. A trial account does not work here.
+2. In Twilio, upgrade from the trial. It asks who you are, for your address, a card and a first amount to load. A trial account does not work here.
 3. Copy **Account SID** and **Auth Token** from Twilio's first page, paste both into the CRM and click **Connect**.
 4. **Settings > Phone numbers** opens. Use a number you have at Twilio, or search for a new one and click **Buy**. Nothing is bought before that click, and you can get as many as you like.
 
-Calls and incoming texts work right away. **Texts to US numbers need registration first**, or phone companies block them. Click **Start registration** on the same page: the CRM asks for everything, checks it the way a reviewer does, sends it to Twilio and follows it until it is approved. The check of your ID happens on Twilio's own site. If Twilio does not take registrations from the CRM on your account, you send yours there too, with every line ready to copy. Buying a number needs no approval, only texting the US does. Plan one to three days for Twilio to verify your business, then up to a week for the review.
+People can call and text you right away. **You can call US and Canadian phones once Twilio has verified who you are.** That is free, happens on Twilio's own site and takes one to three days. **Texts to US numbers need registration first**, or phone companies block them. Click **Start registration** on the same page: the CRM asks for everything, checks it the way a reviewer does, sends it to Twilio and follows it until it is approved. The check of your ID happens on Twilio's own site. If Twilio does not take registrations from the CRM on your account, you send yours there too, with every line ready to copy. Buying a number needs no approval, only texting the US does. Plan one to three days for Twilio to verify your business, then up to a week for the review.
 
 Calls ring in the browser while the CRM is open. When nobody answers, or it is closed, callers get voicemail.
 
@@ -212,7 +212,7 @@ Phone companies want a yes from everybody who gets automated texts. So automatio
 - texted you START, or texted you themselves within the last day,
 - or agreed another way that you wrote down, on their page under **Texts** or for a whole list.
 
-Everybody else is left out, and the CRM says why. What you write yourself always goes out, except to people who asked for no texts. Whoever replies STOP gets no more.
+Everybody else is left out, and the CRM says why. What you write yourself always goes out, except to people who asked for no texts. Whoever replies STOP, or "please stop texting me", gets no more.
 
 An export of your contacts says who agreed to which texts, when and where, and who is not to be contacted. An import reads it back. A yes in a file only counts for a number nobody was asked about yet, so it never takes the place of a no.
 

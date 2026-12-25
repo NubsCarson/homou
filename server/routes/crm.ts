@@ -14,7 +14,7 @@ import { holdView, turnOn } from '../lib/hold.ts'
 import { body, num } from '../lib/http.ts'
 import { inParts } from '../lib/parts.ts'
 import { DATA_DIR } from '../lib/paths.ts'
-import { normalizePhone } from '../lib/phone.ts'
+import { normalizePhone, tidyPhone } from '../lib/phone.ts'
 import { allPrefs, getAccount, getSetting, setAccount, setSetting } from '../lib/settings.ts'
 import { connectionStatus } from '../providers/index.ts'
 import { bringBack } from '../providers/google-sync.ts'
@@ -246,6 +246,7 @@ crm.patch('/account', async c => {
   // Both can be put into messages to customers.
   if (patch.ownerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.ownerEmail.trim())) throw new AppError(`"${patch.ownerEmail}" is not an email address`)
   if (patch.ownerPhone && !normalizePhone(patch.ownerPhone)) throw new AppError(`"${patch.ownerPhone}" is not a valid phone number`)
+  if (patch.ownerPhone) patch.ownerPhone = tidyPhone(patch.ownerPhone)
   setAccount(patch)
   return c.json(ok)
 })

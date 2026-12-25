@@ -22,6 +22,7 @@ import { accountIds, call, describeProblem, googleApp, GoogleError, inAccount, M
 import { accountHealth } from '../providers/google-sync.ts'
 import { mailbox } from '../providers/google.ts'
 import { account as twilioAccount, defaultLine, getState, readyLines, readyState, reason, twilio, TwilioError, type Json, type Line } from '../providers/twilio-api.ts'
+import { whyBlocked } from '../providers/twilio-calls.ts'
 import { checkNumbers, checkTexting, health, inOrder } from '../providers/twilio-setup.ts'
 import { outcome, sending } from '../providers/twilio.ts'
 import { access, link } from '../sync/state.ts'
@@ -302,8 +303,9 @@ function ownPhone(kind: 'text' | 'call', input: string): Check[] {
   // Prices elsewhere are many times higher than what the button says.
   if (!/^\+1[2-9]\d{2}[2-9]\d{6}$/.test(to) || /^\+1900/.test(to)) throw new AppError('This test only works with a phone in the US or Canada')
   if (s.lines.some(l => l.number === to)) throw new AppError('That is a number of the CRM itself. Type the one of your own phone.')
-  const contact = findByAddress({ phone: to })
-  if (contact && to !== normalizePhone(getSetting<{ ownerPhone?: string }>('account')?.ownerPhone)) throw new AppError(`That number belongs to ${contact.name}. Type the one of your own phone.`)
+  // Many add themselves as their first contact, to try things out.
+  const contact = findByAddress({ phone: to }), you = getSetting<{ ownerPhone?: string; ownerName?: string; ownerEmail?: string }>('account'), same = (a?: string | null, b?: string | null) => !!a?.trim() && a.trim().toLowerCase() === b?.trim().toLowerCase()
+  if (contact && to !== normalizePhone(you?.ownerPhone) && !same(contact.name, you?.ownerName) && !same(contact.email, you?.ownerEmail)) throw new AppError(`That number belongs to ${contact.name}. If that is you, enter it as your phone under Settings, Your business.`)
   let sid = ''
   const url = () => `${twilioAccount(s)}/${kind === 'text' ? 'Messages' : 'Calls'}/${sid}.json`
   if (kind === 'text') return [
@@ -334,6 +336,8 @@ function ownPhone(kind: 'text' | 'call', input: string): Check[] {
     { title: 'Picking up', run: async () => {
       const end = await until(pace.phone, async () => { const { status } = await twilio(s, 'GET', url()); return ['completed', 'busy', 'no-answer', 'failed', 'canceled'].includes(status) && String(status) })
       if (end === 'completed') return 'You picked up and heard it'
+      const blocked = end === 'failed' && await whyBlocked()
+      if (blocked) throw new Stuck(blocked, { label: 'See how', url: '/settings/phone/registration' })
       if (end === 'failed') throw new Stuck('Twilio could not put the call through. Check the number.', { label: 'Open Twilio', url: TWILIO })
       return { state: 'note', text: end === 'busy' ? 'It rang, but the line was busy or you declined.' : end ? 'It rang, but nobody picked up.' : 'The call is still going on.' }
     } },

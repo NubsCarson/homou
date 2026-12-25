@@ -78,8 +78,11 @@ export function automationStats(workflowId: string, { from, to, before }: StatsR
 
   const since = getSetting<number>('stats_since'), older = since && !w.settings.sending && rows(sql`select 1 from workflow_runs where workflow_id = ${w.id} and not test and created_at < ${since} limit 1`).length
   const email = reportOne(w, { from, to, before })
+  // One that was skipped because it had gone out before says which one that was.
+  const reasons = rows<{ why: string; n: number }>(sql`select l.detail why, count(distinct l.run_id) n from workflow_logs l join workflow_runs r on r.id = l.run_id and not r.test where l.workflow_id = ${w.id} and l.type = 'send_email' and l.status = 'skipped' and l.output is null and l.detail is not null and ${within('l.created_at')} group by l.step_id, l.detail order by n desc`)
   return {
     practice: w.practice, since: older ? since : null, now: { waiting: many('waiting'), going: many('active', 'paused'), over: many('replied', 'done', 'bounced', 'unsubscribed', 'stopped', 'failed'), failed: many('failed'), leftOut: rows<{ n: number }>(sql`select count(*) n from workflow_people where workflow_id = ${w.id} and run_id is null and left_out is not null`)[0].n },
-    people: people(span), previous: ranged ? people(spanOf(before!.from, before!.to, timezone)) : null, email: email.steps.length ? email : null, texts, calls, tasks, other,
+    people: people(span), previous: ranged ? people(spanOf(before!.from, before!.to, timezone)) : null, email: email.steps.length ? email : null,
+    unsent: reasons.length ? { emails: reasons.reduce((sum, r) => sum + r.n, 0), why: reasons[0].why.replace(/^Skipped: |\.$/g, ''), same: reasons.every(r => r.why === reasons[0].why) } : null, texts, calls, tasks, other,
   }
 }

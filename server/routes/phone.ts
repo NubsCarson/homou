@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { notConnected } from '../lib/errors.ts'
 import { body } from '../lib/http.ts'
 import { readyState, voiceToken } from '../providers/twilio-api.ts'
-import { logCall, prepareCall, recentCalls, recordingOf, updateCall, whoIsCalling } from '../providers/twilio-calls.ts'
+import { logCall, prepareCall, recentCalls, recordingOf, updateCall, whoIsCalling, whyBlocked } from '../providers/twilio-calls.ts'
 import { buyNumber, countries, giveBack, searchNumbers } from '../providers/twilio-numbers.ts'
 import { connect, disconnect, leaveNumber, lineOf, ownedNumbers, phoneStatus, pickNumber, repairNumber, saveLine, saveOptions } from '../providers/twilio-setup.ts'
 import { syncNow } from '../providers/twilio-sync.ts'
@@ -55,6 +55,7 @@ phoneRoutes.get('/from', c => c.json(usualNumber(c.req.query('contactId') || nul
 phoneRoutes.post('/dial', async c => c.json(prepareCall(await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional() })))))
 /** Which window is on a call, so that no other one starts a second. */
 phoneRoutes.post('/line', async c => { const b = await body(c, z.object({ tab: short, on: z.boolean() })); holdLine(b.tab, b.on); return c.json({ ok: true }) })
+phoneRoutes.get('/blocked', async c => c.json({ why: await whyBlocked() }))
 phoneRoutes.get('/caller', c => c.json(whoIsCalling(c.req.query('phone') ?? '')))
 phoneRoutes.get('/calls', c => c.json(recentCalls({ contactId: c.req.query('contactId') || undefined, since: Number(c.req.query('since')) || undefined })))
 const notes = z.string().max(20_000), at = z.number().int().min(0).optional()

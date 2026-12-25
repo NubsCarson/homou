@@ -37,6 +37,8 @@ export function SupabaseSettings() {
 
 const Problem = ({ children, action }: { children: ReactNode; action?: ReactNode }) => <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]"><p className="flex min-w-0 flex-1 items-start gap-1.5 text-pretty text-destructive"><CircleAlert className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 break-words">{children}</span></p>{action}</div>
 const Rights = ({ children }: { children: ReactNode }) => <b className="font-medium text-foreground">{children}</b>
+/** By the names on the page where the token is made. */
+const Permissions = () => <>Set <Rights>Database</Rights> and <Rights>Data API config</Rights> to “Read and write”, and <Rights>API keys</Rights>, <Rights>API key secrets</Rights> and <Rights>Projects (account-wide)</Rights> to “Read only”.</>
 
 function Setup({ tokenUrl }: { tokenUrl: string }) {
   const [token, setToken] = useState(''), [list, setList] = useState<ProjectList | null>(null), [ref, setRef] = useState<string | null>(null), [making, setMaking] = useState(false)
@@ -49,7 +51,7 @@ function Setup({ tokenUrl }: { tokenUrl: string }) {
     <ol className="space-y-5">
       <Step n={1} title="Get a token from Supabase" done={!!list}>
         {!list && <>
-          <p className="text-pretty text-muted-foreground">Choose <Rights>Generate new token</Rights> and tick <Rights>Projects (read)</Rights>, <Rights>Database (read and write)</Rights>, <Rights>API keys (read)</Rights>, <Rights>API key secrets (read)</Rights> and <Rights>Data API config (read and write)</Rights>. No account yet? <a href="https://supabase.com/dashboard/sign-up" target="_blank" rel="noreferrer" className={textLink}>Make a free one first</a>.</p>
+          <p className="text-pretty text-muted-foreground">Choose <Rights>Generate new token</Rights> and the project you want to use, or all of them. <Permissions /> No account yet? <a href="https://supabase.com/dashboard/sign-up" target="_blank" rel="noreferrer" className={textLink}>Make a free one first</a>.</p>
           <Button asChild variant="outline" size="sm"><a href={tokenUrl} target="_blank" rel="noreferrer">Open Supabase<ExternalLink /></a></Button>
         </>}
       </Step>
@@ -62,7 +64,7 @@ function Setup({ tokenUrl }: { tokenUrl: string }) {
           {list.projects.length > 0 && <Projects list={list.projects} value={making ? null : ref} onChange={r => { setRef(r); setMaking(false) }} />}
           {making ? <NewProject token={token} organizations={list.organizations ?? []} onCancel={list.projects.length ? () => setMaking(false) : undefined} onMade={p => { setMaking(false); setRef(p.ref); load(token) }} />
             : list.organizations ? <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={() => setMaking(true)}><Plus />New project</Button>
-            : <p className="text-[13px] text-pretty text-muted-foreground">{!list.projects.length && 'There is no project in your account yet. '}To make a new project from here, the token also needs Organizations (read) and Projects (write).</p>}
+            : <p className="text-[13px] text-pretty text-muted-foreground">{!list.projects.length && 'There is no project in your account yet. '}To make a new project from here, the token also needs Organizations with “Read only” and Organization projects with “Read and write”.</p>}
         </Step>
       )}
       {project && !making && <Create key={project.ref} token={token} project={project} />}
@@ -98,7 +100,7 @@ function Projects({ list, value, onChange }: { list: Project[]; value: string | 
         <label key={p.ref} className={cn('flex items-center gap-3 px-3 py-2.5 has-[:focus-visible]:bg-muted/50', p.state === 'ready' ? 'cursor-pointer hover:bg-muted/50' : 'text-muted-foreground')}>
           {p.state === 'starting' ? <Spinner className="size-4 shrink-0" /> : <RadioGroupItem value={p.ref} disabled={p.state !== 'ready'} />}
           <span className="min-w-0 flex-1"><span className="block truncate font-medium" title={p.name}>{p.name}</span><span className="block truncate text-[13px] text-muted-foreground">{[p.organization, REGIONS[p.region] ?? p.region, SAYS[p.state]].filter(Boolean).join(' · ')}</span></span>
-          {(p.state === 'paused' || p.state === 'broken') && <Button asChild variant="outline" size="xs"><a href={`https://supabase.com/dashboard/project/${p.ref}`} target="_blank" rel="noreferrer">{p.state === 'paused' ? 'Restore it' : 'Open it'}<ExternalLink /></a></Button>}
+          {(p.state === 'paused' || p.state === 'broken') && <Button asChild variant="outline" size="xs"><a href={`https://supabase.com/dashboard/project/${p.ref}`} target="_blank" rel="noreferrer">{p.state === 'paused' ? 'Resume it' : 'Open it'}<ExternalLink /></a></Button>}
         </label>
       ))}
     </RadioGroup>
@@ -268,7 +270,7 @@ function Renew({ tokenUrl, onDone }: { tokenUrl: string; onDone: () => void }) {
   const renew = useMutation({ mutationFn: () => api.post<SupabaseStatus>('/supabase/token', { token }), onError: () => {}, onSuccess: s => { qc.setQueryData(STATUS, s); if (!s.problem) toast.success('Connected again'); onDone() } })
   return (
     <div className="space-y-3 rounded-lg bg-muted/50 p-4">
-      <p className="text-pretty text-muted-foreground">Make a token with <Rights>Projects (read)</Rights>, <Rights>Database (read and write)</Rights>, <Rights>API keys (read)</Rights>, <Rights>API key secrets (read)</Rights> and <Rights>Data API config (read and write)</Rights>. <a href={tokenUrl} target="_blank" rel="noreferrer" className={textLink}>Open Supabase</a></p>
+      <p className="text-pretty text-muted-foreground">Make a new token that reaches this project. <Permissions /> <a href={tokenUrl} target="_blank" rel="noreferrer" className={textLink}>Open Supabase</a></p>
       <TokenField value={token} onChange={t => { setToken(t); if (renew.isError) renew.reset() }} onSubmit={() => renew.mutate()} busy={renew.isPending} error={renew.error?.message} action="Connect again" hint="It is used once and never saved." />
     </div>
   )

@@ -8,8 +8,8 @@ import { z } from 'zod'
 // The real sign-in code runs with its real options. Only the address, the sign-in and the switches under test can be swapped here.
 let childEnv: Record<string, string | undefined> = {}, childOptions: Record<string, unknown> = {}
 vi.mock('@anthropic-ai/claude-agent-sdk', async original => {
-  const sdk = await original<typeof import('@anthropic-ai/claude-agent-sdk')>()
-  return { ...sdk, query: (p: Parameters<typeof sdk.query>[0]) => sdk.query({ ...p, options: { ...p.options, env: { ...p.options!.env, ...childEnv }, ...childOptions } }) }
+  const sdk = await original<typeof import('@anthropic-ai/claude-agent-sdk')>(), { noClaude } = await import('./no-claude.ts')
+  return { ...sdk, query: (p: Parameters<typeof sdk.query>[0]) => (childEnv.CLAUDE_CONFIG_DIR ? sdk.query({ ...p, options: { ...p.options, env: { ...p.options!.env, ...childEnv }, ...childOptions } }) : noClaude()) }
 })
 
 import { TZDate } from '@date-fns/tz'

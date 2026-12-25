@@ -70,7 +70,7 @@ function WithSignin({ state, onDone }: { state: CompanyState; onDone?: () => voi
         <Button disabled={go.isPending} onClick={() => (state.signin === 'here' ? connect.mutate({ mode: 'signin' }) : open.mutate())}>{go.isPending && <Spinner />}{connect.isPending ? 'Trying it out' : words.button}{state.signin === 'browser' && <ExternalLink />}</Button>
       ) : (
         <>
-          <p className="text-[13px] text-pretty">Not found on this computer yet. Open a terminal, type <code className="rounded bg-muted px-1 py-0.5">claude</code>, sign in, then check again.</p>
+          <p className="text-[13px] text-pretty">Not found on this computer yet. It comes with Claude Code, a program from Anthropic. <a href="https://code.claude.com" target="_blank" rel="noreferrer" className="font-medium underline underline-offset-4">Get Claude Code</a>, open a terminal, type <code className="rounded bg-muted px-1 py-0.5">claude</code>, sign in, then check again.</p>
           <Button variant="outline" size="sm" disabled={look.isPending} onClick={() => look.mutate(undefined, { onSuccess: v => { if (!v.companies.find(c => c.key === state.key)?.signin) toast('Still no sign-in found on this computer') } })}>{look.isPending && <Spinner />}Check again</Button>
         </>
       )}

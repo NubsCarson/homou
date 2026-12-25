@@ -5,11 +5,13 @@ import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { readyState } from '../providers/twilio-api.ts'
 import { logActivity } from './activity.ts'
+import { wrongNumbers, wrongNumberText } from './call-list.ts'
+import { getContact } from './contacts.ts'
 
 /** Whether people agreed to get texts. Every time they were asked is a line in their timeline that is never changed. START and STOP are read from the texts themselves. */
 
 const TYPE = 'text_consent'
-const STOP = ['stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit', 'revoke', 'optout'], START = ['start', 'unstop']
+const STOP = ['stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit', 'revoke', 'optout', 'opt out', 'opt-out'], START = ['start', 'unstop']
 const WORD = sql<string>`lower(trim(${messages.body}, ' .!' || char(9, 10, 13)))`
 const fromThem = (contactId: string, phone: string) => and(eq(messages.contactId, contactId), eq(messages.channel, 'sms'), eq(messages.direction, 'in'), eq(messages.fromAddress, phone), sql`${messages.provider} is not 'widget'`)
 
@@ -50,6 +52,8 @@ type Kind = { offer?: boolean; really?: boolean }
 /** Why nothing automatic may text this number, or null. What the owner writes by hand is up to them. */
 export function heldBack(contactId: string, phone?: string | null, { offer = false, really = reallyTexts() }: Kind = {}): string | null {
   const number = phone ?? textNumberOf(contactId), c = number ? consentFor(contactId, number) : null
+  // Whoever really has it never agreed to anything.
+  if (number && wrongNumbers(contactId).has(`${contactId} ${number}`)) return wrongNumberText(number, getContact(contactId).name, ', so nothing automatic texts it')
   if (!number || (offer ? c?.marketing : c?.info) || (!c && !really)) return null
   const who = db.select({ first: contacts.firstName, sample: contacts.sample }).from(contacts).where(eq(contacts.id, contactId)).get(), name = who?.first || 'This person'
   if (!c && who?.sample) return null

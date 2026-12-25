@@ -60,8 +60,10 @@ describe('signing in', () => {
     expect(await wrong({ clientId: APP.id, clientSecret: 'GOCSPX-wrong-secret-0000' })).toMatch(/did not accept that secret/)
     expect(await status()).toMatchObject({ connected: false, app: { ready: false, clientId: null } })
     // The address may be missing in the file, because it was downloaded before it was added.
-    const file = (redirect_uris: string[]) => JSON.stringify({ web: { client_id: APP.id, project_id: 'my-crm-1', client_secret: APP.secret, redirect_uris } })
+    const file = (redirect_uris?: string[]) => JSON.stringify({ web: { client_id: APP.id, project_id: 'my-crm-1', client_secret: APP.secret, redirect_uris } })
     expect(await saveApp({ pasted: file(['https://example.com/x']) })).toMatchObject({ ready: true, clientId: APP.id, personal: false, done: { app: true, address: false, published: null } })
+    // Google leaves the list out of the file when no address was added.
+    expect((await saveApp({ pasted: file() })).done.address).toBe(false)
     expect(await saveApp({ pasted: file(['http://localhost:4747/api/google/callback']) })).toEqual({ ready: true, clientId: APP.id, personal: false, redirectUri: 'http://localhost:4747/api/google/callback', done: { app: true, address: true, apis: null, published: null } })
     // Copied from the page with a line break in it.
     expect(await saveApp({ clientId: ` ${APP.id}\n`, clientSecret: `${APP.secret.slice(0, 12)}\n${APP.secret.slice(12)}` })).toMatchObject({ ready: true })
@@ -329,6 +331,15 @@ describe('receiving', () => {
     expect(await check()).toBeNull()
     expect(mailOf(c.id).map(m => m.body)).toEqual(['part 0', 'part 1', 'part 2', 'part 3'])
     expect(events.filter(e => e.type === 'message.received')).toHaveLength(4)
+  })
+  it('catches up on more than Google hands out in a minute, also when nearly all of it is from strangers', async () => {
+    const c = person()
+    for (let i = 0; i < 130; i++) fake.write(`stranger${i}@else.test`, 'Not for the CRM')
+    fake.write(c.email!, 'After the holidays')
+    fake.minuteMs = 400
+    pointAtFakeGoogle(fake.url, { ...FAST, minuteMs: 400 })
+    try { expect(await check()).toBeNull() } finally { fake.minuteMs = 0; pointAtFakeGoogle(fake.url, FAST) }
+    expect(mailOf(c.id).map(m => m.body)).toEqual(['After the holidays'])
   })
   it('keeps read and unread the same in both places', async () => {
     const c = person(), a = fake.write(c.email!, 'one'), b = fake.write(c.email!, 'two'), seen = fake.write(c.email!, 'three', { labels: ['INBOX'] })

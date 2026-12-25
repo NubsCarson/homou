@@ -1,20 +1,23 @@
 import { and, desc, eq, inArray, lte, ne, not, notInArray, sql } from 'drizzle-orm'
 import type { Call, ContactView, FileRow, Message, MessageView } from '../../shared/types.ts'
 import { isConfirmation } from '../../shared/widget.ts'
-import { activities, approvals, calls, conversations, db, files, forgotten, messages, workflowRuns } from '../db/index.ts'
+import { activities, approvals, calls, contacts, conversations, db, files, forgotten, messages, workflowRuns } from '../db/index.ts'
 import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
 import { doneBefore, heldMessages } from '../lib/hold.ts'
 import { missingTags, render } from '../lib/merge.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
+import { opensAt, zonesOf } from '../lib/their-time.ts'
 import { MAIN } from '../providers/google-auth.ts'
 import { TwilioError } from '../providers/twilio-api.ts'
+import { checkFirst, triedAt } from '../providers/twilio.ts'
 import { emailProvider, everyday, mailSender, providerFor, smsProvider, type MessageProvider, type SendResult } from '../providers/index.ts'
 import { logActivity, notify } from './activity.ts'
 import { listAppointments } from './calendars.ts'
+import { wrongNumbers, wrongNumberText } from './call-list.ts'
 import { findByAddress, getContact, setDnd, touchContact } from './contacts.ts'
-import { heldBack, textNumberOf } from './consent.ts'
+import { heldBack, noteConsent, textNumberOf } from './consent.ts'
 import { buildContext, inWords } from './context.ts'
 import { ensureConversation, getMessage, wakeSnoozed } from './conversations.ts'
 import { dress, undress } from './email-dress.ts'
@@ -59,10 +62,13 @@ export const htmlToText = (html: string) => html.replace(/<(style|script)\b[\s\S
 const preview = (m: Pick<Message, 'channel' | 'body' | 'subject' | 'provider'>) => (m.channel === 'email' && m.subject && m.provider !== 'widget' ? `${m.subject}: ${m.body}` : m.body).replace(/\s+/g, ' ').trim().slice(0, 160) || 'Attachment'
 
 /** Texts that turn texts off. Whoever sends only that has not answered. */
-export const STOP = /^\s*(stop|stopall|unsubscribe|cancel|end|quit|revoke|optout)\s*[.!]?\s*$/i
-const START = /^\s*(start|unstop|yes)\s*[.!]?\s*$/i
-/** `history` is old mail being filed: it never reopens or wakes a conversation. Nobody waits for an answer to an automatic one. */
-function bumpConversation(m: Message, history = false, automatic = false) {
+export const STOP = /^[\s.!]*(stop|stopall|unsubscribe|cancel|end|quit|revoke|opt[ -]?out)[\s.!]*$/i
+const START = /^[\s.!]*(start|unstop|yes)[\s.!]*$/i
+/** The same in their own words, which counts just as much. Only what can mean nothing else: "Don't text me before nine" is no such thing. */
+const NO_TEXTS = /\b(stop|quit) (texting|txting|messaging|contacting|spamming|bothering) (me|us|this number)\b|\bstop sending (me |us )?(any |more |these |your )*(texts?|sms|messages)\b|\b(do not|don'?t|never) (text|txt|message|contact) (me|us|this number)( again| any ?more| ever| please)*\s*([.!,;]|$)|\bno more (texts?|text messages|sms)\b|\b(take|remove) (me|us|my number|this number) (off|from) (your|the|this) (?!wait|guest)(\w+ )?list( please| now)?\s*([.!,;]|$)/i
+export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && NO_TEXTS.test(text.replace(/[’‘]/g, "'")))
+/** `history` is old mail being filed: it never reopens or wakes a conversation. Nobody waits for an answer to an automatic one. `written`: when you wrote it, which can be long before it goes out. */
+function bumpConversation(m: Message, history = false, automatic = false, written = m.createdAt) {
   const inbound = m.direction === 'in'
   // Automated sends do not push a chat to the top of the inbox. A person still needs to see replies first.
   const automated = !inbound && (m.source === 'workflow' || m.source === 'agent' || m.source === 'campaign')
@@ -75,8 +81,8 @@ function bumpConversation(m: Message, history = false, automatic = false) {
     // Nobody waits for an answer to STOP, and by then none may be sent.
     ...(inbound && !automatic && !(m.channel === 'sms' && STOP.test(m.body)) ? { lastInboundAt: Math.max(conv.lastInboundAt ?? 0, m.createdAt) } : {}),
     ...(inbound && !history ? { status: 'open' as const, snoozedUntil: null } : {}),
-    // Answering from here or from a phone means it has been read. So does saying yes to an answer, unless they wrote again after it was drafted.
-    ...(newest && (m.source === 'me' || m.source === 'sync' || (conv.lastInboundAt ?? 0) <= (db.select({ at: approvals.createdAt }).from(approvals).where(eq(approvals.id, m.id)).get()?.at ?? -1)) && m.channel !== 'comment' ? { unread: 0 } : {}),
+    // Answering from here or from a phone means it has been read. So does saying yes to an answer. Not when they wrote again after it was planned or drafted, and what goes to many answers nobody.
+    ...(newest && !isMany(m) && (m.source === 'sync' || (conv.lastInboundAt ?? 0) <= (m.source === 'me' ? written : db.select({ at: approvals.createdAt }).from(approvals).where(eq(approvals.id, m.id)).get()?.at ?? -1)) && m.channel !== 'comment' ? { unread: 0 } : {}),
     ...(!inbound && m.channel !== 'comment' ? { lastOutboundAt: Math.max(conv.lastOutboundAt ?? 0, m.createdAt) } : {}),
   }).where(eq(conversations.id, m.conversationId)).run()
   touchContact(m.contactId, m.createdAt)
@@ -207,9 +213,10 @@ export async function deliver(id: string): Promise<MessageView> {
   if (leaveIt(id)) return getMessage(id)
   const next = db.select().from(messages).where(and(eq(messages.id, id), eq(messages.channel, 'sms'), eq(messages.provider, 'twilio'), inArray(messages.status, ['queued', 'scheduled']))).get()
   if (next && !byOwner(next.source, id)) await confirmFirst(next)
+  const written = db.select({ at: messages.createdAt }).from(messages).where(eq(messages.id, id)).get()?.at
   const claimed = db.update(messages).set({ status: 'sending', createdAt: Date.now(), error: null }).where(and(eq(messages.id, id), inArray(messages.status, ['queued', 'scheduled']))).returning().get()
   if (!claimed) return getMessage(id)
-  bumpConversation(claimed)
+  bumpConversation(claimed, false, false, written)
   const message = getMessage(id)
   let provider: MessageProvider, result: SendResult
   try {
@@ -217,6 +224,8 @@ export async function deliver(id: string): Promise<MessageView> {
     const contact = getContact(claimed.contactId)
     assertReachable(contact, claimed.channel, claimed.toAddress ?? '', claimed)
     assertWanted(contact.id, claimed.channel, claimed.toAddress ?? '', claimed, claimed.source, id)
+    // It can turn out while the others are still waiting for their morning.
+    if (isMany(claimed) && wrongNumbers(contact.id).has(`${contact.id} ${claimed.toAddress}`)) throw new AppError(wrongNumberText(claimed.toAddress!, contact.name), { status: 409, code: 'wrong_number' })
     provider = providerFor(claimed, contact)
     if (provider.name === 'twilio') await assertCarriersTake(claimed.fromAddress, claimed.toAddress ?? '')
     result = await provider.send(claimed.channel === 'email' ? dress(message) : message)
@@ -252,9 +261,12 @@ export function failMessage(id: string, error: string, alert = true) {
 /** How the error of an email that was returned to us starts. */
 export const CAME_BACK = 'This email came back.'
 export async function retryMessage(id: string) {
+  const was = db.select().from(messages).where(eq(messages.id, id)).get()
   // Without its old ID an email that came back is really sent again. With it, the copy in Sent would count as this one.
   const { changes } = db.update(messages).set({ status: 'queued', providerId: null, rfcMessageId: sql`iif(${messages.error} like ${`${CAME_BACK}%`}, null, ${messages.rfcMessageId})` }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
   if (!changes) throw new AppError('Only failed messages can be sent again')
+  // Twilio may have it all the same, also when the CRM was closed since and forgot that it tried.
+  if (was?.provider === 'twilio' && !was.providerId && !triedAt(id)) checkFirst(id, was.createdAt)
   return deliver(id)
 }
 /** Attachments are kept with the person, so undoing a send never loses a file. */
@@ -281,7 +293,7 @@ export async function updateScheduled(id: string, patch: Partial<Pick<SendInput,
   changed('messages')
   return row.scheduledAt! <= Date.now() ? deliver(id) : getMessage(id)
 }
-const TOO_LATE = 3 * 3_600_000
+const TOO_LATE = 3 * 3_600_000, A_WHILE = 10 * 60_000
 /** An agent planned it for later, and since then they wrote or got something else. */
 const overtaken = sql<number>`messages.source = 'agent' and exists (select 1 from ai_runs r where r.id = messages.run_id and r.agent_id is not null) and exists (
   select 1 from messages o where o.contact_id = messages.contact_id and o.channel in ('sms', 'email') and o.status in ('sent', 'delivered', 'received') and o.created_at > messages.created_at and o.run_id is not messages.run_id)`
@@ -289,8 +301,10 @@ const overtaken = sql<number>`messages.source = 'agent' and exists (select 1 fro
 export async function deliverDue() {
   wakeSnoozed()
   await letStrangersGo()
-  const due = db.select({ id: messages.id, source: messages.source, runId: messages.runId, scheduledAt: messages.scheduledAt, overtaken }).from(messages).where(and(eq(messages.status, 'scheduled'), lte(messages.scheduledAt, Date.now()), not(MANY), not(heldMessages() ?? sql`0`))).all()
-  const isLate = (m: (typeof due)[number]) => Date.now() - m.scheduledAt! >= TOO_LATE, late = due.filter(isLate).length
+  const due = db.select({ id: messages.id, source: messages.source, runId: messages.runId, scheduledAt: messages.scheduledAt, channel: messages.channel, to: messages.toAddress, timezone: contacts.timezone, overtaken }).from(messages).innerJoin(contacts, eq(contacts.id, messages.contactId)).where(and(eq(messages.status, 'scheduled'), lte(messages.scheduledAt, Date.now()), not(MANY), not(heldMessages() ?? sql`0`))).all()
+  /** Planned for the evening, and by now it is night where they are. One you planned for the night yourself goes out. */
+  const nowNight = (m: (typeof due)[number]) => { const open = (at: number) => opensAt(zonesOf(m.timezone, m.to), at) <= at; return m.channel === 'sms' && open(m.scheduledAt!) && !open(Date.now()) && Date.now() - m.scheduledAt! > A_WHILE }
+  const isLate = (m: (typeof due)[number]) => Date.now() - m.scheduledAt! >= TOO_LATE || nowNight(m), late = due.filter(isLate).length
   // Several planned for one morning: one alert says it for all of them.
   if (late > 3) notify(`${late} planned messages were not sent`, { body: 'This computer was asleep or the CRM was closed when they were due. Each one is marked in its conversation, where you can still send it.', link: '/conversations' })
   for (const m of due) await runAs({ actor: m.source, runId: m.runId ?? undefined, depth: 0 }, async () => {
@@ -379,7 +393,12 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
     logActivity({ type: input.website ? 'website_message' : `${channel}_received`, title: input.website ? input.subject! : channel === 'sms' ? 'Text received' : `Email received: ${input.subject ?? ''}`, contactId, meta: { messageId: row.id, preview: input.website ? row.body.slice(0, 160) : preview(row) } })
     // In a chat these are words like any other. Carriers only listen for them in texts.
     const texted = channel === 'sms' && !input.website
-    if (texted && STOP.test(input.body)) setDnd(contactId, { sms: true }, 'Replied STOP. Texts turned off')
+    if (texted && saysNoTexts(input.body)) {
+      // The single words are read from the texts themselves. Theirs are written down, so that automations wait for START here too.
+      const own = STOP.test(input.body) ? null : row.body.replace(/\s+/g, ' ').trim(), phone = normalizePhone(other)
+      if (own && phone) noteConsent(contactId, { at: row.createdAt, how: 'text', phone, info: false, marketing: false, note: `"${own.length > 80 ? `${own.slice(0, 79)}…` : own}"` })
+      setDnd(contactId, { sms: true }, own ? 'Texts turned off' : 'Replied STOP. Texts turned off')
+    }
     else if (texted && START.test(input.body) && contact.dnd.sms) setDnd(contactId, { sms: false }, 'Replied START. Texts turned back on')
     notify(`${contact.name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: contact.name })
     if (!input.bulk) emit('message.received', { contactId, messageId: row.id, data: { channel, body: row.body, subject: row.subject } })

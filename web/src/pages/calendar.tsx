@@ -81,8 +81,8 @@ function CalendarScreen({ isMobile, savedView, onView }: { isMobile: boolean; sa
   const opened = useAppointment(openId?.startsWith('g:') ? null : openId)
   const openAppt = openId ? appointments?.find(a => a.id === openId) ?? opened.data : undefined
   const openGoogle = openId ? google?.find(g => `g:${g.id}` === openId) : undefined
-  // An old link, for example from the notifications.
-  useEffect(() => { if (opened.error) { showError(opened.error); setParam({ appointment: null }) } }, [opened.error])
+  // An old link, for example from the notifications. One that was here a moment ago has just been deleted, which is no error.
+  useEffect(() => { if (opened.error) { if (!opened.data) showError(opened.error); setParam({ appointment: null }) } }, [opened.error])
   // A link to one appointment goes to its day first, so its card has something to sit next to.
   const [initialDate] = useState(() => params.get('date') ?? undefined)
   const jumped = useRef(!openId || !!params.get('date'))

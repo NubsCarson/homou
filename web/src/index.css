@@ -165,7 +165,8 @@
 @keyframes skeleton-wait { from { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) {
   /* Transitions end at once and not a moment later: with any time at all, every element would show each change one picture late, also those that never glide. */
-  *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0s !important; }
+  /* Once and no more: one that goes round for ever would stand somewhere else in every picture, which is flashing. */
+  *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
   /* Waiting before the grey bars come is not motion. */
   [data-slot='skeleton'] { animation-duration: 0.01ms, 250ms !important; }
 }

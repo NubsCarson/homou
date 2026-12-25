@@ -166,7 +166,7 @@ function GridItem({ file: f, onOpen }: ItemProps) {
       <button type="button" aria-label={`Open ${f.name}`} onClick={onOpen} className="block w-full rounded-t-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"><FileThumb file={f} className="aspect-[4/3] w-full rounded-b-none" /></button>
       <div className="flex items-center gap-1 py-1.5 pr-1 pl-3">
         <div className="min-w-0 flex-1 text-[13px]">
-          {renaming ? <RenameInput file={f} autoFocus onDone={() => setRenaming(false)} /> : <p className="truncate font-medium" title={f.name}>{f.name}</p>}
+          {renaming ? <RenameInput file={f} autoFocus onDone={() => setRenaming(false)} /> : <button type="button" tabIndex={-1} onClick={onOpen} className="block max-w-full truncate font-medium outline-none hover:underline" title={f.name}>{f.name}</button>}
           <p className="truncate text-xs text-muted-foreground tabular-nums">{fileSize(f.size)} · {dayLabel(f.createdAt)}</p>
         </div>
         <FileMenu file={f} onOpen={onOpen} onRename={() => setRenaming(true)} />

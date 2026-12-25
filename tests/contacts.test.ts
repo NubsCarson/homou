@@ -268,6 +268,11 @@ describe('custom fields', () => {
     expect(key('東京')).toMatch(/^field_\w{8}$/)
     expect(() => key(' ')).toThrow(/needs a name/)
   })
+  it('makes no second field for something every contact has, whatever its name inside is', () => {
+    for (const name of ['Birthday', ' birthday ', 'Street address', 'Email']) expect(() => createField({ object: 'contact', name, type: 'text' }), name).toThrow('already a built-in field')
+    // Undo brings one back that was made before.
+    expect(createField({ object: 'contact', name: 'Birthday', type: 'date', key: 'birthday' }).key).toBe('birthday')
+  })
   it('renames a choice on every record that has it', () => {
     const f = createField({ object: 'contact', name: 'Tier', type: 'select', options: ['Gold', 'Silver'] })
     const c = createContact({ name: 'Tiered', email: 'tier@field.test', custom: { tier: 'Gold' } }), other = createContact({ name: 'Tiered 2', email: 'tier2@field.test', custom: { tier: 'Silver' } })
@@ -382,6 +387,21 @@ describe('spreadsheets', () => {
     const sheet = readCsv('First Name,Last Name,E-mail Address,Cell,Organization,Reach me at,Budget,Notes\nAda,Byron,ada@x.test,(415) 555-0100,Engines,ada2@x.test,"$1,200",hi')
     expect(guessTargets(sheet, targets)).toEqual(['firstName', 'lastName', 'email', 'phone', 'companyName', null, 'custom.budget', null])
     expect(guessTargets(readCsv('Who,Reach\nAda,ada@x.test\nBo,bo@x.test'), targets)).toEqual([null, 'email'])
+  })
+  it('reads what Google Contacts, Outlook, HighLevel, HubSpot and Mailchimp save', () => {
+    const read = (csv: string) => { const sheet = readCsv(csv), lost: string[] = []; const row = toRow(sheet.rows[0], guessTargets(sheet, targets), targets, [], (t, v) => lost.push(`${t.label}: ${v}`)); expect(lost).toEqual([]); return row }
+    expect(read('First Name,Last Name,Organization Name,Labels,E-mail 1 - Label,E-mail 1 - Value,E-mail 2 - Value,Phone 1 - Label,Phone 1 - Value,Website 1 - Value\nAna,Lima,Lima Studio,Friends ::: * myContacts,* Work,ana@example.com ::: ana2@example.com,home@example.com,Mobile,(415) 555-0123 ::: (415) 555-0124,https://example.com ::: https://example.org'))
+      .toEqual({ firstName: 'Ana', lastName: 'Lima', companyName: 'Lima Studio', tags: ['Friends'], email: 'ana@example.com', additionalEmails: ['ana2@example.com', 'home@example.com'], phone: '(415) 555-0123', additionalPhones: ['(415) 555-0124'], website: 'https://example.com' })
+    expect(read('First Name,Labels\nBo,* myContacts')).toMatchObject({ firstName: 'Bo', tags: [] })
+    expect(read('First Name,Last Name,Title,E-mail Address,E-mail 2 Address,Mobile Phone,Business Phone,Job Title,Categories,Web Page\nBo,Hale,Mr.,bo@example.com,bo2@example.com,(415) 555-0102,(415) 555-0103,CEO,Client;VIP,example.org'))
+      .toEqual({ firstName: 'Bo', lastName: 'Hale', email: 'bo@example.com', additionalEmails: ['bo2@example.com'], phone: '(415) 555-0102', additionalPhones: ['(415) 555-0103'], jobTitle: 'CEO', tags: ['Client', 'VIP'], website: 'example.org' })
+    expect(read('Contact Id,Phone,Email,Tags,Additional Emails,Additional Phones\nx,+14155550105,di@example.com,"vip,hot","di2@example.com,di3@example.com",+14155550106'))
+      .toEqual({ phone: '+14155550105', email: 'di@example.com', tags: ['vip', 'hot'], additionalEmails: ['di2@example.com', 'di3@example.com'], additionalPhones: ['+14155550106'] })
+    expect(read('First Name,Mobile Phone Number,Primary Associated Company\nCy,415-555-0104,Orr Inc')).toEqual({ firstName: 'Cy', phone: '415-555-0104', companyName: 'Orr Inc' })
+    expect(read('Email Address,TAGS\ned@example.com,"""newsletter"",""vip"""')).toEqual({ email: 'ed@example.com', tags: ['newsletter', 'vip'] })
+  })
+  it('does not take one heading without latin letters for another', () => {
+    expect(guessTargets(readCsv('Name,電話メモ,東京\nAna,x,y'), importTargets([{ ...field('東京', 'text'), key: 'field_1' }]))).toEqual(['name', null, 'custom.field_1'])
   })
   it('reads a file with no headings without losing the first person', () => {
     const sheet = readCsv('Ada Byron,ada@x.test\nBo Peep,bo@x.test')

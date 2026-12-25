@@ -34,13 +34,16 @@ Read on 2026-12-24. One driver for each way of talking, in `server/ai/providers/
 | External, published, not verified | 100 people, ever | Shows an "unverified app" warning first |
 | Internal | Everyone in one Workspace | Only that Workspace |
 
+- **The Google Cloud console only opens with 2-Step Verification**, for Gmail addresses since May 2025 and for most Workspaces since October 2026 ([their page](https://docs.cloud.google.com/docs/authentication/mfa-requirement)).
+- The link that turns on both services at once is `apis/enableflow?apiid=one,two`, the way [Google's own guides](https://docs.cloud.google.com/build/docs/build-push-docker-image) write it. The page for a personal app is `auth/overview/personal` ([how it works](https://support.google.com/cloud/answer/15544987)).
 - A Workspace admin can block all of these, or allow one app by its client ID.
 - The redirect address must match to the letter. `http://localhost` is allowed without https.
 - People can untick permissions, so the answer is checked for what was really granted.
 - Signing in ends when the password changes, when access is taken back, or after 6 months without use.
 - Changes are asked for (`history.list`, `syncToken`) instead of pushed, because push needs a public address and a billing account. A 404 or 410 means the list is too old: read everything again.
 - `calendar.events` alone does not allow asking when somebody is busy. That is `calendar.freebusy`.
-- Gmail sends 500 emails a day from a personal account and 2,000 from Workspace. For cold email, stay far below that.
+- **Projects made since May 2026 get less** ([Gmail's quota page](https://developers.google.com/workspace/gmail/api/reference/quota)): 6,000 units a minute for each mailbox. Reading a whole email costs 60, so 100 of them use it all up. Sending costs 100, a look at what is new 3. That is why `turnToRead` in `google-mail.ts` reads 70 a minute at most. 1,000 older emails take about 15 minutes.
+- Gmail sends 500 emails a day from a personal account and 2,000 from Workspace ([limits](https://knowledge.workspace.google.com/admin/gmail/gmail-sending-limits-in-google-workspace)). A Workspace on trial also gets 500, and keeps that until it has paid $100 in total. For cold email, stay far below that.
 - A send that timed out is looked up in Sent before it is tried again.
 - `messages.rfcMessageId` of an email that failed means it may have left all the same. A clear no from Google takes it away again, so only then is an email written anew or handed to another mailbox.
 - An email that waited for Google asks again before it goes out by itself: an answer since, the never-email list, a pause, the hours, and whether the automation is over for them.
@@ -49,6 +52,7 @@ Read on 2026-12-24. One driver for each way of talking, in `server/ai/providers/
 ## Twilio
 - **No public address needed.** Incoming texts can be listed even when no webhook is set. Calls connect from the browser outwards. What happens while the CRM is closed (ringing, voicemail) is a small script in the owner's own Twilio account.
 - **A trial account does not work.** It blocks recording, calling a browser and texts in your own words.
+- **A new account cannot call US and Canadian phones until Twilio has approved its primary compliance profile** (the ID check in Trust Hub, free, [up to 48 hours](https://www.twilio.com/docs/trust-hub/profiles), sometimes a few days). A call from the browser then simply ends. Only Twilio's own log says why: [13225](https://www.twilio.com/docs/api/errors/13225), or [21216](https://www.twilio.com/docs/api/errors/21216) for a call made by API. Texts to anybody else fail with [21608](https://www.twilio.com/docs/api/errors/21608). Incoming calls and texts work. `whyBlocked` in `twilio-calls.ts` asks for the profile when a call ended at once.
 - Buying a number and registering for US texts are the requests that spend money. They only ever follow a click that shows the price.
 - Before a number is changed, its settings are saved, so disconnecting can put them back. The setup is saved after every step and carries on where it stopped.
 - Every call has two halves. A missed call that went to voicemail says "completed" on the first one. The truth is on the second.
@@ -61,7 +65,14 @@ Read on 2026-12-24. One driver for each way of talking, in `server/ai/providers/
 - 911 and 1-900 numbers are refused on purpose.
 - T-Mobile takes only so many texts a day from one registered business. What is over that fails with 30023, and the count starts again at midnight Pacific time. How many it is depends on the registration.
 
+## Supabase
+- The token is made on [their page](https://supabase.com/dashboard/account/tokens), and what each request needs is in [their list](https://supabase.com/docs/guides/platform/personal-access-tokens#permission-scopes). The names on the screen are the ones from there. Seeing the projects is "Projects (account-wide)", which is not "Project settings".
+- Running SQL through the Management API is marked as beta there and can change.
+- New secret keys (`sb_secret_`) go on `apikey` only. The old `service_role` key ends in early 2027, so a project that only has that one needs a new key by then.
+- A free project is paused after a week with too little going on, and can be brought back for a year. Files over 50 MB are refused there.
+
 ## Cloudflare
+- The preset link fills in the token by [their template rules](https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/). A name it does not know is dropped without a word.
 - The public page is one Worker with one D1 database, on the free plan. Both carry a tag, and nothing without it is ever touched.
 - A new `workers.dev` address takes a few minutes until it works everywhere.
 - The Worker's logs stay off. They would keep the addresses of people who open an email.

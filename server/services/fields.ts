@@ -22,7 +22,8 @@ const BUILT_IN = { contact: contactFields(NONE), company: companyFields(NONE), o
 export function createField(input: Pick<CustomField, 'object' | 'name'> & Partial<CustomField>) {
   const named = input.key || keyFor(input.name), key = TAKEN.includes(named) ? `${named}_field` : named
   if (!key) throw new AppError('Field needs a name')
-  if (BUILT_IN[input.object].some(f => f.path === `${input.object}.${key}`)) throw new AppError(`"${input.name}" is already a built-in field`)
+  // By what it is called on screen too: "Birthday" is kept under another name, and nobody needs two of them.
+  if (BUILT_IN[input.object].some(f => f.path === `${input.object}.${key}` || (!input.key && f.label.toLowerCase() === input.name.trim().toLowerCase()))) throw new AppError(`"${input.name}" is already a built-in field`)
   const existing = listFields(input.object)
   if (existing.some(f => f.key === key)) throw new AppError(`A field called "${input.name}" already exists`)
   const row = db.insert(customFields).values({ ...input, key, position: input.position ?? existing.length }).returning().get()

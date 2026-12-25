@@ -5,6 +5,7 @@ import { getTool } from '../server/ai/all-tools.ts'
 import { startChat } from '../server/ai/chat.ts'
 import { saveAiSettings, useFakeModel } from '../server/ai/client.ts'
 import { startAi } from '../server/ai/index.ts'
+import { ClaudeProblem } from '../server/ai/models.ts'
 import { useTool, type Session } from '../server/ai/loop.ts'
 import { app } from '../server/app.ts'
 import { aiRuns, db, messages, notifications } from '../server/db/index.ts'
@@ -78,6 +79,33 @@ describe('an agent without an AI', () => {
     lead('Pia')
     await eventsSettled()
     expect(missed()).toEqual(['Pia'])
+  })
+  it('keeps who came while the AI did not answer, also when it still does not', async () => {
+    saveAiSettings({ mode: 'signin' })
+    const out = () => useFakeModel(async () => { throw new ClaudeProblem('signin', 'Your sign-in has ended.') })
+    out(); lead('Quin')
+    await eventsSettled(); await vi.waitFor(() => expect(missed()).toEqual(['Quin']))
+    useFakeModel(async () => { throw new ClaudeProblem('plan_limit', 'You have reached the limit of your plan for now.', Date.now() + 60_000) })
+    lead('Rosa')
+    await eventsSettled(); await vi.waitFor(() => expect(missed()).toEqual(['Quin', 'Rosa']))
+    // Looked at too soon: nobody gets lost, and it does not try the whole list in vain.
+    saveAiSettings({ problem: null }); out()
+    const before = db.select().from(aiRuns).all().length
+    await call('POST', `/ai/agents/${id}/missed`, { look: true })
+    await vi.waitFor(() => expect(db.select().from(aiRuns).all().filter(r => r.status === 'failed')).toHaveLength(3))
+    await new Promise(r => setTimeout(r, 50))
+    expect([missed().toSorted(), db.select().from(aiRuns).all().length - before]).toEqual([['Quin', 'Rosa'], 1])
+    useFakeModel(async req => { answered.push(req.prompt); return { text: 'Looked at it.', data: undefined } })
+    await call('POST', `/ai/agents/${id}/missed`, { look: true })
+    await vi.waitFor(() => expect(missed()).toEqual([]))
+    expect(answered).toHaveLength(2)
+    for (const said of answered) expect(said.match(/That was on/g)).toHaveLength(1)
+    // What failed for another reason is not put on the list.
+    useFakeModel(async () => { throw new Error('broken') })
+    lead('Sven')
+    await eventsSettled()
+    await vi.waitFor(() => expect(db.select().from(aiRuns).all().filter(r => r.status === 'failed')).toHaveLength(4))
+    expect(missed()).toEqual([])
   })
 })
 

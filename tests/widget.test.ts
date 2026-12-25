@@ -418,6 +418,9 @@ describe('what people agreed to', () => {
     expect(heldBack(c.id)).toMatch(/texted STOP/)
     expect(await say('START')).toEqual({ state: 'yes', field: 'all', off: false })
     expect(consentOf(c.id)).toMatchObject({ how: 'text', note: 'START', marketing: true })
+    // However it is written, the switch and the record say the same.
+    for (const word of ['Stop!!', 'opt out', 'Opt-out.', '\nSTOP\n']) { expect([word, await say(word)]).toEqual([word, { state: 'stopped', field: 'none', off: true }]); expect((await say('Start!!')).off).toBe(false) }
+    expect((await say('Stop by at 5?')).off).toBe(false)
     const no = take(wrote())
     vi.setSystemTime(Date.now() + 60_000)
     await practiceReply({ contactId: no.id, channel: 'sms', body: 'Start' })

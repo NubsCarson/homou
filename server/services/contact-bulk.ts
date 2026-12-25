@@ -273,7 +273,7 @@ async function writeMany(id: string, input: ManyMessage): Promise<Written> {
   beginMany(id)
   try {
     for (const contactId of ready) {
-      const ctx = inWords(buildContext({ contactId })), from = sms ? opens(zonesOf(ctx.contact.timezone, ctx.contact.phone)) : start, n = at.get(from) ?? 0
+      const ctx = inWords(buildContext({ contactId })), from = sms ? opens(zonesOf(ctx.contact.timezone, ctx.contact.phone_raw)) : start, n = at.get(from) ?? 0
       try {
         const m = await runAs(batch, () => sendMessage({ contactId, channel, fromNumbers, offer, body: render(body, ctx) + (had && !had.has(contactId) && render(body, ctx).trim() ? STOP_LINE : ''), ...(sms ? {} : { subject: render(subject, ctx), html: html ? fillTags(contactId, [html], true).texts[0] : undefined }), scheduledAt: from + n * SPACING }))
         messageIds.push(m.id)

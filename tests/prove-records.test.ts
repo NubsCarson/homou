@@ -7,7 +7,7 @@ import { eventsSettled, onChanged, onEvent, type CrmEvent } from '../server/lib/
 import { inParts } from '../server/lib/parts.ts'
 import { createCompany, deleteCompany, updateCompany } from '../server/services/companies.ts'
 import { checkMany, dismissDuplicates, findDuplicates, importContacts, importMany } from '../server/services/contact-bulk.ts'
-import { allContacts, createContact, deleteContacts, getContact, updateContact } from '../server/services/contacts.ts'
+import { allContacts, createContact, deleteContacts, getContact, mergeContacts, updateContact } from '../server/services/contacts.ts'
 import { noteConsent } from '../server/services/consent.ts'
 import { listFiles, saveFile } from '../server/services/files.ts'
 import { createOpportunity, deleteOpportunity } from '../server/services/opportunities.ts'
@@ -51,7 +51,16 @@ describe('do not contact in a file', () => {
   })
 })
 
+it('takes over the whole name that was picked when two people are merged, also one without a last name', () => {
+  const names = (keep: string, other: string, take?: string[]) => { const [a, b] = [keep, other].map(name => createContact({ name })); return mergeContacts(a.id, b.id, take).name }
+  expect([names('John Doe', 'Madonna', ['firstName', 'lastName']), names('John Doe', 'Madonna'), names('Bob', 'Bob Hale')]).toEqual(['Madonna', 'John Doe', 'Bob Hale'])
+})
+
 describe('messy files', () => {
+  it('says the row the spreadsheet shows, also below empty ones', () => {
+    expect(readCsv('Name,Email\nAna,ana@example.com\n,\n\nBo,bo@example.com\n').lines).toEqual([2, 5])
+    expect(readCsv('Ana,ana@example.com\n\nBo,bo@example.com').lines).toEqual([1, 3])
+  })
   it('finds the people below a quotation mark that is never closed', () => {
     expect(readCsv('Name,Email,Company\nAna Lima,ana@example.com,"Unclosed Ltd\nBo Hale,bo@example.com,"Good, Co"\nCy Orr,cy@example.com,"Fine" Co\n').rows).toEqual([['Ana Lima', 'ana@example.com', 'Unclosed Ltd'], ['Bo Hale', 'bo@example.com', 'Good, Co'], ['Cy Orr', 'cy@example.com', 'Fine" Co']])
   })

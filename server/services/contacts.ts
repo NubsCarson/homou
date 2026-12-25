@@ -383,7 +383,8 @@ export function mergeContacts(keepId: string, otherId: string, take: string[] = 
     tx.update(workflowRuns).set({ resumeAt: Date.now() }).where(and(eq(workflowRuns.contactId, keepId), eq(workflowRuns.status, 'waiting'), sql`json_extract(${workflowRuns.vars}, '$.state.goal')`)).run()
     tx.delete(contacts).where(eq(contacts.id, otherId)).run()
     const patch: Record<string, unknown> = {}
-    for (const k of MERGE_FIELDS) if ((!keep[k] || take.includes(k)) && other[k]) patch[k] = other[k]
+    // Whoever is called Madonna has no last name to bring along, and must not get the old one.
+    for (const k of MERGE_FIELDS) if ((!keep[k] || take.includes(k)) && (other[k] || (k === 'lastName' && take.includes(k) && other.firstName))) patch[k] = other[k]
     const emails = [take.includes('email') ? other.email : null, keep.email, ...keep.additionalEmails, other.email, ...other.additionalEmails].filter(e => e != null)
     const phones = [take.includes('phone') ? other.phone : null, keep.phone, ...keep.additionalPhones, other.phone, ...other.additionalPhones].filter(p => p != null)
     const [email = null, ...additionalEmails] = new Set(emails), [phone = null, ...additionalPhones] = new Set(phones)

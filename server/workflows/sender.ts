@@ -161,13 +161,16 @@ export function pickWinners() {
 }
 
 const KNOWN = 'campaign_mailboxes_known'
-/** The first mailbox comes after the first draft for most people. Drafts that were waiting for one use it. */
+/**
+ * The first mailbox comes after the first draft for most people, and the ones for cold email after the everyday one. A draft that waits for one,
+ * or that uses all there were, gets the new ones too, as a new list does. Once somebody has made a choice it stays that way.
+ */
 function welcomeMailboxes(all: MailboxView[]) {
-  const known = getSetting<string[]>(KNOWN) ?? [], fresh = all.filter(m => m.connected && !known.includes(m.id)).map(m => m.id)
+  const known = getSetting<string[]>(KNOWN) ?? [], can = all.filter(m => m.connected), fresh = can.filter(m => !known.includes(m.id)).map(m => m.id), before = can.filter(m => known.includes(m.id) && !m.paused).map(m => m.id)
   if (!fresh.length) return
   for (const { id } of db.all<{ id: string }>(sql`select id from workflows where status = 'draft' and json_type(settings, '$.sending') = 'object'`)) {
-    const w = getWorkflow(id)
-    if (!boxesOf(w.settings.email, all).length) setWorkflow(id, { settings: { ...w.settings, email: { ...DEFAULT_EMAIL, ...w.settings.email, mailboxes: fresh } } })
+    const w = getWorkflow(id), email = { ...DEFAULT_EMAIL, ...w.settings.email }, uses = boxesOf(email, all)
+    if (!uses.length || (before.length && !email.mailboxTags.length && !email.shares && before.every(b => uses.includes(b)))) setWorkflow(id, { settings: { ...w.settings, email: { ...email, mailboxes: [...uses, ...fresh.filter(f => !uses.includes(f))] } } })
   }
   setSetting(KNOWN, [...known, ...fresh])
 }

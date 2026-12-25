@@ -261,7 +261,7 @@ export function Builder({ workflow }: { workflow: WorkflowSummary }) {
       <Page title={title} back={{ to: '/workflows', label: 'Automations' }} actions={actionsBar} flush>
         <div className="flex h-full flex-col">
           <div className="@container flex shrink-0 items-center border-b">
-            <TabBar aria-label="Automation" className="min-w-0 flex-1 border-b-0">
+            <TabBar aria-label="Automation" className="min-w-0 flex-1 border-b-0 @2xl:flex-none">
               <TabButton active={tab === 'steps'} onClick={() => openTab(null)}>Steps</TabButton>
               <TabButton active={tab === 'people'} count={total} onClick={() => openTab('people')}>People</TabButton>
               <TabButton active={tab === 'stats'} onClick={() => openTab('stats')}>Stats</TabButton>
@@ -300,7 +300,7 @@ function Standing({ workflow: w, onAdd, inSettings }: { workflow: WorkflowSummar
   const text = h ? h.text : state === 'paused' ? w.pausedReason ?? 'Nothing goes out until you carry on' : w.finishedAt ? 'Finished, everyone is through' : nextText(w.nextSendAt)
   const share = () => api.post<{ people: number }>(`/workflows/${w.id}/mailboxes/${h!.mailboxId}/let-go`).then(r => toast(`${people(r.people)} go on from the other mailboxes`), showError)
   return (
-    <div className="flex min-w-0 items-center gap-3 px-4 text-[13px] text-muted-foreground @max-2xl:hidden">
+    <div className="ml-auto flex min-w-0 items-center gap-3 px-4 text-[13px] text-muted-foreground @max-2xl:hidden">
       {text && <span className={cn('min-w-0 truncate', h && !h.calm && 'text-foreground')} title={text}>{text}</span>}
       {h?.action === 'sign_in' && <Button asChild size="xs" variant="outline"><Link to={`/workflows?tab=mailboxes${h.mailboxId ? `&box=${h.mailboxId}` : ''}`}>Sign in</Link></Button>}
       {h?.action === 'share_out' && h.mailboxId && <Button size="xs" variant="outline" onClick={() => void share()}>Share them over the others</Button>}

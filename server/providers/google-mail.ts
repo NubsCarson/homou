@@ -176,10 +176,22 @@ function whyNot(mail: Mail, who: Person, isKnown: boolean, skipWords: string[], 
   return notAPerson(mail, who, isOurDomain)
 }
 
+/** Google allows a mailbox 6,000 units a minute, and a whole email costs 60. The rest is for sending and for looking what is new. */
+const READS_A_MINUTE = 70
+const reads = new Map<string, number[]>()
+/** Resolves when this mailbox may read another whole email. */
+async function turnToRead() {
+  const id = currentAccount(), recent = () => (reads.get(id) ?? []).filter(at => Date.now() - at < timing.minuteMs)
+  // In short steps, so that disconnecting never waits for it.
+  for (let last = recent(); last.length >= READS_A_MINUTE && isConnected(); last = recent()) await sleep(Math.min(1_000, timing.minuteMs - (Date.now() - last.at(-READS_A_MINUTE)!) + 1))
+  reads.set(id, [...recent(), Date.now()])
+}
+
 /** Turns one Gmail message into a CRM message, or leaves it alone. Returns when it was written, or nothing when it is not there or here already. */
 async function bringIn(id: string, how: How = {}): Promise<number | undefined> {
   if (isStored(id)) return
   let mail: Mail
+  await turnToRead()
   try { mail = await call(`${urls.gmail}/messages/${id}?format=full`) } catch (err) {
     if (err instanceof GoogleError && err.code === 'gone') return
     throw err

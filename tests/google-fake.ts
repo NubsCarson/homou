@@ -74,6 +74,18 @@ export class FakeAccount {
   /** The administrator switched Google Meet off. */
   noMeet = false
   protected seq = 1000
+  /** What Google allows one mailbox in a minute, for an app made since May 2026: developers.google.com/workspace/gmail/api/reference/quota. Counted only where a test sets how long its minute is. */
+  minuteMs = 0
+  private spent: { at: number; units: number }[] = []
+  /** What a request costs, by Google's own table. */
+  private overAllowance(method: string, path: string, full: boolean) {
+    if (!this.minuteMs) return false
+    const units = path.endsWith('/send') ? 100 : path.includes('/attachments/') ? 20 : path.includes('/threads/') ? (full ? 120 : 40) : path.endsWith('/batchModify') ? 50 : /\/messages\/[^/]+$/.test(path) && method === 'GET' ? (full ? 60 : 20) : path.endsWith('/messages') ? 5 : path.endsWith('/history') ? 2 : 1
+    this.spent = this.spent.filter(x => Date.now() - x.at < this.minuteMs)
+    if (this.spent.reduce((n, x) => n + x.units, units) > 6_000) return true
+    this.spent.push({ at: Date.now(), units })
+    return false
+  }
   constructor(email: string) { this.email = email }
 
   trouble(match: RegExp, reply: Trouble['reply'], times = 1) { this.troubles.push({ match, times, reply }) }
@@ -141,6 +153,7 @@ export class FakeAccount {
   /** The Gmail requests, for this account. */
   gmail(method: string, url: URL, body: any, type: string): Reply {
     const path = url.pathname, q = url.searchParams
+    if (this.overAllowance(method, path, q.get('format') === 'full')) return googleError(403, 'rateLimitExceeded', "Quota exceeded for quota metric 'Total quota units' and limit 'Units per minute per user'")
     if (path === '/gmail/profile') return { status: 200, body: { emailAddress: this.email, historyId: String(this.seq) } }
     if (path === '/gmail/settings/sendAs') return { status: 200, body: { sendAs: [this.email, ...this.aliases].map(sendAsEmail => ({ sendAsEmail })) } }
     if (path === '/gmail/history') {

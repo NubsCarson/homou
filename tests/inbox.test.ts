@@ -12,7 +12,7 @@ import { google } from '../server/providers/google.ts'
 import { createContact, getContact, updateContact } from '../server/services/contacts.ts'
 import { countConversations, ensureConversation, getConversation, getMessage, listConversations, listMessages, listScheduled, unreadCount, updateConversation, wakeSnoozed } from '../server/services/conversations.ts'
 import { getFile, readFile, saveFile, sweepFiles } from '../server/services/files.ts'
-import { cancelScheduled, deliverDue, fillTags, practiceReply, receiveMessage, recoverStuck, retryMessage, saveCall, sendMessage, setDeliveryStatus, updateScheduled } from '../server/services/messages.ts'
+import { cancelScheduled, deliver, deliverDue, fillTags, practiceReply, receiveMessage, recoverStuck, retryMessage, saveCall, sendMessage, setDeliveryStatus, updateScheduled } from '../server/services/messages.ts'
 
 const HOUR = 3_600_000
 const events: CrmEvent[] = []
@@ -269,6 +269,21 @@ describe('inbox views', () => {
     expect(conv(b.id)).toMatchObject({ status: 'closed', unread: 0 })
     arrives(b.phone!)
     expect(conv(b.id)).toMatchObject({ status: 'open', unread: 1 })
+  })
+  it('a question stays unread and to be answered when what goes out was not written for it', async () => {
+    const [a, b] = [person(), person()], state = (c: typeof a) => [conv(c.id).unread, inView('needs_reply', c.id)]
+    // Planned in the evening. They write at night, and in the morning it goes out.
+    const planned = await sendMessage({ contactId: a.id, channel: 'sms', body: 'See you at ten', scheduledAt: Date.now() + HOUR })
+    db.update(messages).set({ createdAt: Date.now() - HOUR }).where(eq(messages.id, planned.id)).run()
+    arrives(a.phone!, 'I am sick, can we move it?')
+    await deliver(planned.id)
+    expect(conv(a.id).unread).toBe(1)
+    // One text to many people is no answer to any of them.
+    arrives(b.phone!, 'What time do you close?')
+    await runAs({ actor: 'me', runId: 'many:1', depth: 0 }, () => sendMessage({ contactId: b.id, channel: 'sms', body: 'Our summer sale starts' }))
+    expect(state(b)).toEqual([1, true])
+    await text(b.id)
+    expect(state(b)).toEqual([0, false])
   })
   it('does not reopen a closed conversation when old mail is synced', () => {
     const c = person()

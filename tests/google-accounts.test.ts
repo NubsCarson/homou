@@ -71,6 +71,8 @@ describe('mailboxes from several Workspaces', () => {
     const { id } = await boxOf(ann)
     expect(await fake.signIn(app, { account: id })).toMatchObject({ state: 'connected' })
     expect((await json('GET', '/google/status')).app.done.published).toBe(false)
+    const told = () => db.select().from(notifications).all().filter(x => x.title === 'Publish your Google app').map(x => x.body)
+    expect(told()).toEqual([expect.stringMatching(/^Until you do, Google signs every account out after 7 days, .+@.+ on [A-Z][a-z]+ \d+\./)])
     expect((await boxOf(ann)).endsAt! / DAY).toBeCloseTo(Date.now() / DAY + 7, 1)
     // A week later.
     inAccount(id, () => patchState({ endsAt: Date.now() - 1 })); ann.revoked = true; ann.expireTokens()

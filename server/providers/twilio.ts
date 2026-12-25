@@ -46,7 +46,8 @@ async function send(s: PhoneState, message: MessageView): Promise<SendResult> {
   const earlier = unsure.get(message.id)
   const found = earlier ? await findSent(s, message, earlier) : null
   unsure.delete(message.id)
-  if (found) return { providerId: found.sid }
+  // One that never arrived there may go out again.
+  if (found && outcome(found)?.status !== 'failed') return { providerId: found.sid }
   assertMine(s, message.fromAddress)
 
   const MediaUrl = message.files.length ? await hostPictures(s, message) : undefined

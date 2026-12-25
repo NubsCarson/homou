@@ -505,6 +505,21 @@ describe('the database on this computer', () => {
     expect((await alone(dir, slow).done).said).toContain('ready 43,43')
   })
 
+  it('says where the copies are when the file is damaged, and what it says to do works', async () => {
+    const { dir, db } = folderAt(last), at = (name: string) => path.join(dir, name)
+    fs.mkdirSync(at('backups'), { recursive: true })
+    await db.backup(at('backups/crm-2026-01-02-03-04-05.db'))
+    db.close()
+    fs.writeFileSync(at('crm.db'), 'not a database any more. '.repeat(400))
+    const { code, said } = await alone(dir, MIGRATIONS).done
+    expect(code).toBe(78)
+    expect(said.trim()).toMatch(/^The file with your data is damaged[^\n]*$/)
+    expect(said).toContain(at('backups'))
+    for (const f of fs.readdirSync(dir)) if (f.startsWith('crm.db')) fs.rmSync(at(f))
+    fs.copyFileSync(at('backups/crm-2026-01-02-03-04-05.db'), at('crm.db'))
+    expect((await alone(dir, MIGRATIONS).done).said).toContain('ready')
+  })
+
   it('says it in plain words and nothing else when it cannot start', async () => {
     const { dir, db } = folderAt(last)
     db.close()

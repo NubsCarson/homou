@@ -128,7 +128,7 @@ function Timeline({ contact }: { contact: ContactView }) {
           {!messages.length && <p className="py-6 text-center text-muted-foreground">No messages with {contact.firstName || contact.name} yet.</p>}
         </div>
       </div>
-      {below && <Button size="sm" variant="outline" className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={toBottom}><ArrowDown />New message</Button>}
+      {below && <Button size="sm" variant="outline" className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-popover shadow-sm dark:bg-popover dark:hover:bg-accent" onClick={toBottom}><ArrowDown />New message</Button>}
     </div>
   )
 }
@@ -143,7 +143,8 @@ function useMarkRead(conversation: ConversationView | undefined) {
     read()
     return () => document.removeEventListener('visibilitychange', read)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversation?.id, conversation?.lastInboundAt])
+    // STOP and automatic answers wait for nothing, so they only show in the second one.
+  }, [conversation?.id, conversation?.lastInboundAt, conversation?.lastMessageAt])
 }
 
 /** Everything said with one person, oldest to newest, with the box to answer. `onGone`: what to show once they turned out to be no contact. */

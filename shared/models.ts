@@ -138,7 +138,7 @@ export const COMPANY: Record<CompanyKey, Company> = {
   gemini: {
     name: 'Gemini', by: 'Google', gives: 'Google\'s models, for writing, answers and agents.', costs: 'Pay per use', words: 'google ai studio',
     keyUrl: 'https://aistudio.google.com/apikey', keyLooks: 'Your Gemini API key', billingUrl: 'https://aistudio.google.com/apikey',
-    steps: ['Sign in to Google AI Studio', 'Click "Set up billing" next to your key', 'Copy the key and paste it here'],
+    steps: ['Sign in to Google AI Studio', 'Click "Set up billing" next to your key. It starts at $5', 'Copy the key and paste it here'],
     note: 'Set up billing for the key first. Without it Google may read what is sent and learn from it, and your contacts do not belong there.',
   },
   grok: {

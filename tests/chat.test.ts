@@ -7,8 +7,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 // The real sign-in code runs, against a stand-in on this machine. No real sign-in is ever used here.
 let childEnv: Record<string, string | undefined> = {}
 vi.mock('@anthropic-ai/claude-agent-sdk', async original => {
-  const sdk = await original<typeof import('@anthropic-ai/claude-agent-sdk')>()
-  return { ...sdk, query: (p: Parameters<typeof sdk.query>[0]) => sdk.query({ ...p, options: { ...p.options, env: { ...p.options!.env, ...childEnv } } }) }
+  const sdk = await original<typeof import('@anthropic-ai/claude-agent-sdk')>(), { noClaude } = await import('./no-claude.ts')
+  return { ...sdk, query: (p: Parameters<typeof sdk.query>[0]) => (childEnv.CLAUDE_CONFIG_DIR ? sdk.query({ ...p, options: { ...p.options, env: { ...p.options!.env, ...childEnv } } }) : noClaude()) }
 })
 
 import { eq } from 'drizzle-orm'

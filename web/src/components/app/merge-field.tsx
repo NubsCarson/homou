@@ -1,5 +1,5 @@
 import { Braces } from 'lucide-react'
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { accountFields, appointmentFields, bookingFields, companyFields, contactFields, messageFields, opportunityFields, type FieldDef } from '@shared/fields'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -28,7 +28,7 @@ export function MergeMenu({ onInsert, extra, className }: { onInsert: (tag: stri
 type Props = { value: string; onChange: (value: string) => void; placeholder?: string; rows?: number; multiline?: boolean; extra?: FieldDef[]; className?: string; id?: string }
 /** A text box with a menu for inserting merge tags at the cursor. */
 export function MergeField({ value, onChange, placeholder, rows = 4, multiline = true, extra, className, id }: Props) {
-  const ref = useRef<HTMLTextAreaElement & HTMLInputElement>(null)
+  const ref = useRef<HTMLTextAreaElement & HTMLInputElement>(null), [typing, setTyping] = useState(false), named = !multiline && !typing && value.includes('{{')
   const insert = (tag: string) => {
     const el = ref.current
     const at = el?.selectionStart ?? value.length, to = el?.selectionEnd ?? at
@@ -37,8 +37,14 @@ export function MergeField({ value, onChange, placeholder, rows = 4, multiline =
   }
   return (
     <div className={cn('relative', className)}>
-      {multiline ? <Textarea id={id} ref={ref} rows={rows} value={value} placeholder={placeholder} onChange={e => onChange(e.target.value)} className="pr-9" /> : <Input id={id} ref={ref} value={value} placeholder={placeholder} onChange={e => onChange(e.target.value)} className="pr-9" />}
+      {multiline ? <Textarea id={id} ref={ref} rows={rows} value={value} placeholder={placeholder} onChange={e => onChange(e.target.value)} className="pr-9" /> : <Input id={id} ref={ref} value={value} placeholder={placeholder} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} onChange={e => onChange(e.target.value)} className={cn('pr-9', named && 'text-transparent')} />}
+      {named && <Named value={value} extra={extra} />}
       <MergeMenu onInsert={insert} extra={extra} className="absolute top-1.5 right-1.5" />
     </div>
   )
+}
+/** One line of text with its tags by name, for as long as nobody types in it. */
+function Named({ value, extra }: { value: string; extra?: FieldDef[] }) {
+  const fields = useMergeFields(extra), nameOf = (tag: string) => fields.find(f => f.path === tag.slice(2, -2).split('|')[0].trim())?.label ?? tag
+  return <span aria-hidden className="pointer-events-none absolute inset-y-0 right-9 left-[13px] flex items-center md:text-sm"><span className="truncate">{value.split(/(\{\{[^{}]*\}\})/).map((x, i) => (i % 2 ? <span key={i} className="rounded-[5px] bg-brand-soft px-1 text-brand">{nameOf(x)}</span> : x))}</span></span>
 }

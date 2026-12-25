@@ -87,7 +87,7 @@ Live topics: `workflows` for automations, their people and the never-email list,
 | `PATCH /ai/settings` `{ paused?, monthlyCapUsd?, disclosure? }` | `AiStatus` |
 | `GET /ai/tools` | `ToolInfo[]` |
 | `GET /ai/agents`, `POST /ai/agents`, `GET/PATCH/DELETE /ai/agents/:id` | `AgentView[]`, `AgentView`. `look` is the face, a `color` and a `face` by number: given once per agent, and changed with `PATCH { look }`. `working` is true while a run is going, `latest` is the last one that ended |
-| `POST /ai/agents/:id/missed` `{ look }` | the people in `missed`, who came while no AI was connected: the agent looks at them after all, one after the other, or lets them go |
+| `POST /ai/agents/:id/missed` `{ look }` | the people in `missed`, who came while no AI was connected or it did not answer (sign-in ended, plan limit, no credit, no internet): the agent looks at them after all, one after the other, or lets them go |
 | `GET /ai/agents/:id/report?days=` | `AgentReport` for the last 7 to 90 days |
 | `POST /ai/runs/:id/done` `{ done }` | `{ ok: true }`. Takes what an agent passed on to the owner off the list, or puts it back |
 | `GET /ai/agents/templates` | `AgentTemplate[]`. The support agent keeps track in a pipeline only when there is one with "support" in its name |
@@ -151,6 +151,7 @@ Types in `shared/views.ts`. As many numbers as wanted, one of them the default. 
 | `GET /phone/from?contactId=&for=` | `{ number, problem }`: the number somebody is texted from when nobody picks another one. `for=call` for calls |
 | `POST /phone/dial` `{ phone, contactId?, from?, taskId?, again?, tab? }` | `{ phone, contactId, name, connected, practice, from }`. Checks a call before it is made: emergency numbers, do not disturb, sample people, your own number. `connected` false means there is no line yet, `practice` that nothing rings. With `taskId` it is a call from the list and the rules of the list count too: not at night there, not a wrong number, nobody a second time today unless `again`. With `tab` it takes the line, and 409 `busy` when another window is on a call |
 | `POST /phone/line` `{ tab, on }` | `{ ok: true }`. Which window is on a call. Said every few seconds while it goes on, and forgotten after 90 seconds of silence |
+| `GET /phone/blocked` | `{ why }`: why Twilio blocks calls to US and Canadian phones, or `null`. Asked when a call ended at once, because the browser is not told |
 | `GET /phone/caller?phone=` | `{ contactId, name, companyName }` or `null` |
 | `GET /phone/calls?contactId=&since=` | `RecentCall[]`, newest first, 30 max without `since` |
 | `POST /phone/calls` `{ phone, contactId?, direction, sid?, line?, answered?, outcome?, notes? }` | `Call`. With `sid` a call running in the browser, without it one made on another phone. `line` is your number |
@@ -302,7 +303,7 @@ One small Cloudflare Worker on the owner's free account serves booking pages, th
 `server/providers/cloud.ts` exports `cloudUrl(): string | null`, `cloudReady(): boolean`, `queuePush(): void` (something the page shows has changed).
 It also exports `onPush(key, () => document)`: the page reads it with `getDoc(env, key)`, and `onPulled(kind, item => ...)`: gets what the page noted with `event(env, kind, data)`. Services that register while loading import both from `cloud-hooks.ts`.
 
-`server/services/email-dress.ts`: `dress(message)` adds pixel, counted links, unsubscribe headers and the way out to what leaves, never to what is stored. `optOut(settings, token)` is that last line by itself, for previews. `undress(text, html?)` takes our pixel and links out of what comes in.
+`server/services/email-dress.ts`: `dress(message)` adds pixel, counted links, unsubscribe headers and the way out to what leaves, never to what is stored. An email you write to one person leaves as you wrote it, one to many people always gets the way out. `optOut(settings, token)` is that last line by itself, for previews. `undress(text, html?)` takes our pixel and links out of what comes in.
 
 ## Website chat and consent (`server/routes/widget.ts`, page in `cloud/widget.ts`, `cloud/widget-page.ts`, `cloud/legal.ts`)
 Types in `shared/widget.ts`. The public page serves `/w.js` (the chat for any website), `/join` (the same form on a page of its own), `/privacy` and `/terms`. Nothing is there before the chat is turned on for the first time, or a booking page asks for texts. The two legal pages stay when both are turned off.

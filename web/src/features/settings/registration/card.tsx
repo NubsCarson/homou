@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { useFilm } from '@/features/opening/play'
 import { api, qs, showError, type ApiError } from '@/lib/api'
 import { phoneText } from '@/lib/format'
 import { useAccount } from '@/lib/queries'
@@ -26,7 +27,7 @@ export function BusinessTexting({ quiet }: { /** The screen has a main button of
   return (
     <section aria-labelledby="business-texting" className="rounded-lg border">
       <div className="space-y-4 p-4 sm:p-5">
-        <div><h3 id="business-texting" className="font-medium">Business texting</h3><p className="text-[13px] text-pretty text-muted-foreground">{approved ? 'US phone companies know your business and let your texts through.' : 'US phone companies block texts from businesses that are not registered. Calls and incoming texts always work.'}</p></div>
+        <div><h3 id="business-texting" className="font-medium">Business texting</h3><p className="text-[13px] text-pretty text-muted-foreground">{approved ? 'US phone companies know your business and let your texts through.' : p.stage === 'approved' ? 'US phone companies block texts from businesses that are not registered. Calls and incoming texts always work.' : 'US phone companies block texts from businesses that are not registered. On the way Twilio verifies who you are, for free, and from then on you can also call US and Canadian phones. People can always call and text you.'}</p></div>
         {!v.started ? (
           <>
             <ul className="space-y-1.5">{GAINS.map(g => <li key={g} className="flex gap-2"><Check className="mt-0.5 size-4 shrink-0 text-success" />{g}</li>)}</ul>
@@ -90,17 +91,18 @@ export function CarrierNotice({ from, to }: { from: string; to: string }) {
 
 /** Where numbers are bought: what works right away, and what waits. */
 export function BuyingOrder({ american }: { american: boolean }) {
-  const { data: v } = useRegistration()
+  // The opening keeps Home underneath, so nothing in it can lead to another page.
+  const { data: v } = useRegistration(), film = useFilm()
   if (!american || !v) return null
   if (v.campaign.stage === 'approved') return <p className="text-[13px] text-pretty text-muted-foreground">{v.form.hasTaxId === 'no' ? 'Calls and incoming texts work right away. Without a tax ID only one number can text US phones, and you have that one.' : 'It joins your registration by itself. Calls work right away, and texts to US phones within about a day.'}</p>
   const verified = v.profile.stage === 'approved', steps = [
-    { done: verified, text: verified ? 'Twilio has verified your business' : v.profile.stage === 'waiting' ? 'Twilio is verifying your business, which takes one to three days' : 'Twilio verifies your business once, for free. Without that it may refuse to sell you a number', to: verified ? null : v.profile.stage === 'none' ? '' : '?step=verify', link: v.profile.stage === 'none' ? 'Do it now' : 'See how it stands' },
-    { done: false, text: 'You buy a number. No approval is needed for that. Calls and incoming texts work right away', to: null, link: '' },
+    { done: verified, text: verified ? 'Twilio has verified your business' : v.profile.stage === 'waiting' ? 'Twilio is verifying your business, which takes one to three days. Then you can call US and Canadian phones' : 'Twilio verifies your business once, for free. Until then it lets you call no US or Canadian phones, and it may refuse to sell you a number', to: verified ? null : v.profile.stage === 'none' ? '' : '?step=verify', link: v.profile.stage === 'none' ? 'Do it now' : 'See how it stands' },
+    { done: false, text: 'You buy a number. No approval is needed for that. People can call and text it right away', to: null, link: '' },
     { done: false, text: 'Your registration is approved. From then on it can text US phones', to: '', link: v.started ? 'Open registration' : 'Start registration' },
   ]
   return (
     <ol aria-label="How it goes" className="space-y-1.5 rounded-md bg-muted/50 px-3 py-2.5 text-[13px]">{steps.map((s, i) => (
-      <li key={s.text} className="flex gap-2.5"><span aria-hidden className={cn('mt-px grid size-4 shrink-0 place-items-center rounded-full border text-[10px] text-muted-foreground tabular-nums', s.done && 'border-success/40 bg-success/10 text-success')}>{s.done ? <Check className="size-2.5" /> : i + 1}</span><span className="text-pretty">{s.text}.{s.to !== null && <> <Link to={`${REGISTRATION}${s.to}`} className="font-medium underline underline-offset-4">{s.link}</Link></>}</span></li>
+      <li key={s.text} className="flex gap-2.5"><span aria-hidden className={cn('mt-px grid size-4 shrink-0 place-items-center rounded-full border text-[10px] text-muted-foreground tabular-nums', s.done && 'border-success/40 bg-success/10 text-success')}>{s.done ? <Check className="size-2.5" /> : i + 1}</span><span className="text-pretty">{s.text}.{s.to !== null && (film ? ' That is for after this setup.' : <> <Link to={`${REGISTRATION}${s.to}`} className="font-medium underline underline-offset-4">{s.link}</Link></>)}</span></li>
     ))}</ol>
   )
 }

@@ -542,7 +542,7 @@ function Alive({ connection, card }: { connection: ConnectionKey; card: Connecti
 }
 /** Every connection there is. One of them opens as a scene of its own and comes back here. */
 function Everything() {
-  const { setup, go } = useFilm(), box = useRef<HTMLDivElement>(null)
+  const { setup, go, room } = useFilm(), box = useRef<HTMLDivElement>(null)
   useAim(() => { const r = standing(box.current!.closest('form')!.querySelector('h1')!); return [r.x - 16, r.y + r.height / 2, { arc: true }] }, [])
   const pick = (e: React.MouseEvent) => {
     const key = (e.target as Element).closest('a')?.getAttribute('href')?.split('#')[1]
@@ -556,7 +556,8 @@ function Everything() {
       <Title>Everything it can work with</Title>
       <Hint>All of it is optional. The CRM tells you when something needs one of these.</Hint>
       <div ref={box} data-in="plain" className="mt-8 max-w-3xl [&_ul]:bg-card/60" onClickCapture={pick}><ConnectCards connected={setup.connected} /><Stored className="mt-6" /></div>
-      <Next />
+      {/* The list is longer than most windows, and the way on stays in view. */}
+      <div data-foot={room.phone ? undefined : ''} className={room.phone ? 'mt-9' : 'fixed bottom-3 z-1'} style={{ left: room.x }}><On /></div>
     </Scene>
   )
 }

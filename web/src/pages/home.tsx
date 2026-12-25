@@ -5,7 +5,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { TOPICS } from '@shared/connections'
-import { lookUp } from '@shared/needs'
+import { lookUp, NEEDS } from '@shared/needs'
 import type { MessageView, TaskView } from '@shared/types'
 import type { TodayView } from '@shared/views'
 import { BrandLogo, CONNECTION_BRAND } from '@/components/app/brand-logo'
@@ -28,6 +28,7 @@ import { NeedsLine, WaitingNotes } from '@/features/needs/line'
 import { useGo, useNeed, useWaiting } from '@/features/needs/use-need'
 import { usePhone } from '@/features/phone/phone-provider'
 import { HoldNotice } from '@/features/settings/hold'
+import { hasTime } from '@/features/tasks/parse'
 import { TaskCheck } from '@/features/tasks/task-check'
 import { TaskMenu } from '@/features/tasks/task-menu'
 import { useTaskRows } from '@/features/tasks/tasks'
@@ -170,6 +171,8 @@ function Setup({ steps, first }: { steps: TodayView['setup']; first: boolean }) 
             {s.done ? <CircleCheck className="size-4 shrink-0 text-success" aria-label="Done" /> : <Circle className="size-4 shrink-0 text-muted-foreground/60" aria-label="To do" />}
             <StepIcon step={s.key} />
             <span className={cn('min-w-40 flex-1', s.done && 'text-muted-foreground')}>{s.label}<StepTools step={s.key} /></span>
+            {/* Calls work with a number alone, so it counts as done. Texts to US phones do not, and nothing else here would say so. */}
+            {s.key === 'texts' && s.done && states?.us_texts === 'off' && <Button variant="outline" size="xs" asChild><Link to={NEEDS.us_texts.to}>Register to text US phones</Link></Button>}
             {!s.done && (
               <div className="ml-auto flex gap-2.5">
                 {s.key === 'contacts' && account?.sampleLoaded === false && <Button variant="ghost" size="xs" disabled={loading} onClick={loadSample}>{loading && <Spinner />}Load sample data</Button>}
@@ -369,7 +372,7 @@ function TaskRows({ rows: known }: { rows: TaskView[] }) {
               <Link to={`/tasks?open=${t.id}`} className={cn('block truncate underline-offset-4 hover:underline', done && 'text-muted-foreground line-through')}>{t.title}</Link>
               {t.contactName && <ContactLink id={t.contactId} name={t.contactName} className="block text-[13px] text-muted-foreground" />}
             </span>
-            <span className={cn('shrink-0 text-[13px] text-muted-foreground tabular-nums', late && 'text-destructive')}>{late ? `Due ${dayLabel(t.dueAt!).replace('Yesterday', 'yesterday')}` : timeLabel(t.dueAt!)}</span>
+            <span className={cn('shrink-0 text-[13px] text-muted-foreground tabular-nums', late && 'text-destructive')}>{late ? `Due ${dayLabel(t.dueAt!).replace('Yesterday', 'yesterday')}` : hasTime(t.dueAt!) ? timeLabel(t.dueAt!) : 'Today'}</span>
             <TaskMenu task={t} className="-mr-1.5 -ml-1" />
           </li>
         )

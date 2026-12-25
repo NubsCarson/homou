@@ -10,7 +10,7 @@ import { eventsSettled, onEvent, runAs } from '../server/lib/bus.ts'
 import { setAccount, setSetting } from '../server/lib/settings.ts'
 import { bookAppointment, createCalendar, listCalendars } from '../server/services/calendars.ts'
 import { createContact, getContact, mergeContacts, setDnd, updateContact } from '../server/services/contacts.ts'
-import { listMessages } from '../server/services/conversations.ts'
+import { countConversations, listConversations, listMessages } from '../server/services/conversations.ts'
 import { noteEvent } from '../server/services/email-log.ts'
 import { practiceReply, receiveMessage, recoverStuck, saveCall, sendMessage } from '../server/services/messages.ts'
 import { setProtection } from '../server/services/protection.ts'
@@ -562,6 +562,18 @@ describe('practice', () => {
     await run(at(2027, 6, 7, 10), MIN); expect(world.sent).toHaveLength(0) // it asks before the first email now
     expect(() => publish(w.id, { practice: true })).toThrow('already went through it for real')
   })
+})
+
+it('waits for your answer to a question, and not to someone who asked to be left alone', async () => {
+  box('a', { gapMin: 1 }); box('b', { gapMin: 1 })
+  const asks = person(), stops = person(), w = on([mail(1)], [asks, stops]); await run(NINE + 10 * MIN)
+  for (const [c, body] of [[asks, 'What does it cost?'], [stops, 'stop']] as const) await reply(world.sent.find(x => x.contactId === c.id)!, body)
+  await settled()
+  const waits = () => listConversations({ view: 'needs_reply' }).map(c => c.contactId)
+  expect([status(w, stops)[0], waits(), countConversations().needs_reply]).toEqual(['unsubscribed', [asks.id], 1])
+  vi.setSystemTime(Date.now() + HOUR)
+  await reply(world.sent.find(x => x.contactId === stops.id)!, 'Sorry, one more thing. Can you call me?')
+  expect(waits().sort()).toEqual([asks.id, stops.id].sort())
 })
 
 // ---- Trouble ----

@@ -12,7 +12,9 @@ import { NEEDS } from '../shared/needs.ts'
 import { MODELS_KEY } from '../web/src/features/models/data'
 import { ModelPicker } from '../web/src/features/models/picker'
 import { ByItself } from '../web/src/features/needs/by-itself'
+import { ConfirmProvider } from '../web/src/components/app/confirm'
 import { SidebarProvider } from '../web/src/components/ui/sidebar'
+import { TooltipProvider } from '../web/src/components/ui/tooltip'
 import { noteOf, PersonState } from '../web/src/features/workflows/parts'
 import HomePage from '../web/src/pages/home'
 import { NEED_STATES, queryClient } from '../web/src/lib/queries'
@@ -64,6 +66,29 @@ it('begins every row of the setup list with one sign, and says what is left wher
   for (const r of rows) expect([...r.children].findIndex(c => c.tagName === 'SPAN'), r.textContent!).toBe(2)
   expect(rows[1].querySelector('[role=img]')!.getAttribute('aria-label')).toBe('Claude, ChatGPT, Gemini, Grok')
   expect(rows.map(r => r.querySelector('button')?.textContent)).toEqual([undefined, 'Connect', 'Connect', 'Get a number', 'Connect'])
+  // A number is enough for calls. Texts to US phones wait for the registration, and the list is gone before anybody hears of it.
+  const texts = (us: string) => {
+    queryClient.setQueryData(['dashboard', 'today', day], (old: any) => ({ ...old, setup: setup.map(s => ({ ...s, done: s.key === 'texts' })) }))
+    queryClient.setQueryData(NEED_STATES.queryKey, (old: any) => ({ ...old, phone: 'on', us_texts: us }))
+    document.body.innerHTML = html(createElement(SidebarProvider, null, createElement(HomePage)))
+    return [...document.querySelectorAll('[aria-label="Get set up"] li')].find(r => r.querySelector('[aria-label="Done"]'))!.querySelector('a')?.textContent
+  }
+  expect(texts('off')).toBe('Register to text US phones')
+  expect(texts('soon')).toBeUndefined()
+  document.body.innerHTML = ''
+})
+
+it('says the time of a task on Home only when it has one', async () => {
+  const day = new Date().setHours(0, 0, 0, 0), at = (h: number, m: number) => new Date(day).setHours(h, m, 0, 0), task = (id: string, dueAt: number) => ({ id, title: id, type: 'todo', priority: 'none', dueAt, completedAt: null, contactId: null, contactName: null, repeat: null })
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  queryClient.setQueryData(['dashboard', 'today', day], { waiting: [], tasks: [task('any time', at(23, 59)), task('at three', at(15, 0))], appointments: [], stalled: [], counts: { newContacts7d: 1, openDeals: 0, openValueCents: 0, wonValueCents30d: 0, wonDeals30d: 0 }, setup: [], practiced: false })
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } })
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () => root.render(createElement(QueryClientProvider, { client: queryClient }, createElement(MemoryRouter, null, createElement(TooltipProvider, null, createElement(ConfirmProvider, null, createElement(SidebarProvider, null, createElement(HomePage))))))))
+  const rows = Object.fromEntries([...document.querySelectorAll('li')].filter(r => r.querySelector('a[href^="/tasks?open"]')).map(r => [r.querySelector('a')!.textContent, r.textContent]))
+  expect(rows['any time']).toMatch(/Today$/)
+  expect(rows['at three']).toMatch(/3:00 PM$/)
+  await act(async () => root.unmount())
   document.body.innerHTML = ''
 })
 
@@ -71,6 +96,8 @@ it('shows every change at once to people who want less motion', () => {
   const [, rules = ''] = /@media \(prefers-reduced-motion: reduce\) \{\n([\s\S]*?)\n\}/.exec(read('index.css')) ?? []
   // With any time at all, every element shows each change one picture late: columns jump and paddings come after.
   expect(rules).toContain('transition-duration: 0s !important')
+  // What goes round for ever would stand somewhere else in every picture: waiting circles jumped and grey bars flashed.
+  expect(rules).toMatch(/\*, ::before, ::after \{[^}]*animation-iteration-count: 1 !important/)
   // Grey bars still wait a moment, or they flash on every screen.
   expect(rules).toMatch(/\[data-slot='skeleton'\] \{ animation-duration: 0\.01ms, 250ms !important; \}/)
 })

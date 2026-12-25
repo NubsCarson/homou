@@ -61,13 +61,13 @@ function Connect({ again }: { again?: boolean }) {
       {!again && <div>
         <p className="mb-3 text-pretty text-muted-foreground">Phone lines come from Twilio. You pay them directly, only for what you use. 200 texts and 200 minutes come to about $9 a month.</p>
         <dl className="divide-y rounded-md border">{COSTS.map(([what, price]) => <div key={what} className="flex flex-wrap justify-between gap-x-4 px-3 py-2"><dt>{what}</dt><dd className="text-muted-foreground tabular-nums">{price}</dd></div>)}</dl>
-        <p className="mt-3 text-[13px] text-pretty text-muted-foreground">Calls work right after you get a number. Texts to US phones wait until phone companies have said yes to your registration, which takes a few days. You fill it in here.</p>
+        <p className="mt-3 text-[13px] text-pretty text-muted-foreground">People can call and text you right after you get a number. You can call US and Canadian phones once Twilio has verified who you are, which is free and takes one to three days. Texts to US phones wait until phone companies have said yes to your registration, which takes a few days more. You fill it in here.</p>
         <ByItself by="texts" className="mt-3" />
       </div>}
       {again ? <p className="text-muted-foreground">Copy both from Account Info on <Out href={CONSOLE}>Twilio's first page</Out>.</p> : (
         <Steps>
           <li><Out href="https://www.twilio.com/try-twilio">Create a Twilio account</Out> and confirm your email and phone.</li>
-          <li>Click the Trial banner in Twilio, choose Upgrade, and add a card. Trial accounts cannot make these calls or send your own texts.</li>
+          <li>Click the Trial banner in Twilio and choose Upgrade. It asks who you are, for your address, a card and a first amount to load. Trial accounts cannot make these calls or send your own texts.</li>
           <li>On <Out href={CONSOLE}>Twilio's first page</Out>, find Account Info and copy these two values.</li>
         </Steps>
       )}

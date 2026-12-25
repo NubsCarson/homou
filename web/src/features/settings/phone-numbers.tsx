@@ -32,17 +32,20 @@ type Options = Partial<Pick<PhoneStatus, 'record' | 'voicemailGreeting' | 'ringS
 type LinePatch = Partial<{ label: string | null; greeting: string | null; toVoicemail: boolean; isDefault: true }>
 
 /** How calls go is worth setting up without a number too: calls from your own phone are written down the same way. */
-export const PhoneNumbers = () => <div className="space-y-8"><Numbers /><CallResults /></div>
+export function PhoneNumbers() { const { waiting } = useNumbers(); return <div className="space-y-8"><Numbers />{!waiting && <CallResults />}</div> }
+/** The registration stands in the middle and the results below, so everything comes at once. Otherwise it would move when the rest came later. */
+function useNumbers() {
+  const { data: status, error } = usePhoneStatus(), registration = useRegistration(!!status?.accountName)
+  return { status, error, waiting: !error && (!status || (!!status.accountName && registration.isPending)) }
+}
 /** Every number, and everything about it. The Twilio account itself is under Connections. */
 function Numbers() {
-  const { data: status, error } = usePhoneStatus(), qc = useQueryClient(), need = useNeed('texts'), go = useGo()
+  const { status, error, waiting } = useNumbers(), qc = useQueryClient(), need = useNeed('texts'), go = useGo()
   const [getting, setGetting] = useState(false), [open, setOpen] = useState<string | null>(null)
   const save = useChange((v: Options) => api.patch<PhoneStatus>('/phone/settings', v))
   const check = useMutation({ mutationFn: () => api.post('/phone/sync'), onSuccess: () => { toast.success('Checked with Twilio') }, onSettled: () => qc.invalidateQueries({ queryKey: ['connections', 'phone'] }) })
-  // It stands in the middle, so everything below would move when it came later.
-  const registration = useRegistration(!!status?.accountName)
   if (error) return <p className="text-destructive">{error.message}</p>
-  if (!status || (status.accountName && registration.isPending)) return <div className="space-y-2">{[0, 1].map(i => <Skeleton key={i} className="h-16 rounded-lg" />)}</div>
+  if (!status || waiting) return <div className="space-y-2">{[0, 1].map(i => <Skeleton key={i} className="h-16 rounded-lg" />)}</div>
   if (!status.accountName) return <EmptyState icon={TwilioLogo} title="Phone numbers come from Twilio" description={`${need.why} ${need.without}`}><Button onClick={() => go('phone')}>{need.action}</Button><p className="mt-3 text-[13px] text-muted-foreground">{[need.costs, need.takes].join(' · ')}</p></EmptyState>
   const { lines } = status
   return (

@@ -142,6 +142,19 @@ describe('texts, calls and tasks', () => {
     expect(s.texts.map(t => [t.stepId, t.name, !!t.removed, t.sent, t.answered, t.meetings])).toEqual([['text_1', 'Text 1', false, 1, 0, 0], ['text_2', 'Last text', false, 0, 0, 0], ['', 'Earlier texts', true, 1, 1, 1]])
     expect(s.people.meetings).toBe(1)
   })
+  it('says how many emails did not go out, and why most of them', () => {
+    const w = flow('A'), d = at(2027, 6, 1, 10), one = () => run(w, person().id, d).id
+    const skipped = (detail: string, more: Partial<typeof workflowLogs.$inferInsert> = {}, runId = one()) => db.insert(workflowLogs).values({ runId, workflowId: w.id, stepId: 'mail_1', type: 'send_email', name: 'Send email', status: 'skipped', detail, createdAt: d, ...more }).run()
+    expect(automationStats(w.id).unsent).toBe(null)
+    // It had gone out before, somebody only tried the automation, and a text is no email.
+    skipped('Skipped: they already got this email', { output: { subject: 'Hi' } }); skipped('Skipped: Ann has no email', {}, run(w, person().id, d, { test: true }).id); skipped('Skipped: Ann has no phone number', { type: 'send_sms', stepId: 'text_1' })
+    expect(automationStats(w.id).unsent).toBe(null)
+    for (let i = 0; i < 2; i++) skipped('Skipped: nothing takes email at example.com')
+    expect(automationStats(w.id).unsent).toEqual({ emails: 2, why: 'nothing takes email at example.com', same: true })
+    skipped('Skipped: Ben asked not to get emails')
+    expect(automationStats(w.id).unsent).toEqual({ emails: 3, why: 'nothing takes email at example.com', same: false })
+    expect(automationStats(w.id, { from: '2027-06-02', to: '2027-06-03' }).unsent).toBe(null)
+  })
   it('shows no section for a kind of step it never had', () => {
     const w = flow('Emails', { list: true, graph: { triggers: [], steps: [GRAPH.steps[0], GRAPH.steps[1], step('mail_9', 'send_email', { html: 'x', thread: 'reply' }), step('end_1', 'end')] } }), empty = flow('Texts', { graph: { triggers: [], steps: [step('t', 'send_sms', { body: 'x' })] } })
     expect(automationStats(w.id)).toMatchObject({ texts: [], calls: [], tasks: [], other: [], email: { steps: [{ name: 'Email 1' }, { name: 'Email 2' }] } })
@@ -222,7 +235,7 @@ function everything() {
   return { ...all, touches, isList, credit }
 }
 const who = (list: { contactId: string | null }[]) => new Set(list.map(x => x.contactId)).size
-function slow(e: ReturnType<typeof everything>, w: W, from = -Infinity, to = Infinity): Omit<AutomationStats, 'email' | 'previous' | 'since' | 'practice'> & { byEmail: Record<string, number[]> } {
+function slow(e: ReturnType<typeof everything>, w: W, from = -Infinity, to = Infinity): Omit<AutomationStats, 'unsent' | 'email' | 'previous' | 'since' | 'practice'> & { byEmail: Record<string, number[]> } {
   const inside = (t: number | null) => t != null && t >= from && t < to, real = (m: { simulated: boolean }) => m.simulated === w.practice, now = Date.now(), draft = GRAPH.steps
   const mine = e.people.filter(p => p.workflowId === w.id), status = (p: (typeof mine)[number]): PersonStatus => {
     const r = e.runs.find(x => x.id === p.runId)
@@ -284,7 +297,7 @@ it('agrees with a slow count, for every automation, section and range', () => {
   vi.setSystemTime(at(2027, 7, 15, 12))
   const e = everything(), day = (d: string, plus = 0) => { const [y, m, x] = d.split('-').map(Number); return at(y, m, x + plus) }, seen = { texts: 0, calls: 0, emails: 0 }
   for (const range of [undefined, { from: '2027-03-01', to: '2027-03-31' }, { from: '2027-03-14', to: '2027-03-14' }, { from: '2027-04-10', to: '2027-05-20' }, { from: '2027-02-01', to: '2027-07-15' }]) for (const w of flows) {
-    const { byEmail, ...want } = range ? slow(e, w, day(range.from), day(range.to, 1)) : slow(e, w), got = automationStats(w.id, range), { email, previous, since: _since, practice, ...rest } = got
+    const { byEmail, ...want } = range ? slow(e, w, day(range.from), day(range.to, 1)) : slow(e, w), got = automationStats(w.id, range), { email, previous, since: _since, unsent: _unsent, practice, ...rest } = got
     expect(practice).toBe(w.practice)
     expect(rest).toEqual(want)
     expect(email!.steps.map(s => outcomes(s))).toEqual(Object.values(byEmail))

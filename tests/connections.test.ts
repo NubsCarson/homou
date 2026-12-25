@@ -17,7 +17,7 @@ import { timing as twilioTiming, useFakeTwilio } from '../server/providers/twili
 import { syncNow as syncPhone } from '../server/providers/twilio-sync.ts'
 import { TRY } from '../server/services/booking.ts'
 import { moreChecks, pace } from '../server/services/connection-tests.ts'
-import { createContact } from '../server/services/contacts.ts'
+import { createContact, updateContact } from '../server/services/contacts.ts'
 import { syncIdle } from '../server/sync/engine.ts'
 import { link } from '../server/sync/state.ts'
 import { useFakeSupabase } from '../server/sync/supabase.ts'
@@ -309,8 +309,10 @@ describe('the phone', () => {
     setAccount({ ownerPhone: MINE })
     expect((await tryIt('phone', { kind: 'text', phone: MINE })).by(/Arriving/)).toMatchObject({ state: 'failed', text: expect.stringMatching(/not registered for business texting/), fix: { url: '/settings/phone' } })
   })
-  it('calls your own phone, and tells picked up from not picked up', async () => {
+  it('calls your own phone once Twilio knows you, and tells picked up from not picked up', async () => {
     twilio.ends = 'completed'
+    expect(await tryIt('phone', { kind: 'call', phone: MINE })).toMatchObject({ state: 'failed', steps: [{ text: expect.stringMatching(/once it has verified who you are/) }, {}] })
+    twilio.addProfile()
     expect(await tryIt('phone', { kind: 'call', phone: MINE })).toMatchObject({ state: 'ok', steps: [{}, { text: 'You picked up and heard it' }] })
     twilio.ends = 'no-answer'
     expect(await tryIt('phone', { kind: 'call', phone: MINE })).toMatchObject({ state: 'note', steps: [{}, { text: 'It rang, but nobody picked up.' }] })
@@ -321,6 +323,17 @@ describe('the phone', () => {
     for (const [phone, says] of [['+16285550122', /belongs to Maya Chen/], [LINE, /number of the CRM itself/], ['+442079460750', /US or Canada/], ['+19005550123', /US or Canada/], ['hello', /Type your own/]] as const)
       for (const kind of ['text', 'call']) expect((await req('POST', '/connections/phone/test', { kind, phone })).body.error).toMatch(says)
     expect(spent()).toEqual([])
+  })
+  it('takes the contact you made of yourself for your own phone', async () => {
+    const mine = '+16285550177', me = createContact({ firstName: 'Robin', lastName: 'Vale', phone: mine }), text = async () => (await req('POST', '/connections/phone/test', { kind: 'text', phone: mine })).body.error
+    setAccount({ ownerPhone: '', ownerName: 'Somebody Else', ownerEmail: 'robin@vale.example' })
+    expect(await text()).toMatch(/If that is you, enter it as your phone/)
+    updateContact(me.id, { email: 'Robin@vale.example' })
+    expect(await text()).toBeUndefined()
+    await vi.waitFor(async () => expect((await card('phone')).test!.state).not.toBe('running'))
+    updateContact(me.id, { email: null }); setAccount({ ownerName: 'robin vale' })
+    expect(await text()).toBeUndefined()
+    await vi.waitFor(async () => expect((await card('phone')).test!.state).not.toBe('running'))
   })
   it('has room for the free test registration', async () => {
     moreChecks.set('phone', () => [{ title: 'Test registration', run: async () => 'Twilio took it' }])

@@ -15,6 +15,7 @@ import { logActivity, notify, takeBack } from '../services/activity.ts'
 import { findContact, setDnd, updateContact } from '../services/contacts.ts'
 import { noteEvent } from '../services/email-log.ts'
 import { checkBounces } from '../services/mailboxes.ts'
+import { MANY } from '../services/messages.ts'
 import { block, domainOf } from '../services/never-email.ts'
 import { createOpportunity, listOpportunities } from '../services/opportunities.ts'
 import { tooManyBack } from '../services/protection.ts'
@@ -132,8 +133,10 @@ type Sent = { sendId: string; workflowId: string | null }
 async function replied(e: CrmEvent) {
   const { sendId, workflowId, automatic } = e.data as Sent & { automatic: boolean }
   const contact = findContact(e.contactId), reply = db.select().from(messages).where(eq(messages.id, e.messageId ?? '')).get(), w = workflowId ? findWorkflow(workflowId) : undefined, p = findPerson(workflowId ?? '', contact?.id), sending = w?.settings.sending
-  // What you write by hand is between you and them.
-  if (!contact || !reply || !workflowId) return
+  if (!contact || !reply) return
+  const leave = () => { noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in an answer', ref: `unsubscribe:${reply.id}` }); const now = p && current(p); if (now) setInterest(now, 'not_interested', reply.id) }
+  // What you write by hand is between you and them, unless it went to many at once: that one says to answer "stop".
+  if (!workflowId) return !automatic && asksToStop(reply.body) && db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, sendId), MANY)).get() ? leave() : undefined
   if (automatic) return w && p && sending ? away(w, p, contact, reply, sendId) : undefined
 
   if (w && p) {
@@ -142,7 +145,6 @@ async function replied(e: CrmEvent) {
     if (run && w.settings.stopOnResponse && !['active', 'waiting'].includes(run.status)) endRun(run, 'replied', 'They replied')
     if (sending?.stopForCompany) stopColleagues(contact, w.practice)
   }
-  const leave = () => { noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in an answer', ref: `unsubscribe:${reply.id}` }); const now = p && current(p); if (now) setInterest(now, 'not_interested', reply.id) }
   if (asksToStop(reply.body)) return leave()
   if (contact.type === 'cold') updateContact(contact.id, { type: 'lead' })
   if (!p || !w) return

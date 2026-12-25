@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import { Away, consoleUrl, CopyLine } from './google-sign-in'
 
 /** One link does both, and offers to make a project when there is none. */
-const ENABLE = 'flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com'
+const ENABLE = 'apis/enableflow?apiid=gmail.googleapis.com,calendar-json.googleapis.com'
 const b = (text: string) => <b className="font-medium text-foreground">{text}</b>
 const textLink = 'rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
@@ -47,20 +47,20 @@ export function GoogleSetup({ app, replace, onDone, onCancel, children }: { app:
         {short ? (
           <>
             <Step n={1} title="Make your app" done={address ?? (here || null)} fold={here && address !== false} warn={missing} action={<Away about="Open Google to make your app" href={here ? consoleUrl('auth/clients', id) : consoleUrl('auth/overview/personal')}>Open</Away>}>
-              {missing ? <>Open your client, add this under {b('Authorized redirect URIs')} and choose {b('Save')}:{uri}</> : <>Sign in with the Gmail account you want to use. Pick {b('Web application')} and add this address under {b('Authorized redirect URIs')}:{uri}
-              <span className="mt-2 block">Then choose {b('Continue')} and {b('Download JSON')}. Google shows the secret only this once.</span></>}
+              {missing ? <>Open your client, add this under {b('Authorized redirect URIs')} and choose {b('Save')}:{uri}</> : <>Sign in with the Gmail account you want to use. Google wants 2-Step Verification switched on for it first. Pick {b('Web application')} and add this address under {b('Authorized redirect URIs')}:{uri}
+              <span className="mt-2 block">Then agree to the terms, choose {b('Continue')} and {b('Download JSON')}. Google shows the secret only this once.</span></>}
             </Step>
             {enable(2, known('apis'), <>Pick the project you just made, then choose {b('Next')} and {b('Enable')}.</>)}
             {bring(3)}
           </>
         ) : (
           <>
-            {enable(1, known('apis'), <>Sign in with the account that should own the app. Make a project when Google asks, with any name, then choose {b('Next')} and {b('Enable')}. Stay in that project for all steps.</>)}
+            {enable(1, known('apis'), <>Sign in with the account that should own the app. Google wants 2-Step Verification switched on for it first. Make a project when Google asks, with any name, then choose {b('Next')} and {b('Enable')}. Stay in that project for all steps.</>)}
             <Step n={2} title="Name it" done={here || null} fold={here} action={<Away about="Open Google to name it" href={consoleUrl('auth/overview', id)}>Open</Away>}>
-              Choose {b('Get started')} and type any name. Under Audience pick {b('External')}, so that every account can use it, and finish with {b('Create')}.
+              Choose {b('Get started')}, type any name without “Google” in it, and pick your own email address where it asks for one. Under Audience pick {b('External')}, so that every account can use it, and finish with {b('Create')}.
             </Step>
             <Step n={3} title="Publish it" done={known('published')} fold={here && known('published') !== false} warn={known('published') === false && 'Not published yet, so Google signs you out after 7 days.'} action={<Away about="Open Google to publish it" href={consoleUrl('auth/audience', id)}>Open</Away>}>
-              {known('published') === false ? <>Choose {b('Publish app')}, then connect again.</> : <>Choose {b('Publish app')}. Otherwise Google signs you out every 7 days.</>}
+              {known('published') === false ? <>Choose {b('Publish app')}, then connect again.</> : <>Choose {b('Publish app')} and confirm. Otherwise Google signs you out every 7 days. What it says there about verification does not matter for an app of your own.</>}
             </Step>
             <Step n={4} title="Make the sign-in" done={address ?? (here || null)} fold={here && address !== false} warn={missing} action={<Away about="Open Google to make the sign-in" href={consoleUrl(here ? 'auth/clients' : 'auth/clients/create', id)}>Open</Away>}>
               {missing ? <>Open your client, add this under {b('Authorized redirect URIs')} and choose {b('Save')}:{uri}</> : <>Pick {b('Web application')}. Under {b('Authorized redirect URIs')} choose {b('Add URI')} and paste this address:{uri}<span className="mt-2 block">Then choose {b('Create')} and {b('Download JSON')}. Google shows the secret only this once.</span></>}

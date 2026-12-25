@@ -102,7 +102,7 @@ export const removeObjects = async (access: Access, names: string[]) => { await 
 // ---- The account, with the token that is pasted once ----
 
 /** What each step needs, in the words of the page where the token is made. */
-const RIGHTS = 'It needs Projects (read), Database (read and write), API keys (read), API key secrets (read) and Data API config (read and write).'
+const RIGHTS = 'It needs Database and Data API config with "Read and write", and API keys, API key secrets and Projects (account-wide) with "Read only".'
 export const cleanToken = (input: string) => {
   const token = /sbp_[\w-]{20,}/.exec(input)?.[0]
   if (!token) {
@@ -126,7 +126,7 @@ async function manage<T>(token: string, method: string, route: string, body?: un
   if (res.ok) return json as T
   const said = String(json?.message ?? json?.error ?? '')
   if (res.status === 401) throw new AppError('Supabase does not accept this token. Make a new one and copy all of it.', { status: 502, code: 'supabase_token' })
-  if (res.status === 403) throw new AppError(`This token may not ${right || 'do that'}. ${RIGHTS} Make a new one with those boxes ticked.`, { status: 502, code: 'supabase_rights' })
+  if (res.status === 403) throw new AppError(`This token may not ${right || 'do that'}. ${RIGHTS} Make a new one like that.`, { status: 502, code: 'supabase_rights' })
   if (res.status === 429) throw new AppError('Supabase asked us to slow down. Wait a minute and try again.', { status: 502, code: 'busy' })
   throw new AppError(res.status >= 500 && !said ? 'Supabase has a problem right now. Try again in a few minutes.' : said || `Supabase answered with an error (${res.status}).`, { status: 502, code: 'supabase', data: said })
 }
@@ -183,7 +183,7 @@ export async function secretKey(token: string, ref: string): Promise<string> {
   // Without the right to see secrets, the middle of a key comes back as dots.
   const whole = (k?: string | null) => !!k && /^[\w.-]{20,}$/.test(k)
   const key = keys.find(k => k.type === 'secret' && whole(k.api_key)) ?? keys.find(k => k.name === 'service_role' && whole(k.api_key))
-  if (!key) throw new AppError(keys.some(k => k.type === 'secret' || k.name === 'service_role') ? `This token may not see the secret key of this project. ${RIGHTS} Make a new one with those boxes ticked.` : 'This project has no secret key. Make one in Supabase under Settings, API Keys, then try again.', { status: 502, code: 'supabase_rights' })
+  if (!key) throw new AppError(keys.some(k => k.type === 'secret' || k.name === 'service_role') ? `This token may not see the secret key of this project. ${RIGHTS} Make a new one like that.` : 'This project has no secret key. Make one in Supabase under Settings, API Keys, then try again.', { status: 502, code: 'supabase_rights' })
   return key.api_key!
 }
 /** Makes or repairs everything in the project, and returns once its Data API knows about it. */

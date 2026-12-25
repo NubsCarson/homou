@@ -145,6 +145,8 @@ export type AutomationStats = {
   previous: PeopleStats | null
   /** Null: it has and had no email step. */
   email: EmailReport | null
+  /** Emails that were due and did not go out, and why. `same`: that is the reason for all of them. */
+  unsent: { emails: number; why: string; same: boolean } | null
   texts: (StepLine & Credit & { sent: number; people: number; delivered: number; failed: number; answered: number; stopped: number })[]
   calls: (StepLine & Credit & { tasks: number; done: number; open: number; late: number; called: number; reached: number })[]
   tasks: (StepLine & { added: number; done: number; open: number; late: number })[]

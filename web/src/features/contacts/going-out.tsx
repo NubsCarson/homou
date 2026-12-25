@@ -14,7 +14,12 @@ export const useGoingOut = () => useQuery({ queryKey: ['messages', 'going'], que
 export function GoingOut({ many: m }: { many: ManyView }) {
   const confirm = useConfirm(), what = m.channel === 'sms' ? 'text' : 'email', out = m.total - m.left - m.failed
   const change = useMutation({ mutationFn: (to: 'pause' | 'go' | 'stop') => api.post<{ stopped: number }>(`/contacts/message/going/${m.id}`, { do: to }), onSuccess: (r, to) => { if (to === 'stop') toast(`Stopped. ${plural(r.stopped, 'person gets', 'people get')} nothing`) } })
-  const stop = async () => { if (await confirm({ title: `Stop this ${what}?`, description: `${plural(m.left, 'person has', 'people have')} not got it yet, and will not. ${out ? `It went out to ${plural(out, 'person', 'people')} already.` : ''}`.trim(), action: 'Stop it', destructive: true })) change.mutate('stop') }
+  const stop = async () => {
+    // Nobody else gets it while you read the question.
+    if (!m.paused) change.mutate('pause')
+    if (await confirm({ title: `Stop this ${what}?`, description: `${plural(m.left, 'person has', 'people have')} not got it yet, and will not. ${out ? `It went out to ${plural(out, 'person', 'people')} already.` : ''}`.trim(), action: 'Stop it', destructive: true })) change.mutate('stop')
+    else if (!m.paused) change.mutate('go')
+  }
   // A gap of more than a few minutes means the next ones wait for the morning.
   const late = !m.paused && m.next > Date.now() + 300_000
   return (

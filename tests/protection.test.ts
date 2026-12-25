@@ -285,7 +285,7 @@ describe('for everything', { timeout: 60_000 }, () => {
   it('says in one sentence what holds things back today', async () => {
     expect(sendingToday()).toBe('')
     box('a', { gapMin: 1, gapExtra: 0, dailyLimit: 3 }); box('b', { gapMin: 1, gapExtra: 0, rampUp: true, rampStart: 1, rampStep: 5, dailyLimit: 40 })
-    expect(sendingToday()).toBe('Up to 4 emails today from 2 mailboxes, one at a time and spread over the day.')
+    expect(sendingToday()).toBe('Up to 4 emails today from 2 mailboxes, one at a time and minutes apart.')
     const c = make([step('one', 0)], people(30))
     await run(day(7, 9, 1), MIN)
     expect(on(7).filter(s => s.mailbox === 'b')).toHaveLength(1)

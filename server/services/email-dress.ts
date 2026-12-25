@@ -5,6 +5,7 @@ import { DEFAULT_EMAIL } from '../../shared/campaigns.ts'
 import type { EmailSettings, MessageView } from '../../shared/types.ts'
 import { db, emailSends, workflows } from '../db/index.ts'
 import { cloudUrl, signKey } from '../providers/cloud.ts'
+import { isMany } from './messages.ts'
 import { plainText } from './protection.ts'
 
 /** An email as it leaves: with the pixel, the counted links and the headers mail apps read. What is stored in messages stays as written. */
@@ -35,10 +36,13 @@ export function optOut({ optOut: how, optOutText }: Pick<EmailSettings, 'optOut'
   return { html: `<div ${style}>${escape(line)}</div>`, text: line }
 }
 
-/** Adds whatever this email needs to be counted and to be easy to say no to. What you write by hand leaves exactly as you wrote it. */
+/** The way out of an email you send to many at once. */
+const TO_MANY = { optOut: 'link', optOutText: 'Reply "stop" if you do not want these emails.' } as const
+
+/** Adds whatever this email needs to be counted and to be easy to say no to. What you write to one person by hand leaves exactly as you wrote it. */
 export function dress(m: MessageView): Outgoing {
   const send = db.select().from(emailSends).where(eq(emailSends.messageId, m.id)).get()
-  const automated = !!send?.workflowId
+  const many = isMany(m), automated = !!send?.workflowId || many
   if (!send || !(automated || send.tracksOpens || send.tracksClicks)) return m
   const own = send.workflowId ? db.select({ settings: workflows.settings }).from(workflows).where(eq(workflows.id, send.workflowId)).get()?.settings.email : undefined, look = own && { ...DEFAULT_EMAIL, ...own }
   const first = () => !db.select({ id: emailSends.messageId }).from(emailSends).where(and(eq(emailSends.contactId, m.contactId), eq(emailSends.workflowId, send.workflowId!), eq(emailSends.practice, send.practice), gt(emailSends.sentAt, 0))).limit(1).get()
@@ -67,7 +71,7 @@ export function dress(m: MessageView): Outgoing {
   const from = m.fromAddress?.includes('@') ? `<mailto:${m.fromAddress}?subject=${encodeURIComponent(`unsubscribe ${token}`)}>` : null
   const ways = automated && look?.optOutHeader !== false ? [url && `<${url}/u/${token}>`, from].filter(way => way != null) : []
   return {
-    ...m, html, body, textOnly, footer: look && optOut(look, token),
+    ...m, html, body, textOnly, footer: look ? optOut(look, token) : many ? optOut(TO_MANY, token) : undefined,
     headers: { ...(ways.length ? { 'List-Unsubscribe': ways.join(', ') } : {}), ...(ways.length && url ? { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : {}) },
   }
 }

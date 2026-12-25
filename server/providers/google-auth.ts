@@ -28,12 +28,12 @@ export const urls = {
   calendars: 'https://www.googleapis.com/calendar/v3/calendars',
   calendarList: 'https://www.googleapis.com/calendar/v3/users/me/calendarList',
 }
-export const timing = { retryMs: 500, requestMs: 30_000, sendMs: 120_000, lookupMs: 2_000, paceMs: 250 }
+export const timing = { retryMs: 500, requestMs: 30_000, sendMs: 120_000, lookupMs: 2_000, paceMs: 250, minuteMs: 60_000 }
 /** Tests only: sends every Google call to a stand-in on this machine and shortens the waits. */
 export function pointAtFakeGoogle(base: string, faster: Partial<typeof timing> = {}) {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(base)) throw new Error('The stand-in must run on this machine')
   Object.assign(urls, { signIn: `${base}/auth`, oauth: base, gmail: `${base}/gmail`, gmailUpload: `${base}/upload`, calendar: `${base}/calendar`, calendars: `${base}/calendars`, calendarList: `${base}/calendarList` })
-  Object.assign(timing, faster)
+  Object.assign(timing, { minuteMs: 0 }, faster)
 }
 
 export type ProblemCode = 'denied' | 'admin' | 'internal' | 'personal' | 'address' | 'browser' | 'expired' | 'unticked' | 'wrong_secret' | 'wrong_account' | 'gmail_off' | 'calendar_off' | 'sign_in' | 'offline' | 'busy' | 'failed'
@@ -170,7 +170,7 @@ export async function saveApp(input: { pasted?: string; clientId?: string; clien
   // Accounts that signed in with the one before go on with it until they sign in again.
   if (before && !same && before.secret && getSetting(APP)) setSecret(OLD_APPS, { ...getSetting<Record<string, string>>(OLD_APPS), [before.clientId]: before.secret })
   const personal = input.personal ?? (/^personal-mode-app/.test(file?.project_id ?? '') || (same && before.personal))
-  setSetting(APP, { ...(same && getSetting<SavedApp>(APP)), clientId, personal: personal || undefined, ...(file?.redirect_uris && { address: file.redirect_uris.some(u => u === REDIRECT_URI || u === 'http://localhost') }) } satisfies SavedApp)
+  setSetting(APP, { ...(same && getSetting<SavedApp>(APP)), clientId, personal: personal || undefined, ...(file && { address: !!file.redirect_uris?.some(u => u === REDIRECT_URI || u === 'http://localhost') }) } satisfies SavedApp)
   setSecret(APP_SECRET, secret)
   forgetOldApps()
   for (const id of accountIds()) inAccount(id, () => { if (state().problem === 'wrong_secret') patchState({ problem: null }) })
@@ -379,6 +379,8 @@ async function keepAccount(t: TokenAnswer, app: App, calendar: boolean) {
   const profile = await call<{ emailAddress: string; historyId: string }>(`${urls.gmail}/profile`, { token })
   if (calendar) await call(`${urls.calendar}?maxResults=1`, { token })
   const email = profile.emailAddress.toLowerCase(), isNew = !isConnected(), { problem } = state()
+  // Not only on the card, because a week from now everything that sends email would stop. Said once, until it is published.
+  if (t.refresh_token_expires_in && googleApp()?.published !== false) notify('Publish your Google app', { body: `Until you do, Google signs every account out after 7 days, ${email} on ${new Date(Date.now() + t.refresh_token_expires_in * 1000).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}. Publish it, then sign in once more.`, link: '/settings/connections#google' })
   noteApp({ published: !t.refresh_token_expires_in, address: true, ...(calendar && { apis: true }) })
   // Picked once more while adding others. The sign-in it has reaches further, so that one stays.
   if (!problem && usesCalendar() && !granted.includes(EVENTS)) return false

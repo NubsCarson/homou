@@ -40,7 +40,7 @@ export function sendingToday(now = Date.now()): string {
   if (!able.length) return all.length ? 'No mailbox can send to a list right now.' : ''
   const time = (ms: number) => format(new TZDate(ms, timezone), 'h:mm a'), dayName = (ms: number) => (dayOf(ms, timezone) === dayOf(now, timezone) ? 'today' : dayOf(ms, timezone) === dayOf(startOfDay(now, timezone, 1), timezone) ? 'tomorrow' : `on ${format(new TZDate(ms, timezone), 'EEEE')}`)
   const full = able.filter(m => m.sentToday >= m.limitToday), rests = able.filter(m => !full.includes(m) && (m.restUntil ?? 0) > now)
-  if (!full.length && !rests.length) return `Up to ${plural(sum(able.map(m => m.limitToday)), 'email')} today from ${plural(able.length, 'mailbox', 'mailboxes')}, one at a time and spread over the day.`
+  if (!full.length && !rests.length) return `Up to ${plural(sum(able.map(m => m.limitToday)), 'email')} today from ${plural(able.length, 'mailbox', 'mailboxes')}, one at a time and minutes apart.`
   const { today, next, from } = ahead(all, able, now), go = (n: number) => `Up to ${n.toLocaleString('en-US')} more ${n === 1 ? 'goes' : 'go'} out`, later = next ? `${dayName(from)} from ${time(from)}` : ''
   return [
     full.length === 1 && able.length === 1 ? `${full[0].email} is full for today.` : full.length === able.length ? `All ${full.length} mailboxes are full for today.` : full.length ? `${full.length} of ${able.length} mailboxes ${full.length === 1 ? 'is' : 'are'} full for today.` : '',

@@ -103,4 +103,4 @@ export const addCalls = (ids: string[]): Promise<{ taskIds: string[]; added: num
   db.transaction(() => { for (const contactId of fresh) open.set(contactId, createTask({ title: `Call ${names.get(contactId)}`, type: 'call', contactId, dueAt }).id) })
   return { taskIds: ready.map(id => open.get(id)!), added: fresh.length }
 })
-export const wrongNumberText = (phone: string, name: string) => `${formatPhone(phone)} is marked as a wrong number for ${name}. Change the number, or what you said about that call`
+export const wrongNumberText = (phone: string, name: string, so = '') => `${formatPhone(phone)} is marked as a wrong number for ${name}${so}. Change the number, or what you said about that call`

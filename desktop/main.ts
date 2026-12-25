@@ -131,7 +131,7 @@ function openWindow() {
   const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (win && !win.isDestroyed() && !win.isFullScreen()) keep(PLACE, JSON.stringify({ ...win.getNormalBounds(), full: win.isMaximized() })) }, 400) }
   win.on('resize', later).on('move', later)
   // Like any Mac app: closing the window puts it away, and the Dock brings it back as it was. Elsewhere its icon next to the clock does.
-  const away = () => { if (win?.isFullScreen()) { win.once('leave-full-screen', () => win?.hide()); win.setFullScreen(false) } else win?.hide() }
+  const away = () => { if (win?.isFullScreen()) { leaving = true; win.once('leave-full-screen', () => { if (leaving) win?.hide() }); win.setFullScreen(false) } else win?.hide() }
   win.on('close', event => { if (quitting) return; event.preventDefault(); const said = inside?.sayItStays(); if (mac) away(); else void Promise.resolve(said).then(away) })
   win.on('closed', () => { win = null })
 
@@ -146,8 +146,11 @@ function openWindow() {
   page.on('render-process-gone', (_event, { reason }) => { if (reason !== 'clean-exit') void page.reload() })
   contextMenu(page)
 }
+/** It was closed in full screen, which takes a moment. Whoever opens it again in that moment wants to see it. */
+let leaving = false
 function show() {
   if (!win) return
+  leaving = false
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
@@ -193,13 +196,14 @@ const boot = () => (booting ??= (async () => {
     await Promise.race([startScreen(null)?.catch(() => {}), new Promise(done => setTimeout(done, 3_000))])
   }
   const since = Date.now()
-  await inside?.offerBefore()
+  await inside?.offerBefore(setup.port)
   const problem = await startServer(setup, gone).catch((err: Error): Trouble => ({ title: 'Homou did not start', text: `${err.message}. Try again.` }))
-  if (quitting) return
   if (problem?.other && whole) {
     const data = (await ask<{ dataDir?: string }>('/account'))?.dataDir
     if (data) problem.text = `It runs from the folder ${path.dirname(data)}, with data of its own. ${problem.close ? 'Only one of the two can run.' : 'Close it there, then try again.'}${inside?.remember(data) ? ' Once it is closed, you can take its data along.' : ''}`
   }
+  // Nothing is put up again in a window that is being closed.
+  if (quitting) return
   if (problem) return void await startScreen(problem)
   trouble = null
   if (win && !isCrm(win.webContents.getURL())) {

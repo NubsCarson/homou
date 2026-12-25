@@ -50,7 +50,7 @@ function Report({ s, w, from, to, timezone, currency }: { s: AutomationStats; w:
       <EmailTiles now={email.totals} before={before} workflow={w} currency={currency} />
       <FailedLine id={w.id} failed={s.now.failed} />
       <Trend r={email} from={from} to={to} />
-      <EmailSteps report={email} workflow={w} currency={currency} />
+      <EmailSteps report={email} unsent={s.unsent} workflow={w} currency={currency} />
       <EmailDetails report={email} workflow={w} />
     </>
   )
@@ -59,7 +59,7 @@ function Report({ s, w, from, to, timezone, currency }: { s: AutomationStats; w:
       <PeopleTiles stats={s} currency={currency} />
       <FailedLine id={w.id} failed={s.now.failed} />
       {s.since != null && <p className="text-[13px] text-muted-foreground">Texts, calls and tasks are counted per step since {dayText(new Date(s.since).toLocaleDateString('en-CA', { timeZone: timezone }))}. What it did before is not split up.</p>}
-      {email && <><SectionTitle title="Emails">Only the email steps of this automation.</SectionTitle><EmailTiles now={email.totals} before={before} workflow={w} currency={currency} /><EmailSteps report={email} workflow={w} currency={currency} /></>}
+      {email && <><SectionTitle title="Emails">Only the email steps of this automation.</SectionTitle><EmailTiles now={email.totals} before={before} workflow={w} currency={currency} /><EmailSteps report={email} unsent={s.unsent} workflow={w} currency={currency} /></>}
       {(s.texts.length > 0 || s.calls.length > 0 || s.tasks.length > 0 || s.other.length > 0) && <SectionTitle title={email ? 'The other steps' : 'Step by step'} />}
       {s.texts.length > 0 && <Texts rows={s.texts} workflow={w} currency={currency} />}
       {s.calls.length > 0 && <Calls rows={s.calls} workflow={w} currency={currency} />}

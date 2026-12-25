@@ -11,6 +11,7 @@ import { picked, setResult } from '../services/call-results.ts'
 import { assertCanContact, saveCall } from '../services/messages.ts'
 import { createNote, updateNote } from '../services/tasks.ts'
 import { numberFor } from '../services/phone-numbers.ts'
+import { findProfile } from './twilio-a2p.ts'
 import { defaultLine, readyState } from './twilio-api.ts'
 import { contactFor } from './twilio-sync.ts'
 
@@ -31,6 +32,13 @@ export function prepareCall({ taskId, again, tab, ...input }: Dial) {
   if (connected && !lineCalls(phone)) throw new AppError('Your CRM line can only call US and Canada numbers. Use your own phone for this one.')
   if (tab && (connected || practice)) holdLine(tab)
   return { phone, contactId: contact?.id ?? null, name: contact?.name ?? null, connected, practice, from: connected ? numberFor(contact?.id ?? null, 'voice', input.from ? [input.from] : undefined) : null }
+}
+
+/** Twilio calls US and Canadian phones only for accounts it has verified. The browser just sees such a call end, so this is asked afterwards. Null: that is not why. */
+export async function whyBlocked(): Promise<string | null> {
+  const s = readyState(), status = s && (await findProfile(s))?.status
+  if (!s || status === 'twilio-approved') return null
+  return `Twilio did not put the call through. It only calls US and Canadian phones once it has verified who you are. ${status === 'pending-review' || status === 'in-review' ? 'It is checking that now, which takes up to three days.' : status === 'twilio-rejected' ? 'It needs a correction from you first. Settings, Phone numbers shows which.' : 'That is free. Settings, Phone numbers shows how.'}`
 }
 
 const FINISHED: Call['status'][] = ['completed', 'missed', 'voicemail', 'failed', 'busy', 'no_answer', 'canceled']

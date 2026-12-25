@@ -16,16 +16,18 @@ export function ensureConversation(contactId: string): Conversation {
   return db.insert(conversations).values({ contactId }).returning().get()
 }
 
-/** When you or an AI agent last answered. A workflow's automatic reply does not count unless you said yes to it, and neither does a call nobody picked up. */
+/** When you or an AI agent last answered. A workflow's automatic reply does not count unless you said yes to it, and neither does a call nobody picked up or what went to many at once. */
 const answeredAt = sql`coalesce((select max(m.created_at) from messages m left join calls c on c.message_id = m.id where m.conversation_id = conversations.id
-  and (c.status = 'completed' or (m.direction = 'out' and m.channel in ('sms', 'email') and (m.source <> 'workflow' or m.id in (select id from approvals)) and m.status in ('sending', 'sent', 'delivered')))), 0)`
+  and (c.status = 'completed' or (m.direction = 'out' and m.channel in ('sms', 'email') and (m.source <> 'workflow' or m.id in (select id from approvals)) and coalesce(m.run_id, '') not like 'many:%' and m.status in ('sending', 'sent', 'delivered')))), 0)`
+/** They wrote last. Asking not to be emailed again waits for no answer, just as STOP by text does not. */
+const waits = sql`(${conversations.lastInboundAt} > ${answeredAt} and not exists (select 1 from messages m join email_events e on e.ref = 'unsubscribe:' || m.id where m.conversation_id = conversations.id and m.created_at = ${conversations.lastInboundAt}))`
 const VIEWS = ['open', 'unread', 'needs_reply', 'starred', 'snoozed', 'closed', 'all'] as const
 export type ConversationViewName = (typeof VIEWS)[number]
 function inView(view: ConversationViewName) {
   const now = Date.now()
   const open = and(eq(conversations.status, 'open'), or(isNull(conversations.snoozedUntil), lte(conversations.snoozedUntil, now)))
   return {
-    open, unread: and(sql`${conversations.unread} > 0`, open), needs_reply: and(open, sql`${conversations.lastInboundAt} > ${answeredAt}`), starred: eq(conversations.starred, true),
+    open, unread: and(sql`${conversations.unread} > 0`, open), needs_reply: and(open, waits), starred: eq(conversations.starred, true),
     snoozed: and(eq(conversations.status, 'open'), sql`${conversations.snoozedUntil} > ${now}`), closed: eq(conversations.status, 'closed'), all: sql`1 = 1`,
   }[view]
 }
@@ -57,7 +59,7 @@ export function listConversations(q: ConversationQuery = {}): ConversationView[]
   return rows.map(({ conversation: c, lastFailed }) => ({ ...c, lastFailed: !!lastFailed, contact: people.get(c.contactId)!, campaign: answered.get(c.contactId) }))
 }
 export function getConversation(id: string): ConversationView {
-  const row = db.select({ conversation: conversations, waiting: sql<number>`coalesce(${conversations.lastInboundAt} > ${answeredAt}, 0)` }).from(conversations).where(eq(conversations.id, id)).get()
+  const row = db.select({ conversation: conversations, waiting: sql<number>`coalesce(${waits}, 0)` }).from(conversations).where(eq(conversations.id, id)).get()
   if (!row) throw notFound('Conversation')
   const contact = getContact(row.conversation.contactId)
   return { ...row.conversation, waiting: !!row.waiting, contact, campaign: answeredCampaigns([contact.id]).get(contact.id), stranger: isStranger(contact) }

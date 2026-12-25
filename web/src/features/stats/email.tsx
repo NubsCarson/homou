@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { CartesianGrid, Line, LineChart, XAxis } from 'recharts'
 import { toast } from 'sonner'
-import { DEFAULT_EMAIL, INTEREST_LABELS, ONLY_INTERESTED, type EmailReport, type EmailStats } from '@shared/campaigns'
+import { DEFAULT_EMAIL, INTEREST_LABELS, ONLY_INTERESTED, type AutomationStats, type EmailReport, type EmailStats } from '@shared/campaigns'
 import type { WorkflowSummary } from '@shared/views'
 import { emailSteps, threadOf, wordingsOf } from '@shared/workflows'
 import { ValueAxis } from '@/components/app/value-axis'
@@ -109,7 +109,7 @@ export function Trend({ r, from, to }: { r: EmailReport; from: string; to: strin
 
 // ---- Email by email ----
 
-export function EmailSteps({ report: { steps }, workflow, currency }: { report: EmailReport; workflow: WorkflowSummary; currency: string }) {
+export function EmailSteps({ report: { steps }, unsent, workflow, currency }: { report: EmailReport; unsent?: AutomationStats['unsent']; workflow: WorkflowSummary; currency: string }) {
   if (!steps.length) return null
   const testing = steps.some(s => s.variants.filter(v => v.contacted).length > 1), ahead = new Map(steps.map(s => [s.stepId, leader(s.variants)])), decided = [...ahead.values()].some(Boolean), draft = new Map(emailSteps(workflow.draft).map(e => [e.step.id, e.step]))
   const reply = (stepId: string) => { const step = draft.get(stepId); return !!step && threadOf(workflow.draft, step) === 'reply' }
@@ -117,7 +117,7 @@ export function EmailSteps({ report: { steps }, workflow, currency }: { report: 
   const words = (stepId: string, wordingId: string, subject: string) => { const step = draft.get(stepId); return say(subject) || (step ? say(plain(wordingsOf(step).find(w => w.id === wordingId)?.html ?? '')).slice(0, 90) : '') }
   const seen = (s: EmailStats) => (s.contacted && !counts(s, 'opened') ? <span className="text-xs text-muted-foreground">Not counted</span> : <Both n={s.opened} of={s.openable} />)
   return (
-    <StepTable title="Email by email" explain="An answer counts for the email it answers. Shares are out of the people who got that email." first="Email" note={testing && !decided && 'Too close to say which wording is better. That usually takes a few hundred people each.'}
+    <StepTable title="Email by email" explain="An answer counts for the email it answers. Shares are out of the people who got that email." first="Email" note={[unsent && `${plural(unsent.emails, 'email')} did not go out${unsent.same ? '' : '. Most often'}: ${unsent.why}. Open someone under People to see it step by step.`, testing && !decided && 'Too close to say which wording is better. That usually takes a few hundred people each.'].filter(Boolean).join(' ')}
       columns={[
         { label: 'Got it', explain: 'People who got this email.', cell: s => <Count n={s.contacted} /> }, { label: 'Opened', explain: 'People who opened it, out of those whose email counts opens.', cell: seen }, { label: 'Answered', explain: 'People who answered this email. Automatic answers are left out.', cell: s => <Both n={s.replied} of={s.contacted} /> },
         { label: 'Interested', explain: 'People whose answer to it is labelled Interested, Wants to meet or Has a question.', cell: s => <Both n={s.positive} of={s.contacted} /> }, { label: 'Opportunities', explain: 'People whose opportunity was added after this email, the last thing that had reached them.', cell: s => <span title={s.opportunityCents ? money(s.opportunityCents, currency) : undefined}><Count n={s.opportunities} /></span> },

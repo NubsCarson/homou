@@ -93,6 +93,8 @@ export function useConditionFields(graph: WorkflowGraph, at: { triggerId?: strin
 
 const MESSAGES = ['send_sms', 'send_email']
 export const writesToPeople = (graph: WorkflowGraph) => { let found = false; eachStep(graph.steps, s => { if (!s.disabled && MESSAGES.includes(s.type)) found = true }); return found }
+/** Texts somebody who did not just write to you. Those need to have agreed to texts, which most new contacts were never asked. */
+export const textsByItself = (graph: WorkflowGraph) => { let found = false; eachStep(graph.steps, s => { if (!s.disabled && s.type === 'send_sms' && !s.config.approve) found = true }); return found && graph.triggers.some(t => t.type !== 'customer_replied') }
 export const agentWrites = (agent: Pick<Agent, 'tools'>) => agent.tools.some(t => MESSAGES.includes(t.name) && t.mode !== 'off')
 
 /** The person whose details fill in previews and tests. Remembered, and the newest contact until one is chosen. */

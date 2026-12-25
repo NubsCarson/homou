@@ -58,7 +58,7 @@ export function NotificationsMenu({ className }: { className?: string }) {
                 <button type="button" onClick={() => go(n)} className="flex w-full gap-2.5 rounded-md px-2 py-2 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">
                   <span className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', !n.readAt && 'bg-brand')}>{!n.readAt && <span className="sr-only">New</span>}</span>
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline gap-2"><span className={cn('min-w-0 flex-1 truncate', !n.readAt && 'font-medium')}>{n.title}</span><span className="shrink-0 text-xs text-muted-foreground tabular-nums">{shortWhen(n.createdAt)}</span></span>
+                    <span className="flex items-baseline gap-2"><span className={cn('line-clamp-2 min-w-0 flex-1 text-pretty', !n.readAt && 'font-medium')}>{n.title}</span><span className="shrink-0 text-xs text-muted-foreground tabular-nums">{shortWhen(n.createdAt)}</span></span>
                     {n.body && <span className="line-clamp-2 text-[13px] text-muted-foreground">{n.body}</span>}
                   </span>
                 </button>

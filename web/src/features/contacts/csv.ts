@@ -8,15 +8,15 @@ import { valueText } from './data'
 
 /** A place a spreadsheet column can go. `names` are the headings other apps use for it. */
 export type Target = { id: string; label: string; kind: FieldKind | 'tags' | 'dnd' | 'type' | 'agreed' | 'moment'; names: string[]; options?: string[] }
-const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 const t = (id: string, label: string, names: string, kind: Target['kind'] = 'text'): Target => ({ id, label, kind, names: [squash(label), ...names.split(' ').filter(Boolean)] })
 export const importTargets = (fields: CustomField[]): Target[] => [
-  t('name', 'Full name', 'name contactname contact displayname'), t('firstName', 'First name', 'first givenname fname'), t('lastName', 'Last name', 'last surname familyname lname'),
-  t('email', 'Email', 'emailaddress primaryemail workemail email1value email1 mail', 'email'), t('phone', 'Phone', 'phonenumber mobile mobilephone mobilenumber cell cellphone telephone tel primaryphone workphone phone1value phone1', 'phone'),
-  t('additionalEmails', 'Other emails', 'otheremail secondaryemail personalemail homeemail alternateemail email2 email2value', 'email'), t('additionalPhones', 'Other phones', 'otherphone homephone officephone secondaryphone alternatephone phone2 phone2value', 'phone'),
-  t('companyName', 'Company', 'companyname organization organisation organizationname organization1name business businessname account accountname firm'), t('jobTitle', 'Job title', 'title position role organizationtitle organization1title'),
-  t('tags', 'Tags', 'tag labels label groups', 'tags'), t('type', 'Type (lead or customer)', 'type contacttype', 'type'), t('source', 'Source', 'leadsource contactsource'), t('website', 'Website', 'url web site companywebsite website1value', 'url'),
-  t('address1', 'Street address', 'address street address1 address1street'), t('city', 'City', 'town address1city'), t('state', 'State', 'province region address1region st'), t('postalCode', 'Postal code', 'zip zipcode postcode address1postalcode'), t('country', 'Country', 'address1country'),
+  t('name', 'Full name', 'name contactname contact displayname clientname customername'), t('firstName', 'First name', 'first givenname fname'), t('lastName', 'Last name', 'last surname familyname lname'),
+  t('email', 'Email', 'emailaddress primaryemail workemail email1value email1 mail', 'email'), t('phone', 'Phone', 'phonenumber mobile mobilephone mobilenumber mobilephonenumber cell cellphone telephone tel primaryphone workphone businessphone phone1value phone1', 'phone'),
+  t('additionalEmails', 'Other emails', 'otheremail secondaryemail personalemail homeemail alternateemail additionalemail additionalemails email2 email2value email2address', 'email'), t('additionalPhones', 'Other phones', 'otherphone homephone officephone secondaryphone alternatephone additionalphone additionalphones phone2 phone2value', 'phone'),
+  t('companyName', 'Company', 'companyname organization organisation organizationname organization1name business businessname account accountname firm associatedcompany primaryassociatedcompany primarycompany'), t('jobTitle', 'Job title', 'title position role organizationtitle organization1title'),
+  t('tags', 'Tags', 'tag labels label groups categories', 'tags'), t('type', 'Type (lead or customer)', 'type contacttype', 'type'), t('source', 'Source', 'leadsource contactsource'), t('website', 'Website', 'url web site companywebsite website1value websiteurl webpage', 'url'),
+  t('address1', 'Street address', 'address street address1 address1street streetaddress1 addressline1'), t('city', 'City', 'town address1city'), t('state', 'State', 'province region address1region st'), t('postalCode', 'Postal code', 'zip zipcode postcode address1postalcode'), t('country', 'Country', 'address1country'),
   t('timezone', 'Timezone', ''), t('dateOfBirth', 'Birthday', 'dateofbirth dob birthdate', 'date'), t('dnd', 'Do not contact', 'dnd donotdisturb donotcontact unsubscribed optedout optout', 'dnd'),
   ...fields.filter(f => f.object === 'contact').map((f): Target => ({ id: `custom.${f.key}`, label: f.name, kind: f.type, names: [squash(f.name), squash(f.key)], options: f.options })),
 ]
@@ -27,8 +27,8 @@ export const contactTargets = (fields: CustomField[]): Target[] => [
 ]
 const EMAIL = /^\S+@\S+\.\S+$/, PHONE = /^\+?[\d\s().-]{10,20}$/
 
-/** `line` is where the first person is in the file, so a row can be found again in the spreadsheet. */
-export type Sheet = { headers: string[]; rows: string[][]; line: number }
+/** `lines` says where each person is in the file, so a row can be found again in the spreadsheet. */
+export type Sheet = { headers: string[]; rows: string[][]; lines: number[] }
 /** Excel often saves accents the old Windows way, which is not valid UTF-8. */
 export function decodeCsv(bytes: ArrayBuffer) {
   if (new Uint8Array(bytes)[0] === 0xff) return new TextDecoder('utf-16le').decode(bytes)
@@ -36,32 +36,42 @@ export function decodeCsv(bytes: ArrayBuffer) {
 }
 /** Reads a file. When the first line is already a person rather than headings, columns are just numbered. */
 export function readCsv(raw: string): Sheet {
-  let text = raw.replace(/^\uFEFF/, ''), found = Papa.parse<string[]>(text, { skipEmptyLines: 'greedy' })
+  let text = raw.replace(/^\uFEFF/, ''), found = Papa.parse<string[]>(text)
   // A quotation mark that is never closed takes every line below it along as one cell. Without that mark they are people again.
   for (let i = 0; i < 25; i++) {
     const at = found.errors.find(e => e.type === 'Quotes')?.index
     if (!at || text[at - 1] !== '"') break
     text = text.slice(0, at - 1) + text.slice(at)
-    found = Papa.parse<string[]>(text, { skipEmptyLines: 'greedy' })
+    found = Papa.parse<string[]>(text)
   }
-  const all = found.data.map(r => r.map(c => c.trim().replace(/^'(?=[=+@-])/, '')))
+  // Empty rows go, but the ones below them keep the number they have in the spreadsheet.
+  const full = found.data.flatMap((r, i) => (r.some(c => c.trim()) ? [i] : []))
+  const all = full.map(i => found.data[i].map(c => c.trim().replace(/^'(?=[=+@-])/, '')))
   const width = Math.max(0, ...all.slice(0, 50).map(r => r.length))
   const headless = all[0]?.some(c => EMAIL.test(c) || (PHONE.test(c) && /\d{7}/.test(c.replace(/\D/g, ''))))
   const headers = Array.from({ length: width }, (_, i) => (!headless && all[0]?.[i]) || `Column ${i + 1}`)
-  return { headers, rows: headless ? all : all.slice(1), line: headless ? 1 : 2 }
+  return { headers, rows: headless ? all : all.slice(1), lines: full.slice(headless ? 0 : 1).map(i => i + 1) }
 }
+const MORE: Record<string, string> = { email: 'additionalEmails', phone: 'additionalPhones' }
 /** Matches each column to a field by its heading, or by what is in it. Each field is used once. */
 export function guessTargets({ headers, rows }: Sheet, targets: Target[]): (string | null)[] {
   const used = new Set<string>()
   const take = (id: string | undefined) => { if (!id || used.has(id)) return null; used.add(id); return id }
-  const out = headers.map(h => take(targets.find(x => x.names.includes(squash(h)))?.id))
+  const out: (string | null)[] = headers.map(() => null), asked = (h: string) => targets.find(x => x.names.includes(squash(h)))?.id
+  const look = (find: (h: string) => string | undefined) => headers.forEach((h, i) => { out[i] ??= take(find(h)) })
+  // "Job title" goes before "Title", which is a "Mr." in Outlook. A second phone or email column goes to the other ones.
+  look(h => targets.find(x => x.names[0] === squash(h))?.id)
+  look(asked)
+  look(h => { const other = MORE[asked(h) ?? '']; return targets.find(x => x.id === other)?.id })
   return out.map((found, i) => {
     if (found) return found
     const seen = rows.slice(0, 50).map(r => r[i]).filter(Boolean), most = (re: RegExp) => seen.length > 0 && seen.filter(v => re.test(v)).length > seen.length / 2
     return most(EMAIL) ? take('email') : most(PHONE) ? take('phone') : null
   })
 }
-const pieces = (v: string) => (/[;|]/.test(v) ? v.split(/[;|]/) : v.split(',')).map(s => s.trim()).filter(Boolean)
+/** Google Contacts puts this between several values in one cell. */
+const AND = ' ::: '
+const pieces = (v: string) => (v.includes(AND) ? v.split(AND) : /[;|]/.test(v) ? v.split(/[;|]/) : v.split(',')).map(s => s.trim()).filter(Boolean)
 const YES = /^(1|true|yes|y|x|on|all)$/i
 /** A day as "YYYY-MM-DD", or null when it is not one. `dayFirst` is for 3/4/2026 meaning April 3. */
 function toDay(v: string, dayFirst: boolean, past: boolean) {
@@ -111,7 +121,11 @@ function moment(v: string, dayFirst: boolean) {
 function convert({ id, kind, options }: Target, v: string, dayFirst: boolean): unknown {
   const option = (s: string) => options?.find(o => o.toLowerCase() === s.toLowerCase()) ?? s
   // A whole story in the column for tags is no tag.
-  if (kind === 'tags') { const tags = pieces(v).filter(t => t.length <= 100).slice(0, 100); return tags.length ? tags : null }
+  if (kind === 'tags') {
+    // "* myContacts" is Google's own and on everybody. Mailchimp writes each tag in quotation marks.
+    const all = pieces(v).filter(t => !t.startsWith('* ')).map(t => t.replace(/^"(.+)"$/, '$1')), tags = all.filter(t => t.length <= 100).slice(0, 100)
+    return tags.length || !all.length ? tags : null
+  }
   if (id.startsWith('additional')) return pieces(v).map(a => a.slice(0, 500)).slice(0, 20)
   if (kind === 'dnd') return blocks(v)
   if (kind === 'agreed') return agreement(v)
@@ -130,11 +144,15 @@ function convert({ id, kind, options }: Target, v: string, dayFirst: boolean): u
 export function toRow(cells: string[], map: (string | null)[], targets: Target[], dayFirst: boolean[] = [], onLost?: (target: Target, value: string) => void) {
   const row: Record<string, unknown> = {}, custom: Record<string, unknown> = {}, texts: Record<string, unknown> = {}
   map.forEach((id, i) => {
-    const target = targets.find(x => x.id === id), value = target && cells[i] ? convert(target, cells[i], !!dayFirst[i]) : null
+    const target = targets.find(x => x.id === id), other = MORE[id ?? '']
+    // Several in one cell: the first one is the main one.
+    const [cell, ...rest] = cells[i]?.includes(AND) && (other || target?.kind === 'url') ? pieces(cells[i]) : [cells[i]]
+    const value = target && cell ? convert(target, cell, !!dayFirst[i]) : null
+    if (rest.length && targets.some(x => x.id === other)) row[other] = [...(row[other] as string[] ?? []), ...rest]
     if (value == null) { if (target && cells[i] && target.kind !== 'dnd') onLost?.(target, cells[i]); return }
     if (id!.startsWith('custom.')) custom[id!.slice(7)] = value
     else if (id!.startsWith('texts')) Object.assign(texts, id === 'texts' ? value : { [id!.slice(6)]: value })
-    else row[id!] = value
+    else row[id!] = id!.startsWith('additional') ? [...(row[id!] as string[] ?? []), ...value as string[]] : value
   })
   // When and where say nothing without what.
   if ('info' in texts) row.texts = texts

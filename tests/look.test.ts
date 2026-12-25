@@ -63,6 +63,13 @@ describe('glass', () => {
   })
 })
 
+it('lets no words through a button that floats over them', () => {
+  // In dark an outlined button is see-through, which is right everywhere but over a list.
+  const floating = ['features/conversations/thread.tsx', 'features/workflows/ask-ai.tsx'].flatMap(file => [...fs.readFileSync(path.join(root, 'web/src', file), 'utf8').matchAll(/<Button [^>]*variant="outline"[^>]*className="([^"]*(?:absolute|pointer-events-auto)[^"]*)"/g)].map(m => m[1]))
+  expect(floating).toHaveLength(2)
+  for (const classes of floating) expect(classes).toMatch(/(^| )bg-popover .*dark:bg-popover dark:hover:bg-accent/)
+})
+
 describe('the look before the first paint', () => {
   function page(kept: Record<string, string>, asks: string[] = [], app?: { glass: boolean }, full = false) {
     const classes = new Set<string>(), style: Record<string, string> = {}

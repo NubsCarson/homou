@@ -71,6 +71,13 @@ describe('a brand new copy', () => {
     seed()
     expect((await api('GET', '/setup')).body.pending).toBe(false)
   })
+  it('writes your own number the way it goes into messages', async () => {
+    const before = (await api('GET', '/account')).body.ownerPhone
+    await api('PATCH', '/account', { ownerPhone: '4155550123' })
+    expect((await api('GET', '/account')).body.ownerPhone).toBe('(415) 555-0123')
+    await api('PATCH', '/account', { ownerPhone: before })
+    expect((await api('GET', '/account')).body.ownerPhone).toBe(before)
+  })
   it('leaves a list of what is left on Home, which can be hidden and shown again', async () => {
     const open = () => todayView().setup.filter(s => !s.done).map(s => s.key)
     expect(open()).toEqual(['about', 'contacts', 'ai', 'email', 'texts', 'website', 'data'])

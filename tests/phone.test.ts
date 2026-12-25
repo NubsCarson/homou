@@ -252,6 +252,19 @@ describe('texts', () => {
     await syncNow()
     expect(listMessages({ contactId: c.id })).toMatchObject([{ id: m.id, status: 'sent', providerId: fake.messages[0].sid, error: null }])
   })
+  it('looks before a second try also when the CRM was closed in between', async () => {
+    await online()
+    const c = createContact({ name: 'Eve Restart', phone: person() }), m = await sendMessage({ contactId: c.id, channel: 'sms', body: 'my reminder' })
+    // It never heard that this one went out, and nothing that only lives in memory is left.
+    const forget = () => db.update(messages).set({ status: 'failed', providerId: null, error: 'Twilio did not answer' }).where(eq(messages.id, m.id)).run()
+    forget()
+    expect(await retryMessage(m.id)).toMatchObject({ status: 'sent', providerId: fake.messages[0].sid })
+    expect(asked(/POST .*Messages/)).toHaveLength(1)
+    // Twilio had it and it never arrived, so this time it does go out.
+    forget(); Object.assign(fake.messages[0], { status: 'undelivered', error_code: 30003 })
+    await retryMessage(m.id)
+    expect(asked(/POST .*Messages/)).toHaveLength(2)
+  })
   it('does not mistake a failed first try for a new text', async () => {
     await online()
     const c = createContact({ name: 'Fi Retry', phone: person() })

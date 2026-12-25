@@ -6,6 +6,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 import { useAskRoom } from "@/lib/ask-room"
 import { windowRoom } from "@/lib/window-room"
+import { Had, useGiveBack } from "@/hooks/use-give-back"
 
 /** With Ask AI open, a sheet leaves the rest of the screen usable, so you can ask about what is in it. */
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
@@ -42,7 +43,8 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+        // As long as what lies on it. Gone earlier, it would come back above it when that is opened again right away.
+        "fixed inset-0 z-50 bg-black/50 data-[state=closed]:duration-300 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
         className
       )}
       {...props}
@@ -76,7 +78,7 @@ function SheetContent({
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
 }) {
-  const room = useAskRoom()
+  const room = useAskRoom(), [had, giveBack] = useGiveBack(props.onCloseAutoFocus)
   return (
     <SheetPortal>
       <SheetOverlay />
@@ -102,7 +104,9 @@ function SheetContent({
           className
         )}
         {...props}
+        onCloseAutoFocus={giveBack}
       >
+        <Had by={had} />
         {side === "right" && "crmApp" in window && <SheetTop />}
         {children}
         {showCloseButton && (

@@ -48,7 +48,7 @@ export const lastSync = () => (link() && !live.trouble ? syncNow().catch(() => {
 // ---- Connecting ----
 
 const dashboard = (ref: string, page = '') => `https://supabase.com/dashboard/project/${ref}${page}`
-const paused = (ref: string) => new AppError('This project is paused. Open it in Supabase and choose Restore. It takes a few minutes until it can be used.', { status: 409, code: 'paused', data: { url: dashboard(ref) } })
+const paused = (ref: string) => new AppError('This project is paused. Open it in Supabase and choose Resume project. It takes a few minutes until it can be used.', { status: 409, code: 'paused', data: { url: dashboard(ref) } })
 
 export const projects = async (token: string): Promise<ProjectList> => listProjects(cleanToken(token))
 export const newProject = async (input: { token: string; name: string; organization: string; region: 'americas' | 'emea' | 'apac' }): Promise<Project> => createProject(cleanToken(input.token), input)
@@ -186,7 +186,7 @@ function problem(): SupabaseStatus['problem'] {
   if (!access()) return { fix: 'token', message: 'The saved key for Supabase cannot be read any more. Paste a new token.' }
   const url = dashboard(l.ref)
   switch (live.trouble) {
-    case 'paused': return { fix: 'open', url, message: 'Your Supabase project is paused. Free projects pause after a week without use. Open it and choose Restore, and everything goes on by itself.' }
+    case 'paused': return { fix: 'open', url, message: 'Your Supabase project is paused. Free projects pause after a week without use. Open it and choose Resume project, and everything goes on by itself.' }
     case 'restricted': return { fix: 'open', url: 'https://supabase.com/dashboard/org/_/usage', message: 'Supabase has limited this project, because it went over its plan or a bill is open.' }
     case 'full': return { fix: 'open', url, message: 'Your Supabase project is full, so nothing new can be saved there. The free plan holds 500 MB.' }
     case 'key': return { fix: 'token', message: 'Supabase does not accept the saved key any more. Paste a new token.' }

@@ -12,8 +12,14 @@ const KEEP = 14
 export const listBackups = () => fs.readdirSync(BACKUP_DIR).filter(f => f.endsWith('.db')).sort().reverse().map(name => ({ name, size: fs.statSync(path.join(BACKUP_DIR, name)).size, createdAt: fs.statSync(path.join(BACKUP_DIR, name)).mtimeMs })).sort((a, b) => b.createdAt - a.createdAt)
 export async function backupNow() {
   const name = `crm-${format(new Date(), 'yyyy-MM-dd-HH-mm-ss')}.db`
-  await sqlite.backup(path.join(BACKUP_DIR, name))
-  fs.chmodSync(path.join(BACKUP_DIR, name), 0o600)
+  const file = path.join(BACKUP_DIR, name)
+  try { await sqlite.backup(file) } catch (err) {
+    // Without any room SQLite cannot even begin, and only says that it could not open the file. Writing one says why.
+    const probe = `${file}.try`
+    try { fs.writeFileSync(probe, Buffer.alloc(1_000_000)) } finally { fs.rmSync(probe, { force: true }) }
+    throw err
+  }
+  fs.chmodSync(file, 0o600)
   for (const old of listBackups().slice(KEEP)) fs.rmSync(path.join(BACKUP_DIR, old.name))
   return name
 }

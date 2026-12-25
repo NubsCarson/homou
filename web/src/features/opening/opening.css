@@ -43,8 +43,8 @@
 [data-lit~=edge]:not([data-far]) [data-part=edge] { transform: none }
 [data-lit~=mark][data-lands]:not([data-far]) [data-part=mark] { opacity: 1; transition: opacity calc(.9s * var(--pace, 1)) ease-in-out, color 1.2s ease .15s }
 [data-far] :is([data-part=mark], [data-part=edge], [data-part=rule], [data-part=floor]) { opacity: 0 !important; transition: opacity .12s }
-/* The steps of a connection need the whole height. */
-[data-stage]:has([data-panel]) ~ [data-row] { opacity: 0; pointer-events: none }
+/* The steps of a connection need the whole height, and the button of the long list stands there. */
+[data-stage]:has([data-panel], [data-foot]) ~ [data-row] { opacity: 0; pointer-events: none }
 
 /* Seen from further away everything is lit, once one has stepped back. */
 [data-opening=film][data-far] {

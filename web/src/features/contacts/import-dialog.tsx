@@ -68,7 +68,8 @@ function Import({ fileId, onClose }: { fileId: string | null; onClose: () => voi
         const name = sheet.headers[i].slice(0, 200)
         // It can be there already from a try that stopped halfway, or from a column with the same heading.
         const known = [...fields, ...made].find(f => f.object === 'contact' && f.name.toLowerCase() === name.toLowerCase())
-        const field = known ?? await api.post<CustomField>('/fields', { object: 'contact', name, type: 'text', options: [] })
+        // A short text ends after 500 letters and has no second line.
+        const field = known ?? await api.post<CustomField>('/fields', { object: 'contact', name, type: sheet.rows.some(r => r[i]?.length > 200 || r[i]?.includes('\n')) ? 'longtext' : 'text', options: [] })
         if (!known) made.push(field)
         final.push(`custom.${field.key}`)
       }
@@ -76,7 +77,7 @@ function Import({ fileId, onClose }: { fileId: string | null; onClose: () => voi
       const lost: Lost = new Map(), dayFirst = final.map((_, i) => isDayFirst(sheet.rows, i))
       const lose = (t: { label: string }, value: string) => { const l = lost.get(t.label) ?? { count: 0, examples: new Set() }; lost.set(t.label, l); l.count++; if (l.examples.size < 3) l.examples.add(value.slice(0, 40)) }
       const result = await api.post<Result>('/contacts/import', { rows: sheet.rows.map(r => toRow(r, final, all, dayFirst, lose)), tags, updateExisting: update, source: 'Import' })
-      return { ...result, lost, line: sheet.line }
+      return { ...result, lost, lines: sheet.lines }
     },
   })
   if (run.data) return <Summary result={run.data} onClose={onClose} />
@@ -148,7 +149,7 @@ function ImportTags({ value, onChange }: { value: string[]; onChange: (ids: stri
   return <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1">Tag everyone</span>{tags.filter(t => value.includes(t.id)).map(t => <TagBadge key={t.id} tag={t} onRemove={() => onChange(value.filter(id => id !== t.id))} />)}<TagPicker value={value} onChange={onChange}><Button variant="ghost" size="xs" className="text-muted-foreground"><Plus />Add tags</Button></TagPicker></div>
 }
 const said = (r: Result) => [r.added.length && `${plural(r.added.length, 'person', 'people')} added`, r.updated.length && `${plural(r.updated.length, 'person', 'people')} updated`, r.skipped && `${plural(r.skipped, 'person was', 'people were')} already here and left alone`].filter(Boolean).join(', ') || 'Nothing was added'
-function Summary({ result: r, onClose }: { result: Result & { lost: Lost; line: number }; onClose: () => void }) {
+function Summary({ result: r, onClose }: { result: Result & { lost: Lost; lines: number[] }; onClose: () => void }) {
   return (
     <>
       <DialogHeader><DialogTitle className="flex items-center gap-2"><CircleCheck className="size-5 text-success" />Import finished</DialogTitle><DialogDescription>{said(r)}.</DialogDescription></DialogHeader>
@@ -161,7 +162,7 @@ function Summary({ result: r, onClose }: { result: Result & { lost: Lost; line: 
       {!!r.problems.length && (
         <div className="space-y-2">
           <p className="font-medium">{plural(r.problems.length, 'row needs', 'rows need')} a look</p>
-          <ul className="max-h-60 divide-y overflow-y-auto rounded-lg border">{r.problems.slice(0, 200).map((p, i) => <li key={i} className="px-3 py-2"><p className="truncate">{p.name} <span className="text-xs text-muted-foreground">row {p.row + r.line - 1}</span></p><p className="text-[13px] text-muted-foreground">{p.reason}</p></li>)}</ul>
+          <ul className="max-h-60 divide-y overflow-y-auto rounded-lg border">{r.problems.slice(0, 200).map((p, i) => <li key={i} className="px-3 py-2"><p className="truncate">{p.name} <span className="text-xs text-muted-foreground">row {r.lines[p.row - 1]}</span></p><p className="text-[13px] text-muted-foreground">{p.reason}</p></li>)}</ul>
         </div>
       )}
       <DialogFooter><Button onClick={onClose}>Done</Button></DialogFooter>

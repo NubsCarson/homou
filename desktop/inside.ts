@@ -3,7 +3,7 @@ import path from 'node:path'
 import { app, autoUpdater as native, dialog, Menu, nativeImage, Tray, type BrowserWindow, type MenuItemConstructorOptions, type MessageBoxOptions } from 'electron'
 import updater from 'electron-updater'
 import type { AppAbout, AppUpdate } from '../shared/leads.ts'
-import { keep } from './server.ts'
+import { isUp, keep } from './server.ts'
 
 /**
  * What only the downloaded app does, the one with the whole CRM inside: it renews itself, stays when its window closes, opens with the
@@ -167,10 +167,10 @@ export function remember(folder: string): boolean {
   return isEmpty()
 }
 const COPIED = 'Everything in it is copied. The old folder stays as it is, but use only one of the two from now on, or people get things twice.'
-/** Asked once, before the first start here. */
-export async function offerBefore() {
+/** Asked once, before the first start here. Not while that CRM still runs: its data would change while it is copied, and what comes after that would be missing. */
+export async function offerBefore(port: number) {
   const { before } = notes()
-  if (!before || !isEmpty()) return
+  if (!before || !isEmpty() || await isUp(port)) return
   if (!dataIn(before) || !await fits(dataIn(before)!)) return note({ before: null })
   // It asks again when it did not work. Once there is something here, nobody would be asked any more.
   for (let there = false; !there;) {

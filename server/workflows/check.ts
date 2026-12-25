@@ -31,9 +31,9 @@ import { deletedThings } from './store.ts'
 export { changesOf } from './live.ts'
 
 type Person = { id: string; contactId: string; versionId: string | null; stepId: string | null; status: string | null; resumeAt: number | null; fresh: number; leftOut: string | null; vars: string }
-/** Everyone who still gets something. From practice to real everyone starts over. */
+/** Everyone who still gets something. From practice to real everyone starts over, also who was held back in practice. */
 const stillIn = (w: Workflow, again: boolean) => db.all<Person>(sql`select p.id, p.contact_id contactId, r.version_id versionId, r.step_id stepId, r.status, r.resume_at resumeAt, (p.last_email_at is null or r.id is null or p.last_email_at < r.created_at) fresh, p.left_out leftOut, p.vars from workflow_people p left join workflow_runs r on r.id = p.run_id
-  where p.workflow_id = ${w.id} and p.paused_at is null ${again ? sql`` : sql`and ((p.run_id is null and p.left_out is null) or r.status in ('active', 'waiting'))`}`)
+  where p.workflow_id = ${w.id} ${again ? sql`` : sql`and p.paused_at is null and ((p.run_id is null and p.left_out is null) or r.status in ('active', 'waiting'))`}`)
 
 /** Its emails one after another with the days between them, along the path with the most of them. For an estimate. */
 export function longestWay(graph: WorkflowGraph): { stepId: string; waitDays: number }[] {
@@ -64,6 +64,20 @@ function timeBetween(graph: WorkflowGraph, emailId: string, stepId: string) {
   let on = false, found = false
   eachStep(graph.steps, s => { if (s.id === stepId) on = false; if (on && (TAKES_TIME.includes(s.type) || (s.type === 'send_email' && s.id !== emailId))) found = true; if (s.id === emailId) on = true })
   return found
+}
+
+/** Emails with nothing that takes time between them and the one before, on any path. Those reach the same person an hour apart. */
+function backToBack(graph: WorkflowGraph) {
+  const close = new Set<string>()
+  const walk = (list: WorkflowStep[], fresh: boolean): boolean => list.reduce((was, s) => {
+    if (s.disabled) return was
+    if (s.type === 'send_email') { if (was) close.add(s.id); return true }
+    const on = was && !TAKES_TIME.includes(s.type) && s.type !== 'end' && s.type !== 'go_to'
+    // Every path is walked, whatever the ones before it end with.
+    return s.branches?.length ? s.branches.map(b => walk(b.steps, on)).some(x => x) : on
+  }, fresh)
+  walk(graph.steps, false)
+  return emailSteps(graph).filter(e => close.has(e.step.id))
 }
 
 /** Something that is not counted or linked without this, and what happens instead. */
@@ -245,10 +259,15 @@ export function checkWorkflow(id: string, practice = false): Check {
         if (m.answersLost) note({ tab: 'mailboxes', message: `Answers to ${m.email} go to ${m.replyTo}, which is not connected here. Nobody counts them, and people who answer still get the follow-ups` })
       }
     }
+    // New lists take every mailbox there is. Whoever has some just for this rarely wants the everyday one among them.
+    const main = boxes.find(m => m.main && look.mailboxes.includes(m.id)), rest = look.mailboxes.filter(m => m !== main?.id)
+    if (main && sending && !sending.includeCustomers && !look.shares && boxes.some(m => rest.includes(m.id))) note({ tab: 'settings', message: `${main.email} is your everyday mailbox and sends these too. When people mark them as spam, your normal email suffers`, fix: { label: 'Leave it out', settings: { email: { mailboxes: rest } } } })
     if (look.optOut === 'link' && !isThere('unsubscribe_links')) note({ tab: 'settings', ...without('unsubscribe_links') })
     if ((look.trackOpens || look.trackClicks) && !isThere('opens_clicks') && !problems.some(p => p.need === 'opens_clicks')) note({ tab: 'settings', at: 'tracking', ...without('opens_clicks') })
   }
   if (!sending) return { ...none, people: going.length }
+  const close = backToBack(draft)
+  if (close.length) note({ stepId: close[0].step.id, message: `${close.map(e => e.name).join(', ').replace(/, ([^,]*)$/, ' and $1')} ${close.length === 1 ? 'goes' : 'go'} out about an hour after the email before. Put a wait of a few days in front of ${close.length === 1 ? 'it' : 'each'}` })
   // Spread out for customers and other people who know the owner, there is nothing to say no to.
   if (look.optOut === 'none' && !sending.includeCustomers) note({ tab: 'settings', message: 'Nothing in the emails says how to stop them. Most countries ask for that' })
   for (const { tag, people: n, stepId } of blankTags(w, going)) {

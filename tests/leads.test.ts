@@ -298,6 +298,20 @@ process.on('SIGTERM', () => { fs.writeFileSync('bye', ''); setTimeout(() => proc
     expect(await again.isUp(port)).toBeTruthy()
     again.stopServer(setup(root))
   })
+  it.runIf(process.platform === 'darwin')('closes the one that was started without it when you ask for that, and never another program', async () => {
+    const root = place(GOOD), app = await fresh()
+    await app.startServer(setup(root), () => {})
+    const pid = pidIn(root), downloaded = await fresh()
+    expect(await downloaded.otherServer(port)).toBe(pid)
+    await downloaded.closeOther(port)
+    expect([await gone(pid), fs.existsSync(path.join(root, 'bye')), await downloaded.isUp(port)]).toEqual([true, true, null])
+    // It says it is a CRM, but the program that answers is none: here, this test.
+    const s = http.createServer((_q, r) => { r.end(JSON.stringify({ ok: true, app: 'homou-crm' })) })
+    await new Promise<void>(done => s.listen(port, '127.0.0.1', done))
+    expect([!!await downloaded.isUp(port), await downloaded.otherServer(port)]).toEqual([true, null])
+    await downloaded.closeOther(port)
+    await new Promise(done => { s.closeAllConnections(); s.close(done) })
+  })
   it('hears when it falls over', async () => {
     const root = place(GOOD), app = await fresh(), fell = vi.fn()
     await app.startServer(setup(root), fell)

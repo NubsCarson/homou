@@ -62,7 +62,7 @@ export function noteEvent(messageId: string, e: { type: EmailEvent['type']; at?:
 /** Where an email went. Of a contact that was deleted since, only that is kept. */
 const sentTo = (messageId: string) => db.select({ to: messages.toAddress }).from(messages).where(eq(messages.id, messageId)).get()?.to ?? db.get<{ to: string } | undefined>(sql`select substr(sid, ${`mail:${messageId}:`.length + 1}) "to" from ${forgotten} where sid like ${`mail:${messageId}:%`}`)?.to
 /** Called before contacts are deleted: whoever unsubscribes from an email they still have must stay out, also when the next file brings them in again. */
-export const keepAddresses = (contactId: string) => { db.run(sql`insert or ignore into ${forgotten} select 'mail:' || s.message_id || ':' || m.to_address from email_sends s join messages m on m.id = s.message_id where s.contact_id = ${contactId} and s.workflow_id is not null and s.sent_at > 0 and not s.practice and m.to_address is not null`) }
+export const keepAddresses = (contactId: string) => { db.run(sql`insert or ignore into ${forgotten} select 'mail:' || s.message_id || ':' || m.to_address from email_sends s join messages m on m.id = s.message_id where s.contact_id = ${contactId} and (s.workflow_id is not null or m.run_id like 'many:%') and s.sent_at > 0 and not s.practice and m.to_address is not null`) }
 
 const RECENT = 30 * 86_400_000
 /**

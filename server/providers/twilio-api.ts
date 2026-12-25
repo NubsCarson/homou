@@ -78,6 +78,7 @@ export class TwilioError extends AppError {
 const REASONS: Record<number, string> = {
   20003: 'Twilio did not accept your account. Check that it is active and has money in it, or connect it again in Settings.',
   20429: 'Twilio is busy. Wait a minute and try again.',
+  21216: 'Twilio blocked this call. It only calls US and Canadian phones once it has verified who you are, which is free. Settings, Phone numbers shows how.',
   21211: 'That does not look like a real phone number. Check it and try again.',
   21408: 'Your Twilio account is not allowed to text that country. You can turn it on in Twilio under Messaging, Geo permissions.',
   21606: 'This number of yours cannot send texts. Choose another one to send from.',
@@ -106,7 +107,7 @@ const REASONS: Record<number, string> = {
   30034: 'US carriers blocked this because your number is not registered for business texting yet. Add it under Settings, Phone numbers. Then send this again.',
   30035: 'Carriers are still setting this number up. Wait up to a day and do not remove it, then send this again.',
 }
-Object.assign(REASONS, { 14107: REASONS[20429], 21611: REASONS[20429], 30001: REASONS[20429], 21217: REASONS[21211], 21659: REASONS[21606], 21605: REASONS[21617] })
+Object.assign(REASONS, { 10005: REASONS[21216], 13225: REASONS[21216], 32005: REASONS[21216], 14107: REASONS[20429], 21611: REASONS[20429], 30001: REASONS[20429], 21217: REASONS[21211], 21659: REASONS[21606], 21605: REASONS[21617] })
 export const reason = (code: number | string | null | undefined, fallback?: string | null) =>
   (code && REASONS[Number(code)]) || (fallback ? `Twilio said: ${fallback}` : 'The carrier did not deliver this text.')
 

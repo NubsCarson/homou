@@ -54,6 +54,8 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
   const voice = useRef<VoiceCall | null>(null)
   const alert = useRef<Notification | null>(null)
   const dialing = useRef(false)
+  /** The call you ended yourself. */
+  const hungUp = useRef<string>(undefined)
   const [dialer, setDialer] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -71,6 +73,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
   const follow = (call: VoiceCall, { id, phone, contactId, direction, line }: Live) => {
     voice.current = call
     let since = 0
+    const began = Date.now()
     const sidOf = () => (direction === 'out' ? call.parameters.CallSid : call.customParameters.get('callSid'))
     const log = (answered: boolean) => {
       const sid = sidOf()
@@ -83,8 +86,9 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
       if (l?.id !== id) return
       voice.current = null
       if (l.phase === 'incoming') set(null)
-      else if (l.phase === 'connecting') set(l.problem ? { ...l, phase: 'failed' } : null)
+      else if (l.phase === 'connecting') set(l.problem || hungUp.current !== id ? { ...l, phase: 'failed', problem: l.problem ?? explain({}) } : null)
       else patch(id, { phase: 'ended', endedAt: Date.now(), notice: undefined })
+      if (direction === 'out' && phone.startsWith('+1') && !since && hungUp.current !== id && Date.now() - began < 8000) void api.get<{ why: string | null }>('/phone/blocked').then(({ why }) => { if (why && !current.current?.outcome) patch(id, { phase: 'failed', problem: why }) }, () => {})
       // Twilio needs a moment to write down how the call ended.
       setTimeout(() => { void api.post('/phone/sync').catch(() => {}) }, 3000)
     }
@@ -155,6 +159,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
       const call = voice.current, l = current.current
       // Clicked twice: it is over already, and the card asks how it went.
       if (!busy()) return
+      hungUp.current = l?.id
       if (l?.practice) {
         clearTimeout(pretend.current)
         saved.current.set(l.id, api.post<Call>('/phone/calls', { phone: l.phone, contactId: l.contactId, direction: 'out', practice: true, answered: l.phase === 'active' }).then(c => { patch(l.id, { callId: c.id }); return c }, err => { showError(err); return null }))

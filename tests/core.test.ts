@@ -236,6 +236,18 @@ describe('a full disk', () => {
     } finally { sqlite.pragma('max_page_count = 1073741823') }
     expect((await req('POST', '/api/contacts', { firstName: 'Room again' })).status).toBe(200)
   })
+  it('is said for a backup too, where SQLite only cannot open the file', async () => {
+    // One made in the same second has the same name, and stays.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await req('POST', '/api/backups')
+    const n = listBackups().length
+    vi.spyOn(sqlite, 'backup').mockRejectedValueOnce(Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' }))
+    vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }) })
+    const res = await req('POST', '/api/backups')
+    vi.restoreAllMocks(); vi.useRealTimers()
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([507, expect.stringMatching(/disk of this computer is full/)])
+    expect(listBackups()).toHaveLength(n)
+  })
   it('is heard also when only keeping the record fails', () => {
     // The one other thing SQLite says as late as that, after it handed out the record.
     sqlite.exec('create table late (id text primary key, belongs text references contacts(id) deferrable initially deferred)')

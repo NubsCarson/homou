@@ -11,4 +11,9 @@ export function formatPhone(e164: string | null | undefined) {
   const parsed = e164 ? parsePhoneNumber(e164) : null
   return (parsed?.countryCallingCode === '1' ? parsed.formatNational() : parsed?.formatInternational()) ?? e164 ?? ''
 }
+/** What somebody typed, written the usual way, with its extension if it has one. */
+export function tidyPhone(typed: string) {
+  const parsed = parsePhoneNumber(typed, 'US')
+  return (parsed?.countryCallingCode === '1' ? parsed.formatNational() : parsed?.formatInternational()) ?? typed
+}
 export const normalizeEmail = (input: string | null | undefined) => input?.trim().toLowerCase() || null

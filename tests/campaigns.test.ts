@@ -694,6 +694,17 @@ describe('changes while it runs', () => {
     edit(c.id, { mailboxIds: [] }); await tick()
     expect(reload(c).mailboxIds).toEqual([])
   })
+  it('takes the mailboxes for cold email into a draft that uses all there were, and into no other', async () => {
+    const early = store.createCampaign({ name: 'Early', steps: [step('one', 0)] })
+    box('main'); await tick()
+    const late = store.createCampaign({ name: 'Late', steps: [step('one', 0)] }), on = make([step('one', 0)], [person()])
+    // One after the other, as somebody signs them in.
+    box('a'); await tick(); box('b'); await tick()
+    expect([early, late, on].map(c => reload(c).mailboxIds)).toEqual([['main', 'a', 'b'], ['main', 'a', 'b'], ['main']])
+    edit(early.id, { mailboxIds: ['a', 'b'] }); edit(late.id, { mailboxIds: ['main', 'a', 'b'], settings: { mailboxTags: ['cold'] } })
+    box('c'); await tick()
+    expect([early, late].map(c => reload(c).mailboxIds)).toEqual([['a', 'b'], ['main', 'a', 'b']])
+  })
   it('stops at its last day and starts at its first', async () => {
     box('a', { gapMin: 1 })
     const c = make([step('one', 0), step('two', 1)], [person()], { startDate: '2027-06-09', endDate: '2027-06-09' })
@@ -793,6 +804,14 @@ describe('launching', () => {
       warnings: [{ text: 'Nothing in the emails says how to stop them. Most countries ask for that' }], daysToFinish: null,
     })
     expect(() => store.launchCampaign(c.id)).toThrow('Fix 7 things before turning it on')
+  })
+  it('counts who was held back in practice, because for real everyone starts over', async () => {
+    box('a')
+    const people = [person({ companyName: 'A' }), person()], c = make([step('one', 0, '<p>{{companyName}}</p>')], people, {}, { practice: true })
+    await run(Date.now() + 5 * MIN, 10_000)
+    expect(leadOf(c.id, people[1].id).status).toBe('paused')
+    const check = store.checkCampaign(c.id)
+    expect([check.people, check.warnings.map(w => w.text)]).toEqual([2, [expect.stringMatching(/^Company name is blank for 1 person/)]])
   })
   it('counts who would get a hole, and estimates the days', () => {
     box('a', { dailyLimit: 10 }); box('b', { dailyLimit: 10 })

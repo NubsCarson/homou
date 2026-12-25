@@ -1,7 +1,8 @@
 import type { Measure, Query, SourceInfo, WidgetType } from '@shared/metrics'
 
-/** The choice a source is best split up by, when nothing was picked yet. */
-const mainGroup = (s: SourceInfo) => (s.key === 'opportunities' ? 'opportunity.stage_id' : s.fields.find(f => f.group && f.options?.length && !f.path.startsWith('contact.') && !f.path.startsWith('company.'))?.path ?? s.fields.find(f => f.group && f.kind !== 'date')?.path)
+/** The choice a source is best split up by, when nothing was picked yet. People and companies would be split up by their names, one slice each. */
+const MAIN: Record<string, string> = { opportunities: 'opportunity.stage_id', contacts: 'contact.source', companies: 'company.industry' }
+const mainGroup = (s: SourceInfo) => (MAIN[s.key] ?? s.fields.find(f => f.group && f.options?.length && !f.path.startsWith('contact.') && !f.path.startsWith('company.'))?.path ?? s.fields.find(f => f.group && f.kind !== 'date')?.path)
 const FUNNELS: Record<string, string[]> = { emails: ['contacted', 'opened', 'replied', 'positive'] }
 const isDate = (s: SourceInfo, path: string | undefined) => path === 'date' || s.fields.find(f => f.path === path)?.kind === 'date'
 /** How things stand right now has no past to draw. */

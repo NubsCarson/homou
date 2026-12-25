@@ -89,6 +89,13 @@ describe('charts that would mislead are refused, with what to do instead', () =>
     expect((await call('POST', '/run', { type: 'number', query: count, range: '12m' })).json).toMatchObject({ columns: [{ label: 'New contacts', total: expect.any(Number) }], trend: expect.any(Array) })
     expect((await call('POST', '/run', { type: 'number', query: { source: 'contacts', measures: [] } })).status).toBe(400)
   })
+  it('never splits people or companies up by their names on its own', () => {
+    for (const s of catalogInfo()) for (const type of ['pie', 'funnel'] as const) {
+      const field = shape({ source: s.key, measures: [{ metric: s.metrics[0].key }] }, type, s).groupBy?.field
+      if (field) expect(s.fields.find(f => f.path === field && f.group), `${s.key} ${type} ${field}`).toBeTruthy()
+      expect(field ?? '', s.key).not.toMatch(/\.name$/)
+    }
+  })
   it('and picking another kind in the editor always leaves something that can be shown', () => {
     const all = catalogInfo(), types: WidgetType[] = ['number', 'line', 'area', 'bar', 'pie', 'funnel', 'table']
     for (const s of all) for (const m of s.metrics) for (const type of types) for (const groupBy of [undefined, { field: 'date' }, { field: s.fields.find(f => f.group && f.kind !== 'date')!.path }]) {

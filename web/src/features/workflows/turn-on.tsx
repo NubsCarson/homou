@@ -18,7 +18,7 @@ import { api, showError, type ApiError } from '@/lib/api'
 import { dateTime, plural } from '@/lib/format'
 import { NEED_STATES, queryClient as qc, useAccount, useMailboxes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { agentWrites, show, patchWorkflow, useAgents, useCheck, useNames, writesToPeople } from './data'
+import { agentWrites, show, patchWorkflow, useAgents, useCheck, useNames, textsByItself, writesToPeople } from './data'
 import { stepTitle, whenText, withEmails } from './describe'
 import { aboutDays, firstOpening, midSentence, windowsText } from './email-text'
 import { updateStep } from './graph'
@@ -51,6 +51,9 @@ export function useSwitch({ onGo, onFixStep, before, extra = [] }: Options = {})
   }
   const fix = async (w: WorkflowSummary, { settings, step }: Fix) => {
     if (settings) await patchWorkflow(w.id, { settings })
+    // The window has it as it was when it was opened, and says below who sends it and when.
+    const now = qc.getQueryData<WorkflowSummary>(['workflows', 'one', w.id])?.settings ?? qc.getQueryData<WorkflowSummary[]>(['workflows', 'list'])?.find(x => x.id === w.id)?.settings
+    if (settings && now) setAsk(a => a && { ...a, workflow: { ...a.workflow, settings: now } })
     if (step && onFixStep) await onFixStep(step)
     else if (step) await api.patch(`/workflows/${w.id}`, { graph: updateStep(w.draft, step.id, s => ({ ...s, config: { ...s.config, ...step.config } })) }).catch(showError)
     await qc.invalidateQueries({ queryKey: ['workflows'] })
@@ -116,6 +119,7 @@ function useSay() {
     const twice = !wasOn && writesToPeople(graph) && agents?.find(a => { const { trigger } = a; return a.enabled && trigger.type === 'event' && graph.triggers.some(t => t.type === trigger.event) && agentWrites(a) })
     toast.success(w.status === 'paused' ? `"${name}" carries on` : wasOn ? 'Your changes are live' : `"${name}" is on`, lacks ? { duration: 12_000, description: lacks.said, action: { label: (states![need!.key] === 'soon' && need!.next?.action) || need!.action, onClick: () => go(lacks.first) } }
       : twice ? { duration: 12_000, description: `The agent "${twice.name}" starts then too and also writes to people, so they may hear from you twice.`, action: { label: 'See agents', onClick: () => navigate('/agents') } }
+      : textsByItself(graph) && !wasOn && !isList(w) ? { duration: 12_000, description: 'Its texts only reach people who agreed to get texts, for example on your booking page or in your website chat. Everybody else goes on without them.' }
       : { description: [w.status === 'draft' && isList(w) && 'You can change anything while it runs, or pause it at any time.', !wasOn && sleep('automation')].filter(Boolean).join(' ') || undefined })
   }
 }
@@ -158,7 +162,7 @@ function Plan({ workflow: { draft: graph, settings: s, people: p, practice }, ch
       {first && <Row label="First step">{stepTitle(first, graph, withEmails(names, graph))}{begin > 0 && `, ${starts}`}</Row>}
       {sending && check.perDay > 0 && <Row label="How fast">{check.perDayNow < check.perDay ? `${plural(check.perDayNow, 'email')} on the first day, later up to ${check.perDay.toLocaleString()} a day` : `Up to ${check.perDay.toLocaleString()} emails a day`}{check.daysToFinish ? `. Done in ${aboutDays(check.daysToFinish)}` : ''}</Row>}
       {sending && <Row label="When">{windowsText(sending.windows)}</Row>}
-      {emails > 0 && boxes.length > 0 && <Row label="From">{boxes.length === 1 ? boxes[0].email : `${boxes.length} mailboxes, ${split ? `split ${boxes.map(m => split[m.id] ?? 0).join(' / ')}` : 'taking turns'}`}</Row>}
+      {emails > 0 && boxes.length > 0 && <Row label="From">{boxes.length === 1 ? /* A block of its own, or its first letter becomes a big one. */ <span className="inline-block">{boxes[0].email}</span> : `${boxes.length} mailboxes, ${split ? `split ${boxes.map(m => split[m.id] ?? 0).join(' / ')}` : 'taking turns'}`}</Row>}
       <Row label="It stops">{s.stopOnResponse ? `for anyone who answers${sending?.stopForCompany ? ', and their colleagues' : ''}` : 'when they are through all steps. Answers do not stop it'}</Row>
     </dl>
   )

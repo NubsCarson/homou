@@ -10,10 +10,10 @@ import { changeState, timing, useFakeTwilio } from '../server/providers/twilio-a
 import { logCall } from '../server/providers/twilio-calls.ts'
 import { syncNow } from '../server/providers/twilio-sync.ts'
 import { checkMany, importContacts, messageMany } from '../server/services/contact-bulk.ts'
-import { noteConsent } from '../server/services/consent.ts'
+import { consentOf, heldBack, noteConsent } from '../server/services/consent.ts'
 import { createContact, setDnd } from '../server/services/contacts.ts'
 import { changeMany, deliverMany, listMany, startMany } from '../server/services/many.ts'
-import { deliverDue, receiveMessage, recoverStuck, sendMessage } from '../server/services/messages.ts'
+import { deliverDue, receiveMessage, recoverStuck, saysNoTexts, sendMessage } from '../server/services/messages.ts'
 import { stopAll } from '../server/lib/ticker.ts'
 import { SID, startFakeTwilio, TOKEN } from './fake-twilio.ts'
 
@@ -99,6 +99,39 @@ describe('when it goes out', () => {
     vi.setSystemTime(la(11, 4, 59)); await deliverMany(); expect(arrived()).toHaveLength(2)
     vi.setSystemTime(la(11, 5)); await deliverMany(); expect(arrived()).toHaveLength(3)
     expect(told()).toContain('Your text went out to 3 people')
+  })
+  it('sent in the middle of the night, each of them waits for their own morning and not for yours', async () => {
+    vi.setSystemTime(la(10, 23))
+    const west = person(), east = person('212'), island = person('808')
+    expect(checkMany({ ids: [west.id, east.id, island.id], channel: 'sms', body: 'Hi' }).night).toEqual({ count: 2, first: la(11, 5) })
+    const { id } = await send([west, east, island]), at = (c: { id: string }) => outOf(id).find(m => m.contactId === c.id)!.scheduledAt
+    expect([at(east), at(west)]).toEqual([la(11, 5), la(11, 8)])
+  })
+  it('asks once more before it goes out: who said no in their own words or turned out to have another number is spared', async () => {
+    vi.setSystemTime(la(10, 23))
+    const [yes, no, other, stays] = [person(), person(), person(), person()], says = (c: typeof no, body: string) => receiveMessage({ channel: 'sms', from: c.phone!, body, provider: 'twilio', providerId: crypto.randomUUID(), createdAt: Date.now() })
+    const { id } = await send([yes, no, other, stays])
+    says(no, 'Please stop texting me'); says(stays, 'Don\u2019t text me before nine')
+    logCall({ phone: other.phone!, contactId: other.id, direction: 'out', outcome: 'wrong_number' })
+    vi.setSystemTime(la(11, 8)); await pass(20 * SEC)
+    expect(arrived().map(m => m.to)).toEqual([yes.phone, stays.phone])
+    expect(outOf(id).filter(m => m.status === 'failed').map(m => m.error)).toEqual([expect.stringMatching(/asked not to get texts/), expect.stringMatching(/wrong number/)])
+    // It counts like STOP: also when you allow texts again to write yourself, automations wait for START.
+    setDnd(no.id, { sms: false }); expect([consentOf(no.id)?.state, heldBack(no.id)]).toEqual(['stopped', expect.stringMatching(/until they text START/)])
+    // Nor does an automation, which goes by what they once agreed to.
+    await expect(runAs({ actor: 'workflow', depth: 0 }, () => sendMessage({ contactId: other.id, channel: 'sms', body: 'Reminder' }))).rejects.toThrow(/wrong number.*nothing automatic/)
+  })
+  it('one you planned for the evening does not go out at night because the computer slept until then', async () => {
+    const plan = (c: { id: string }, at: number) => { vi.setSystemTime(la(10, 10)); return sendMessage({ contactId: c.id, channel: 'sms', body: 'Are you still coming?', scheduledAt: at }) }
+    const here = person(), island = person('808'), early = await plan(here, la(10, 20)), fine = await plan(island, la(10, 20)), night = await plan(here, la(10, 22))
+    vi.setSystemTime(la(10, 22, 15)); await deliverDue()
+    const status = (id: string) => db.select().from(messages).where(eq(messages.id, id)).get()!
+    expect(status(early.id)).toMatchObject({ status: 'failed', error: expect.stringMatching(/asleep/) })
+    expect([status(fine.id).status, status(night.id).status]).toEqual(['sent', 'sent'])
+  })
+  it('knows a no to texts when it is not the word STOP', () => {
+    for (const s of ['Stop', 'Please stop texting me', 'STOP TEXTING ME!!', "Hi, don't text me anymore", 'do not contact me', 'No more texts please', 'Take me off your list', 'remove my number from this list please', 'Quit bothering me', 'Dont text me, call me', 'stop sending me these messages']) expect([s, saysNoTexts(s)]).toEqual([s, true])
+    for (const s of ["Don't text me before nine", 'Can you stop by at 5?', 'Remove me from the list for Saturday', 'Please take me off the waiting list', 'Take us off the guest list', "Please don't text me the address, email it", 'I will stop texting while driving', 'Never mind', 'Cancel my 3 pm', 'Did you get my text?', 'I never got more texts']) expect([s, saysNoTexts(s)]).toEqual([s, false])
   })
   it('looks at the clock again when it is late, so nobody gets one at 11 at night after the computer slept', async () => {
     const people = [person(), person('212')], { id } = await send(people)

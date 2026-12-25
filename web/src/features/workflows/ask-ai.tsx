@@ -69,7 +69,7 @@ export function AskAi({ ai, review, onReview }: { ai: ReturnType<typeof useAskAi
       </div>
     </div>
   )
-  if (!open && !empty && !text && !busy && !problem) return <div className={place}><Button variant="outline" size="sm" className="pointer-events-auto h-7 rounded-lg px-2.5 text-xs font-normal shadow-xs" onClick={() => setOpen(true)}><Sparkles className="size-3.5 text-brand" />Change it with AI</Button></div>
+  if (!open && !empty && !text && !busy && !problem) return <div className={place}><Button variant="outline" size="sm" className="pointer-events-auto h-7 rounded-lg bg-popover px-2.5 text-xs font-normal shadow-xs dark:bg-popover dark:hover:bg-accent" onClick={() => setOpen(true)}><Sparkles className="size-3.5 text-brand" />Change it with AI</Button></div>
   return (
     <div className={`${place} justify-center!`}>
       <form className={`${box} ${empty ? 'mb-11 @min-[66rem]:mb-0' : 'mb-11'}`} onSubmit={e => { e.preventDefault(); void ask() }}>

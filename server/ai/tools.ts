@@ -258,7 +258,7 @@ add({
   title: a => `Text ${who(a.contactId)}${later(a.scheduledAt)}: ${short(a.body)}`, run: ({ scheduledAt, ...a }) => send({ ...a, offer: a.offer || sells(a.body), channel: 'sms', scheduledAt: scheduledAt ? toMs(scheduledAt) : undefined }),
 })
 add({
-  name: 'send_email', label: 'Send an email', group: 'Reach people', risk: 'outbound', description: 'Emails a contact, now or later. Write plain text in body and leave html out.', input: sendInput.pick({ contactId: true, html: true, cc: true, bcc: true, fileIds: true }).extend({ contactId, subject: z.string().min(1).max(300), body: z.string().max(20_000), scheduledAt: sendAt }),
+  name: 'send_email', label: 'Send an email', group: 'Reach people', risk: 'outbound', description: 'Emails a contact, now or later. Write plain text in body and leave html out. To answer an email of theirs, take its subject with "Re: " in front, because only then it stays in the same conversation for them.', input: sendInput.pick({ contactId: true, html: true, cc: true, bcc: true, fileIds: true }).extend({ contactId, subject: z.string().min(1).max(300), body: z.string().max(20_000), scheduledAt: sendAt }),
   // Copies can go to anyone, also to people who are not contacts.
   careful: a => !!(a.cc || a.bcc),
   title: a => `Email ${who(a.contactId)}${later(a.scheduledAt)}, "${short(a.subject, 100)}": ${short(a.body || a.html?.replace(/<[^>]+>/g, ' ') || '')}`, run: ({ scheduledAt, ...a }) => send({ ...a, channel: 'email', scheduledAt: scheduledAt ? toMs(scheduledAt) : undefined }),

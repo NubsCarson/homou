@@ -124,8 +124,11 @@ export function catchDownload(item: Electron.DownloadItem, siteId: string | null
   const name = `${path.basename(item.getFilename()) || 'download'}${isSheet && !/\.(csv|tsv|txt)$/i.test(item.getFilename()) ? '.csv' : ''}`
   const to = isSheet ? path.join(app.getPath('temp'), `crm-${randomUUID()}`) : free(name)
   item.setSavePath(to)
+  // One that breaks off waits to be picked up again, and nobody would ever hear of it.
+  let broke = false
+  item.on('updated', (_event, state) => { if (state === 'interrupted') { broke = true; item.cancel() } })
   item.once('done', (_event, state) => void (async () => {
-    if (state === 'cancelled') return
+    if (state === 'cancelled' && !broke) return
     if (state !== 'completed') return host.tell({ on: 'failed', text: `${name} did not finish downloading. Try the export again.` })
     if (!isSheet) return filed(to)
     const kept = await bringIn(to, name, siteId!)

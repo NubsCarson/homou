@@ -5,13 +5,15 @@ import type { EmailSettings } from '../shared/types.ts'
 import { app } from '../server/app.ts'
 import { db, emailSends, messages, workflows } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
-import { eventsSettled, runAs } from '../server/lib/bus.ts'
+import { eventsSettled, onEvent, runAs } from '../server/lib/bus.ts'
 import { removeSetting, setAccount, setSecret } from '../server/lib/settings.ts'
 import { pointAtFakeGoogle } from '../server/providers/google-auth.ts'
+import { checkMany } from '../server/services/contact-bulk.ts'
 import { createContact } from '../server/services/contacts.ts'
 import { getMessage } from '../server/services/conversations.ts'
 import { dress, undress } from '../server/services/email-dress.ts'
 import { receiveMessage, sendMessage, type SendInput } from '../server/services/messages.ts'
+import { onAnswer } from '../server/workflows/answers.ts'
 import { FakeGoogle } from './google-fake.ts'
 
 const PAGE = 'https://go.acme.workers.dev', KEY = 'a-signing-key'
@@ -19,6 +21,7 @@ const online = () => setSecret('cloud', { url: PAGE, token: 't', signKey: KEY, s
 const fake = await new FakeGoogle().start()
 beforeAll(async () => {
   seed()
+  onEvent(onAnswer)
   setAccount({ emailSignature: 'Robin\nAcme' })
   pointAtFakeGoogle(fake.url, { retryMs: 2, lookupMs: 2, paceMs: 0 })
   await fake.connect(app)
@@ -63,6 +66,29 @@ describe('what goes out', () => {
     expect(html).toBe(`${HTML}<br><div>Robin<br>Acme</div>`)
     expect(text.trim()).toBe(`${TEXT}\n\nRobin\nAcme`)
     expect([header('List-Unsubscribe'), header('List-Unsubscribe-Post')]).toEqual([undefined, undefined])
+  })
+  it('gives an email to many people a way out, and whoever uses it gets no more of them', async () => {
+    const toMany = async (contactId = person()) => { const m = await runAs({ actor: 'me', runId: 'many:news', depth: 0 }, () => sendMessage({ contactId, channel: 'email', subject: 'News', body: TEXT, html: HTML })); return { m, contactId, mail: fake.mail.get(m.providerId!)!, row: db.select().from(emailSends).where(eq(emailSends.messageId, m.id)).get()! } }
+    const read = (mail: { payload: { parts?: { mimeType: string; body: { data?: string } }[] } }) => mail.payload.parts!.map(p => Buffer.from(p.body.data!, 'base64url').toString()).join('\n')
+    const one = await toMany()
+    expect(read(one.mail)).toContain(`<a href="${PAGE}/u/${one.row.token}"`)
+    expect(read(one.mail)).toContain(`Unsubscribe: ${PAGE}/u/${one.row.token}`)
+    // Nobody asked to count anything, so nothing is.
+    expect(read(one.mail)).not.toMatch(/\.gif|\/c\//)
+    expect(fake.header(one.mail.id, 'List-Unsubscribe-Post')).toBe('List-Unsubscribe=One-Click')
+    removeSetting('cloud')
+    const two = await toMany()
+    expect(read(two.mail)).toContain('Reply "stop" if you do not want these emails.')
+    expect(fake.header(two.mail.id, 'List-Unsubscribe')).toBe(`<mailto:robin@gmail.com?subject=unsubscribe%20${two.row.token}>`)
+    const others = [two.contactId, person()], left = () => { const c = checkMany({ ids: others, channel: 'email', subject: 'News', body: 'x' }); return [c.ready.length, c.optedOut + c.blocked] }
+    const stop = (m: { toAddress: string | null; threadId: string | null }) => { receiveMessage({ channel: 'email', from: m.toAddress!, provider: 'gmail', providerId: crypto.randomUUID(), threadId: m.threadId ?? undefined, subject: 'Re: News', body: 'Stop' }); return eventsSettled() }
+    expect(left()).toEqual([2, 0])
+    await stop(two.m)
+    expect(left()).toEqual([1, 1])
+    // What you wrote to one person is between you and them.
+    const byHand = await send({}, 'me')
+    await stop(byHand.m)
+    expect(checkMany({ ids: [byHand.m.contactId], channel: 'email', subject: 'News', body: 'x' }).ready).toHaveLength(1)
   })
   it('gives workflow emails a way out that mail apps show, and counts only when asked', async () => {
     const quiet = await send({ origin: { workflowId: 'w', stepId: 'x' } }, 'workflow')

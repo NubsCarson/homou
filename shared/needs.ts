@@ -59,7 +59,7 @@ export const NEEDS = {
   },
   us_texts: {
     name: 'your registration', why: 'US phone companies stop texts from businesses they do not know. Registering tells them who you are and what you send.', costs: '$19.50 once, then $1.50 a month for most', takes: 'About 10 minutes, then a few days until they say yes',
-    without: 'Calls, email, incoming texts and texts to other countries work.', adds: 'Lets your texts through to US phones.', to: '/settings/phone/registration', action: 'Register',
+    without: 'Email, texts to other countries, and calls and texts to you work.', adds: 'Lets your texts through to US phones.', to: '/settings/phone/registration', action: 'Register',
     soon: 'Your registration is being looked at, which takes a few days. Texts to US phones start by themselves after that.',
   },
   supabase: {
@@ -154,7 +154,7 @@ export const BACKUPS = 'A backup is made every day, and it is on this same compu
 export const SLEEP = {
   general: 'The CRM works while this computer is on. If it sleeps, it carries on when it wakes up.',
   automation: 'This runs while this computer is on. If it sleeps, it carries on when it wakes up, so a step can happen later than planned.',
-  message: 'It goes out if this computer is on then. If it is asleep, the message goes out when it wakes up, but never more than 3 hours late. After that it waits in the conversation for you.',
+  message: 'It goes out if this computer is on then. If it is asleep, the message goes out when it wakes up, but never more than 3 hours late, and a text not at night. After that it waits in the conversation for you.',
   phone: 'Calls ring here while this computer is on and the CRM is open. Otherwise callers get your voicemail, and it shows up here with their texts when the computer wakes up.',
 }
 export type SleepKey = keyof typeof SLEEP

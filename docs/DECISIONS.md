@@ -73,6 +73,7 @@ One line each. Add yours when you decide something that the next person would as
 | Nobody is dialed by itself after the list has ended, after the computer slept, or once you paused it | Whoever comes up in the morning must not be called while nobody is there | |
 | No calls and no texts belong to the number: a list leaves out everybody who shares it. By hand you can still call or text them | The person who said no picks up that phone | |
 | "Reply STOP to opt out." is added for whoever no real text has told how to stop yet | A short text by hand, or one that was only practiced, told them nothing | Only for the first text ever |
+| "Please stop texting me" turns texts off like STOP does | Nobody who said so may get the next one, and US rules count any clear way of saying it. Phone companies only know the single words | Leaving it to the owner to notice: the next text can be hours away |
 | When T-Mobile takes no more texts for the day, the refused ones and the rest go out the next day | They were never delivered, so nobody gets one twice. How many it takes depends on the registration, so no number is promised | |
 | Texts and calls go out from the number a person knows, and never quietly from another one | Somebody who gets a text from a strange number does not answer it | Pick a number next to the message box, in the step or for the agent |
 | Buying a number asks Twilio once, for the price on the button. When the answer gets lost, the CRM looks on the account before it does anything else | Nobody should pay twice | |

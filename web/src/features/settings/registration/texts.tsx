@@ -15,6 +15,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { api, showError } from '@/lib/api'
+import { useAccount } from '@/lib/queries'
 import { CloudSettings, useCloud } from '../cloud'
 import { Install } from '../widget-install'
 import { checkedOn } from './business'
@@ -75,7 +76,12 @@ function PutOnline() {
 /** The chat form of the CRM, where all the wording is right already. */
 function ChatTexts() {
   const { view, form, set } = useWizard(), draft = useDraft(), sole = pathOf(form) === 'sole', [writing, setWriting] = useState(false), switchTo = useSwitch(), qc = useQueryClient()
-  const turnOn = useMutation({ mutationFn: () => api.patch<WidgetView>('/widget', { on: true }), onSuccess: next => { qc.setQueryData(['settings', 'widget'], next); return qc.invalidateQueries({ queryKey: ['registration'] }) }, onError: showError })
+  const { data: account } = useAccount(), email = form.email || form.personEmail
+  const turnOn = useMutation({ mutationFn: async () => {
+    // The privacy policy says how people reach you. That was typed a few steps before, so nobody is asked for it once more.
+    if (account && !account.ownerEmail && !account.ownerPhone && email) await api.patch('/account', { ownerEmail: email })
+    return api.patch<WidgetView>('/widget', { on: true })
+  }, onSuccess: next => { qc.setQueryData(['settings', 'widget'], next); return qc.invalidateQueries({ queryKey: ['registration'] }) }, onError: showError })
   const { data: widget } = useQuery({ queryKey: ['settings', 'widget'], queryFn: () => api.get<WidgetView>('/widget') })
   const write = () => { setWriting(true); draft('service').then(d => { if (d.service) set({ service: d.service }) }, showError).finally(() => setWriting(false)) }
   return (

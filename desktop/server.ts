@@ -53,14 +53,14 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch
 /** Whether that process is a CRM server and not something that got the same number since. */
 const isServer = async (pid: number) => alive(pid) && /server\/index\.ts/.test(await run('/bin/ps', ['-p', String(pid), '-o', 'command=']).then(r => r.stdout, () => ''))
 /** The number of a CRM that was started from a folder. One from before does not say it, but the system knows. When an app started it, that app would only start it again. */
-async function fromFolder(port: number): Promise<number | null> {
+export async function otherServer(port: number): Promise<number | null> {
   const of = async (what: string, ...args: string[]) => run(what, args, { timeout: 5_000 }).then(r => r.stdout.trim(), () => '')
   const pid = (await isUp(port))?.pid ?? Number(await of('/usr/sbin/lsof', '-nPt', `-iTCP:${port}`, '-sTCP:LISTEN'))
   return pid && await isServer(pid) && !/\.app\/Contents\/MacOS\//.test(await of('/bin/ps', '-o', 'command=', '-p', await of('/bin/ps', '-o', 'ppid=', '-p', String(pid)))) ? pid : null
 }
 /** Closes it like Ctrl C in its window does, so it finishes what it is doing. False when it stays. */
 export async function closeOther(port: number): Promise<boolean> {
-  const pid = await fromFolder(port)
+  const pid = await otherServer(port)
   if (pid) process.kill(pid, 'SIGTERM')
   for (let i = 0; i < 150 && pid && alive(pid); i++) await sleep(100)
   return !await isUp(port)
@@ -74,7 +74,7 @@ export async function startServer(s: Setup, onGone: (ranFor: number, code: numbe
   if (s.data) {
     if (own) { if (isOwn(await isUp(s.port))) return null; own.kill(); while (own) await sleep(100) }
     // Its own server ends with the app, so this is somebody else's.
-    if (await isUp(s.port)) return { ...other, close: !!await fromFolder(s.port) }
+    if (await isUp(s.port)) return { ...other, close: !!await otherServer(s.port) }
     const blocked = cannotWrite(s.notes)
     if (blocked) return { title: 'Homou could not start', text: blocked }
     const { utilityProcess } = await import('electron')

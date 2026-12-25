@@ -27,7 +27,7 @@ export type AiStatus = {
 /** The face an agent has, which it keeps until the owner picks another: one of `LOOKS.colors` and one of `LOOKS.faces`. */
 export type AgentLook = { color: number; face: number }
 export const LOOKS = { colors: 5, faces: 12 }
-/** `last30`: the last 30 days, oldest first. Only messages that went out count as replies, and tests are not runs. `working`: busy right now, with a test too. `latest`: the last run that ended, with what the agent said about it, or why it failed. `missed`: people it could not look at because no AI was connected, and has not seen since. */
+/** `last30`: the last 30 days, oldest first. Only messages that went out count as replies, and tests are not runs. `working`: busy right now, with a test too. `latest`: the last run that ended, with what the agent said about it, or why it failed. `missed`: people it could not look at because no AI was connected or it did not answer, and has not seen since. */
 export type AgentView = Agent & { look: AgentLook; working: boolean; missed: { id: string; name: string }[]; latest: { at: number; text: string | null; failed: boolean; contactName: string | null } | null; runsThisMonth: number; spentThisMonthUsd: number; pendingApprovals: number; last30: { replies: number; conversations: number; runs: number; repliesByDay: number[]; runsByDay: number[] } }
 /** Something an agent left for the owner. Gone once it is marked as done or the owner has answered the person. */
 export type AgentHandOver = { runId: string; at: number; title: string; body: string | null; contactId: string | null; contactName: string | null; conversationId: string | null }

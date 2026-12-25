@@ -19,7 +19,7 @@ import { undoWindow } from '../lib/undo.ts'
 import { WAITING } from '../providers/google.ts'
 import { notify } from '../services/activity.ts'
 import { bookingLinks } from '../services/booking.ts'
-import { dayEnd, listResults, resultHeld, sayResult } from '../services/call-results.ts'
+import { dayEnd, hasTime, listResults, resultHeld, sayResult } from '../services/call-results.ts'
 import { bookAppointment, changeHeld, findAppointment, freeSlots, getCalendar, listAppointments, listCalendars, updateAppointment } from '../services/calendars.ts'
 import { heldBack } from '../services/consent.ts'
 import { inWords } from '../services/context.ts'
@@ -621,9 +621,11 @@ export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
     // One call to somebody is enough, however many automations ask for it. One that is planned for later than this is another call.
     const listed = config.type === 'call' && c.run.contactId && !c.test ? db.select({ title: tasks.title, dueAt: tasks.dueAt }).from(tasks).where(and(eq(tasks.type, 'call'), eq(tasks.contactId, c.run.contactId), isNull(tasks.completedAt))).all().find(t => !t.dueAt || !dueAt || t.dueAt <= dueAt) : undefined
     if (listed) return skip(`${firstName(c)} is on your list of calls already, with "${listed.title}"`)
+    // A day without a time is a day on this computer, wherever the business is.
+    const due = !dueAt ? '' : `, due ${hasTime(dueAt) ? sayWhen(dueAt) : format(dueAt, dueAt - c.now < 6 * DAY ? 'EEE' : 'EEE, MMM d')}`
     return {
-      would: `add the task "${title}"${dueAt ? `, due ${sayWhen(dueAt)}` : ''}`,
-      act: () => { createTask({ title, description: text(c, config.description) || null, type: config.type, priority: config.priority, dueAt, contactId: c.run.contactId, opportunityId: c.run.opportunityId }); return { detail: `Added the task "${title}"${dueAt ? `, due ${sayWhen(dueAt)}` : ''}` } },
+      would: `add the task "${title}"${due}`,
+      act: () => { createTask({ title, description: text(c, config.description) || null, type: config.type, priority: config.priority, dueAt, contactId: c.run.contactId, opportunityId: c.run.opportunityId }); return { detail: `Added the task "${title}"${due}` } },
     }
   },
   set_dnd: c => {

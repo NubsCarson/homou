@@ -250,6 +250,7 @@ describe('contact, deal and appointment steps', () => {
     expect(listNotes({ contactId: c.id })[0].body).toBe('Note for Maya')
     // A call is due on that day, without a time.
     expect(listTasks({ contactId: c.id })[0]).toMatchObject({ title: 'Call Maya', type: 'call', priority: 'high', dueAt: new Date(START + 2 * DAY).setHours(23, 59, 0, 0)})
+    expect(lines(r)).toContainEqual(expect.stringMatching(/^Added the task "Call Maya", due Fri$/))
     expect(getContact(c.id).dnd.sms).toBe(true)
   })
   it('says so when texts stay off because everything is off', async () => {

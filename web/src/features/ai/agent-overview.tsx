@@ -96,7 +96,7 @@ function Feed({ agent, report, onRun }: { agent: AgentView; report: AgentReport 
         <div className="flex items-start gap-3 border-t bg-warning/8 px-4 py-3">
           <History className="mt-0.5 size-4 shrink-0 text-warning" />
           <div className="min-w-0 flex-1 space-y-2.5">
-            <div><p className="font-medium">{missed.length === 1 ? 'Somebody' : `${missed.length} people`} came while no AI was connected</p><p className="text-[13px] text-pretty text-muted-foreground">{new Intl.ListFormat('en').format(missed.length > 3 ? [...missed.slice(0, 3).map(p => p.name), `${missed.length - 3} more`] : missed.map(p => p.name))}. {noAi ? 'It can still look at them once one is.' : 'It sees everything that has happened since, and does nothing where it is settled.'}</p></div>
+            <div><p className="font-medium">{missed.length === 1 ? 'Somebody' : `${missed.length} people`} came while no AI could answer</p><p className="text-[13px] text-pretty text-muted-foreground">{new Intl.ListFormat('en').format(missed.length > 3 ? [...missed.slice(0, 3).map(p => p.name), `${missed.length - 3} more`] : missed.map(p => p.name))}. {noAi ? 'It can still look at them once one is.' : 'It sees everything that has happened since, and does nothing where it is settled.'}</p></div>
             {!noAi && <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => catchUp(agent.id, true)}>Look at {missed.length === 1 ? missed[0].name : 'them'} now</Button><Button size="sm" variant="ghost" onClick={() => catchUp(agent.id, false)}>Leave {missed.length === 1 ? 'it' : 'them'} to me</Button></div>}
           </div>
         </div>

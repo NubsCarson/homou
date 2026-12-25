@@ -7,6 +7,7 @@ import { AGENT_EVENTS, LOOKS, type AgentHandOver, type AgentLook, type AgentRepo
 import { matches } from '../../shared/conditions.ts'
 import { needText } from '../../shared/needs.ts'
 import { conditionGroup, day } from '../../shared/inputs.ts'
+import type { ModelErrorData } from '../../shared/models.ts'
 import type { Agent, AiRun, AiStep, Schedule } from '../../shared/types.ts'
 import { agents, aiRuns, approvals, conversations, db, messages, workflowPeople, workflows } from '../db/index.ts'
 import { changed, currentActor, type CrmEvent, type EventType } from '../lib/bus.ts'
@@ -185,6 +186,7 @@ export function startAgent(agent: Agent, o: Start): { run: AiRun; finished: Prom
   } catch (err) {
     if (o.byHand) throw err
     const run = openRun({ ...values, status: 'skipped', error: (err as Error).message, finishedAt: Date.now() })
+    noteOut(run, err)
     return { run, finished: Promise.resolve(run) }
   }
   const run = openRun(values)
@@ -196,7 +198,9 @@ export function startAgent(agent: Agent, o: Start): { run: AiRun; finished: Prom
     prompt: [nowLine(), o.why, describeContact(o, { conversation: true, notes: true }), o.task && `The task for this run: ${o.task}`, 'Do your job now.'].filter(Boolean).join('\n\n'),
   }).catch((err: Error) => {
     if (!o.byHand && !['stopped', 'ai_limit', 'ai_paused', 'not_connected', 'offline', 'ai_busy'].includes((err as AppError).code)) notify(`${agent.name} could not finish`, { body: err.message, link: `/agents/${agent.id}` })
-    return db.select().from(aiRuns).where(eq(aiRuns.id, run.id)).get() ?? { ...run, status: 'failed' as const, error: err.message }
+    const now = db.select().from(aiRuns).where(eq(aiRuns.id, run.id)).get()
+    if (now && !now.steps.length) noteOut(now, err)
+    return now ?? { ...run, status: 'failed' as const, error: err.message }
   }).finally(() => { busy.delete(key); changed('agents') })
   busy.set(key, finished)
   return { run, finished }
@@ -302,16 +306,24 @@ async function startFor(event: (typeof AGENT_EVENTS)[number], why: string, { con
   await Promise.all(due.map(a => startWhenFree(a, { ...ids, depth, why, outside: true })))
 }
 
-// ---- Who came while no AI was connected ----
+// ---- Who came while no AI was connected, or while it did not answer ----
 
-const LET_GO = 'agent_let_go', CATCHING_UP = new Set<string>()
+const LET_GO = 'agent_let_go', CATCHING_UP = new Set<string>(), LATER = ' That was on'
+/** Runs that got nowhere because the company did not answer: a sign-in that ended, a plan limit, no credit, no internet. Your own limits are not among them. */
+const OUT = 'agent_out', NO_ANSWER = ['not_connected', 'ai_limit', 'offline', 'ai_busy', 'ai_timeout'], gotNowhere = () => getSetting<string[]>(OUT) ?? []
+function noteOut(run: AiRun, err: unknown) {
+  if (!(err instanceof AppError) || !NO_ANSWER.includes(err.code) || !(err.data as ModelErrorData | undefined)?.company) return
+  setSetting(OUT, [...gotNowhere(), run.id].slice(-500))
+  changed('agents')
+}
 /** The last time for each person, as long as it is not two weeks ago and you have not written to them yourself since. A workflow that starts an agent waits by itself. */
 function missed(agentId?: string) {
   const since = Date.now() - 14 * 86_400_000, here = and(isNotNull(aiRuns.agentId), isNotNull(aiRuns.contactId), gte(aiRuns.createdAt, since), agentId ? eq(aiRuns.agentId, agentId) : undefined)
-  if (!db.select({ id: aiRuns.id }).from(aiRuns).where(and(here, eq(aiRuns.status, 'skipped'), eq(aiRuns.error, needText('ai')))).limit(1).get()) return []
+  const out = gotNowhere()
+  if (!db.select({ id: aiRuns.id }).from(aiRuns).where(and(here, or(and(eq(aiRuns.status, 'skipped'), eq(aiRuns.error, needText('ai'))), inArray(aiRuns.id, out)))).limit(1).get()) return []
   const gone = getSetting<Record<string, number>>(LET_GO) ?? {}
-  const rows = db.select({ agentId: aiRuns.agentId, contactId: aiRuns.contactId, status: aiRuns.status, error: aiRuns.error, why: aiRuns.prompt, at: sql<number>`max(${aiRuns.createdAt})` }).from(aiRuns).where(and(here, sql`coalesce(${aiRuns.title}, '') not like 'Test: %'`)).groupBy(aiRuns.agentId, aiRuns.contactId).all()
-    .filter(r => r.status === 'skipped' && r.error === needText('ai') && Object.values(EVENTS).some(([, why]) => why === r.why) && r.at > (gone[r.agentId!] ?? 0))
+  const rows = db.select({ id: aiRuns.id, agentId: aiRuns.agentId, contactId: aiRuns.contactId, status: aiRuns.status, error: aiRuns.error, why: aiRuns.prompt, at: sql<number>`max(${aiRuns.createdAt})` }).from(aiRuns).where(and(here, sql`coalesce(${aiRuns.title}, '') not like 'Test: %'`)).groupBy(aiRuns.agentId, aiRuns.contactId).all()
+    .filter(r => ((r.status === 'skipped' && r.error === needText('ai')) || out.includes(r.id)) && Object.values(EVENTS).some(([, why]) => r.why === why || r.why?.startsWith(why + LATER)) && r.at > (gone[r.agentId!] ?? 0))
   const ids = [...new Set(rows.map(r => r.contactId!))], people = contactsById(ids)
   const mine = new Map(ids.length ? db.select({ id: messages.contactId, at: sql<number>`max(${messages.createdAt})` }).from(messages).where(and(inArray(messages.contactId, ids), eq(messages.source, 'me'), eq(messages.direction, 'out'))).groupBy(messages.contactId).all().map(m => [m.id, m.at]) : [])
   return rows.flatMap(r => { const p = people.get(r.contactId!); return p && p.aiMode !== 'off' && !p.dnd.all && (mine.get(p.id) ?? 0) < r.at ? [{ ...r, agentId: r.agentId!, contactId: p.id, name: p.name }] : [] }).sort((a, b) => a.at - b.at)
@@ -329,7 +341,8 @@ export function catchUp(agentId: string, look: boolean) {
     for (const r of missed(agentId)) {
       const now = db.select().from(agents).where(eq(agents.id, agentId)).get()
       if (!now?.enabled || !canStart(now)) return
-      await startWhenFree(now, { contactId: r.contactId, depth: 0, outside: true, why: `${r.why} That was on ${format(new TZDate(r.at, timezone), "EEEE, MMMM d 'at' h:mm a")}, when no AI was connected, so you come late. Look at what has happened since, and do nothing if it is settled.` })
+      const run = await startWhenFree(now, { contactId: r.contactId, depth: 0, outside: true, why: r.why?.includes(LATER) ? r.why : `${r.why}${LATER} ${format(new TZDate(r.at, timezone), "EEEE, MMMM d 'at' h:mm a")}, when no AI was there to answer, so you come late. Look at what has happened since, and do nothing if it is settled.` })
+      if (run && gotNowhere().includes(run.id)) return
     }
   })().finally(() => { CATCHING_UP.delete(agentId); changed('agents') })
 }

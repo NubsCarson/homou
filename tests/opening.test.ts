@@ -53,6 +53,18 @@ it('never puts the steps of a connection, which are forms, into the form of the 
   expect(scene).toMatch(/^apart /)
 })
 
+it('offers no link to another page while a number is bought in it, because Home has to stay underneath', () => {
+  const [, order] = read('web/src/features/settings/registration/card.tsx').split('function BuyingOrder(')
+  expect(order).toMatch(/film = useFilm\(\)/)
+  expect(order.match(/<Link /g)).toHaveLength(1)
+  expect(order).toMatch(/\(film \? ' That is for after this setup\.' : <> <Link /)
+})
+
+it('keeps the way on in view next to a list that is longer than the window', () => {
+  const [scene] = read('web/src/features/opening/scenes.tsx').split('function Everything()')[1].split('\n}')
+  expect(scene).toMatch(/data-foot[^>]*'fixed bottom-3 z-1'[^>]*><On \/>/)
+  expect(read('web/src/features/opening/opening.css')).toContain('[data-stage]:has([data-panel], [data-foot]) ~ [data-row] { opacity: 0')
+})
 it('offers every company with AI models in one scene, however many there are', () => {
   expect(AI.slice(0, 3)).toEqual(['claude', 'openai', 'openrouter'])
   expect([...choicesOf('ai')].sort()).toEqual([...COMPANIES].sort())

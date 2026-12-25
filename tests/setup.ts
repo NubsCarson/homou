@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll } from 'vitest'
+import { afterAll, vi } from 'vitest'
 
 // Tests never touch the real data folder.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-test-'))
@@ -11,3 +11,5 @@ process.env.CRM_UNDO_MS = '0'
 // The same on every computer. Set TZ yourself to try another one.
 process.env.TZ ??= 'America/Los_Angeles'
 afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch (err) { /* Windows keeps a file that is still open. */ if (process.platform !== 'win32') throw err } })
+
+vi.mock('@anthropic-ai/claude-agent-sdk', async original => ({ ...await original<object>(), query: (await import('./no-claude.ts')).noClaude }))
