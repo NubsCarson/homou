@@ -68,7 +68,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       # The same app is not built twice.
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
         id: made
         with:
           path: |
@@ -84,6 +84,15 @@ jobs:
         if: steps.made.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: bash
         run: npx electron-builder --config desktop/download.mjs --publish never --win --x64 -c.extraMetadata.version=9.9.9 -c.directories.output=next
+      # Kept right away, also when what comes next goes wrong.
+      - uses: actions/cache/save@v5
+        if: steps.made.outputs.cache-hit != 'true'
+        with:
+          path: |
+            release/Homou-*
+            next/Homou-*
+            next/latest*.yml
+          key: ${{ steps.made.outputs.cache-primary-key }}
       - name: Use it (Windows)
         if: runner.os == 'Windows'
         run: node scripts/use-app.mjs release pictures next

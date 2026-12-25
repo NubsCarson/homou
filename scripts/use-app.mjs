@@ -65,7 +65,8 @@ async function start({ env, args = [], early } = {}) {
   browser = await until(() => chromium.connectOverCDP(`http://127.0.0.1:${DEBUG}`, { timeout: 5_000 }), 60_000)
   if (!browser) throw new Error('The app did not open')
   page = await until(() => browser.contexts()[0].pages().find(p => /^(file|http)/.test(p.url())), 20_000)
-  page.setDefaultTimeout(10_000)
+  // These machines stand still for a while now and then.
+  page.setDefaultTimeout(30_000)
   // What a page says when the CRM behind it is closed is no error.
   page.on('console', m => m.type() === 'error' && !/INCOMPLETE_CHUNKED|CONNECTION_(REFUSED|RESET)/.test(m.text()) && errors.push(m.text().slice(0, 300)))
   page.on('pageerror', e => errors.push(String(e).slice(0, 300)))
@@ -75,6 +76,8 @@ async function start({ env, args = [], early } = {}) {
 const stop = () => { try { execFileSync(...(win ? ['taskkill', ['/F', '/IM', 'Homou.exe']] : ['pkill', ['-9', '-f', '[Hh]omou.*(AppImage|--type=|remote-debugging)']]), { stdio: 'ignore' }) } catch { /* nothing was left */ } }
 async function quit() {
   if (!await front()) { run(); await until(front); await sleep(700) }
+  // Opened by a program instead of a person, the window may lie there without hearing the keys.
+  const w = await front(); await click(w.x + w.w / 2, w.y + 24); await sleep(300)
   await keys('ctrl+q')
   const gone = await until(async () => !await health() && !copies(), 30_000)
   await browser?.close().catch(() => {})
@@ -203,8 +206,8 @@ await step('The buttons of the window', async () => {
   await press(1); const back = await front(); check('it goes back to its size', back.w === was.w && back.h === was.h, back)
   await press(2); check('it is put away', !await front())
   run(); check('opening the app again brings it back', await until(front, 8_000)); await sleep(700)
-  await press(0); await sleep(500); await shot('closed-says')
-  check('it says that it keeps running', (await windows()).length || !win); if (win) await keys('Enter'); else { await keys('Tab'); await keys('Enter') } await sleep(900)
+  await press(0); const says = await until(async () => (await windows()).find(w => (win ? w.kind === '#32770' : w.w < 900)), 15_000); await sleep(500); await shot('closed-says')
+  check('it says that it keeps running, and waits for an answer', says && await front()); if (win) await keys('Enter'); else { await keys('Tab'); await keys('Enter') } await sleep(900)
   await shot('closed'); check('the window is gone and the CRM still runs', !await front() && (await health())?.ok)
   // Its icon next to the clock, which Windows keeps behind the small arrow.
   if (win) { await click(1700, 1055); await sleep(1200); await shot('tray'); await keys('Escape'); await sleep(400) }

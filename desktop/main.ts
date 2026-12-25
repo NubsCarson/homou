@@ -131,7 +131,7 @@ function openWindow() {
   const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (win && !win.isDestroyed() && !win.isFullScreen()) keep(PLACE, JSON.stringify({ ...win.getNormalBounds(), full: win.isMaximized() })) }, 400) }
   win.on('resize', later).on('move', later)
   // Like any Mac app: closing the window puts it away, and the Dock brings it back as it was. Elsewhere its icon next to the clock does.
-  win.on('close', event => { if (quitting) return; event.preventDefault(); inside?.sayItStays(); if (win!.isFullScreen()) { win!.once('leave-full-screen', () => win?.hide()); win!.setFullScreen(false) } else win!.hide() })
+  win.on('close', event => { if (quitting) return; event.preventDefault(); const said = inside?.sayItStays(); if (win!.isFullScreen()) { win!.once('leave-full-screen', () => win?.hide()); win!.setFullScreen(false) } else if (mac) win!.hide(); else void Promise.resolve(said).then(() => win?.hide()) })
   win.on('closed', () => { win = null })
 
   // Only the CRM is ever shown here. A sign-in page, such as Google's, goes to the normal browser and the CRM hears about it from its server.

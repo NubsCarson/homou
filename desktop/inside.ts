@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, autoUpdater as native, dialog, Menu, nativeImage, Tray, type BrowserWindow, type MenuItemConstructorOptions } from 'electron'
+import { app, autoUpdater as native, dialog, Menu, nativeImage, Tray, type BrowserWindow, type MenuItemConstructorOptions, type MessageBoxOptions } from 'electron'
 import updater from 'electron-updater'
 import type { AppAbout, AppUpdate } from '../shared/leads.ts'
 import { keep } from './server.ts'
@@ -53,14 +53,19 @@ function drawTray() {
   ]
   tray?.setContextMenu(Menu.buildFromTemplate(items))
 }
-/** Once, the first time the window is closed. */
-export function sayItStays() {
+/**
+ * Once, the first time the window is closed. Outside the Mac it lies on the window, which goes after that: from an app without a window, Windows may
+ * put it behind the others, and nobody would know that it goes on sending.
+ */
+export async function sayItStays() {
   if (notes().stays) return
   note({ stays: true })
-  void dialog.showMessageBox({
+  const window = mac ? null : host.window(), said: MessageBoxOptions = {
     type: 'info', message: 'Homou keeps running', buttons: ['OK'], checkboxLabel: mac ? 'Open it when I log in' : 'Open it when the computer starts', checkboxChecked: opensWithComputer(),
     detail: `What you planned still goes out, and messages come in. ${mac ? 'Its icon at the top of the screen opens it again.' : 'Its icon next to the clock opens it again.'} To stop it, choose Quit there.`,
-  }).then(({ checkboxChecked }) => { if (checkboxChecked !== opensWithComputer()) openWithComputer(checkboxChecked) })
+  }
+  const { checkboxChecked } = await (window ? dialog.showMessageBox(window, said) : dialog.showMessageBox(said))
+  if (checkboxChecked !== opensWithComputer()) openWithComputer(checkboxChecked)
 }
 
 const QUIET = '--quiet'
