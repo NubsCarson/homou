@@ -14,10 +14,12 @@ it('goes back to a backup on this computer, and starts again with it', async () 
   w = await makeWorld(path.join(dir, 'home'), { people: 5, texts: 0 })
   await w.start()
   const later = async () => (await w.ask('GET', '/contacts?search=Later').catch(() => null))?.body?.rows?.length
-  const { name } = (await w.ask('POST', '/backups', {})).body
+  const made = await w.ask('POST', '/backups', {}), { name } = made.body
+  expect(made, fs.readFileSync(w.log, 'utf8').slice(-3000)).toMatchObject({ status: 200 })
   await w.ask('POST', '/contacts', { firstName: 'Later' })
   expect(await later()).toBe(1)
-  expect((await w.ask('POST', `/backups/${name}/restore`, {})).status).toBe(200)
+  const back = await w.ask('POST', `/backups/${name}/restore`, {})
+  expect(back, JSON.stringify([name, back.body, (await w.ask('GET', '/backups')).body])).toMatchObject({ status: 200 })
   for (let i = 0; i < 200 && await later() !== 0; i++) await sleep(100)
   expect(await later(), fs.readFileSync(w.log, 'utf8').slice(-3000)).toBe(0)
 }, 90_000)

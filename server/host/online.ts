@@ -264,8 +264,10 @@ export async function online({ restart }: { restart: () => void }): Promise<Onli
       return closed(request, 'moving')
     },
     async stop() {
-      if (crm) { await crm.standStill().catch(say); crm.end() }
+      if (crm) await crm.standStill().catch(say)
+      // First, because a backup may take the place of the file now, and Windows holds one that is open.
       db?.close()
+      crm?.end()
     },
     needed: () => !['empty', 'given'].includes(note.phase),
   }
