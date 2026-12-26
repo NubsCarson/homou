@@ -131,9 +131,10 @@ describe('Ask AI', () => {
 
 describe('the sentence about a sleeping computer', () => {
   it('is what really happens to a planned message', async () => {
-    const hours = Number(/more than (\d+) hours late/.exec(SLEEP.message)![1]), c = createContact({ firstName: 'Ida', phone: '(415) 555-0123', sample: true } as never)
+    const hours = Number(/more than (\d+) hours late/.exec(SLEEP.message)![1]), c = createContact({ firstName: 'Ida', email: 'ida@example.com', sample: true } as never)
+    // By email, because a text waits at night, so this would only be true in the daytime.
     const plan = async (late: number) => {
-      const m = await sendMessage({ contactId: c.id, channel: 'sms', body: 'See you then', scheduledAt: Date.now() + 60_000 })
+      const m = await sendMessage({ contactId: c.id, channel: 'email', subject: 'Tomorrow', body: 'See you then', scheduledAt: Date.now() + 60_000 })
       db.update(messages).set({ scheduledAt: Date.now() - late }).where(eq(messages.id, m.id)).run()
       await deliverDue()
       return db.select({ status: messages.status }).from(messages).where(eq(messages.id, m.id)).get()!.status

@@ -106,5 +106,6 @@ export function finishPutBack() {
     for (const end of ['-wal', '-shm']) fs.rmSync(DB_FILE + end, { force: true })
     replaceFile(NEXT, DB_FILE)
   }
+  if (!startsAgain && !process.env.CRM_HOST) console.log('Everything is in place. Start Homou again, the same way as before.')
   if (startsAgain && !inApp && !process.env.CRM_HOST) process.execve!(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env)
 }

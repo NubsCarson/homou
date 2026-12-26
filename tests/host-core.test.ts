@@ -312,13 +312,16 @@ describe('the move, with real programs', () => {
       await eventually(async () => await inThere('Olga') === 1)
       expect((await owner('GET', '/api/supabase/status')).body).toMatchObject({ phase: 'live', problem: null, work: { state: 'here' }, thisComputer: 'Cloudflare' })
       // With the online copy off for a moment, nobody at all speaks to Supabase, also not this computer.
-      const { pid } = await w.company('state')
-      process.kill(pid, 'SIGSTOP')
-      await sleep(1_500)
-      const calls = fake.calls.length
-      await w.kill(); await w.start(); await sleep(6_000)
-      expect(fake.calls.length).toBe(calls)
-      process.kill(pid, 'SIGCONT')
+      // Windows cannot hold a program.
+      if (process.platform !== 'win32') {
+        const { pid } = await w.company('state')
+        process.kill(pid, 'SIGSTOP')
+        await sleep(1_500)
+        const calls = fake.calls.length
+        await w.kill(); await w.start(); await sleep(6_000)
+        expect(fake.calls.length).toBe(calls)
+        process.kill(pid, 'SIGCONT')
+      }
       await w.ask('POST', '/host/back', {}); await w.until('here')
       expect((await w.ask('GET', '/contacts?search=Olga')).body.rows).toHaveLength(1)
       await w.ask('POST', '/contacts', { firstName: 'Hanna' })
@@ -378,6 +381,8 @@ describe('the move, with real programs', () => {
     // The computer is there again after all. It leaves the CRM where it is, and when it is asked again it does not go on with the half of an old copy.
     await w.start()
     await w.until('away')
+    // First where it is, then why.
+    for (let i = 0; i < 50 && !w.note().problem; i++) await sleep(20)
     expect(w.note().problem).toContain('stays there')
     expect((await owner('GET', '/api/contacts?limit=1')).status).toBe(200)
     await w.ask('POST', '/host/back', {})
@@ -434,7 +439,7 @@ describe('the move, with real programs', () => {
     expect((await owner('POST', '/api/contacts', { firstName: 'Later' })).status).toBe(200)
     expect((await owner('POST', `/api/backups/${name}/restore`, {})).status).toBe(200)
     await sleep(1_500)
-    for (let i = 0; i < 100 && (await owner('GET', '/api/contacts?limit=1')).status !== 200; i++) await sleep(100)
+    for (let i = 0; i < 100 && (await owner('GET', '/api/contacts?search=Later')).body?.rows?.length !== 0; i++) await sleep(100)
     expect((await owner('GET', '/api/contacts?search=Later')).body.rows).toHaveLength(0)
     expect((await w.ask('GET', '/host')).body).toMatchObject({ phase: 'away', problem: null })
     await owner('DELETE', '/api/hold')

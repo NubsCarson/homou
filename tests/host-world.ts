@@ -39,6 +39,8 @@ export async function makeWorld(dir: string, fill: Record<string, number>, { pro
     dir, data, port, ids, arrived, /** How long the way to somebody takes. */ hold: 0, log, address: `http://localhost:${at}`, program,
     async start() {
       const mine = home = spawn(process.execPath, ['--import', './tests/host-sink.ts', '--import', './tests/host-fake.ts', 'server/index.ts'], { cwd: world.program, stdio: ['ignore', fs.openSync(log, 'a'), fs.openSync(log, 'a')], env: { ...base, ...more, SINK, COMPANY: `http://localhost:${at}/__cf`, FROM: 'home', FAKE_HOST: String(at) } })
+      // On Windows a program cannot start itself again. There the app does it (desktop/), or whoever started it.
+      if (process.platform === 'win32') mine.once('exit', code => { if (code === 0 && home === mine) void world.start() })
       for (let i = 0; i < 400; i++) { if (mine.exitCode !== null) throw new Error(`The CRM did not start:\n${fs.readFileSync(log, 'utf8').slice(-2000)}`); try { if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) return } catch { /* not yet */ } await sleep(50) }
       throw new Error('The CRM does not answer')
     },
