@@ -440,7 +440,7 @@ describe('the move, with real programs', () => {
     expect((await owner('POST', `/api/backups/${name}/restore`, {})).status).toBe(200)
     await sleep(1_500)
     for (let i = 0; i < 100 && (await owner('GET', '/api/contacts?search=Later')).body?.rows?.length !== 0; i++) await sleep(100)
-    expect((await owner('GET', '/api/contacts?search=Later')).body.rows).toHaveLength(0)
+    expect((await owner('GET', '/api/contacts?search=Later')).body.rows, fs.readFileSync(path.join(w.dir, 'company/online.log'), 'utf8').slice(-3000)).toHaveLength(0)
     expect((await w.ask('GET', '/host')).body).toMatchObject({ phase: 'away', problem: null })
     await owner('DELETE', '/api/hold')
 
