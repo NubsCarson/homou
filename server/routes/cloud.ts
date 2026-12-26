@@ -5,6 +5,7 @@ import { body } from '../lib/http.ts'
 import { liveCalendar } from '../providers/cloud-hooks.ts'
 import { checkCloud, cloudStatus, connectCloud, disconnectCloud } from '../providers/cloud.ts'
 import { note } from '../services/audit.ts'
+import { handOver } from '../providers/google-auth.ts'
 import { began } from './google.ts'
 
 export const cloudRoutes = new Hono()
@@ -14,5 +15,6 @@ cloudRoutes.post('/disconnect', async c => { const now = await disconnectCloud(!
 cloudRoutes.post('/sync', async c => { await checkCloud(); return c.json(cloudStatus()) })
 cloudRoutes.post('/calendar', async c => {
   if (!liveCalendar.signIn) throw notConnected('google')
-  return c.json({ url: await liveCalendar.signIn(began(c)) })
+  const url = await liveCalendar.signIn(began(c))
+  return c.json({ url: c.req.query('app') === '1' ? handOver(url) : url })
 })

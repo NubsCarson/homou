@@ -29,12 +29,16 @@ type Asked = { account?: string; email?: string; calendar?: boolean; mine?: bool
 let asked: (Asked & { tag: string }) | null = null
 const listeners = new Set<() => void>()
 const setAsked = (next: typeof asked) => { asked = next; for (const fn of listeners) fn() }
+/** The desktop app hands Google to the ordinary browser. With the CRM online nobody is signed in there, so it gets a link that is good once. */
+export const FROM_APP = navigator.userAgent.includes('Electron') && TEAM_DOOR
 /** Opens Google in a window of its own, so this page stays as it is. */
 export async function openGoogle(input: Asked = {}) {
   // That window cannot ask for the password, so it is asked for here.
   if (TEAM_DOOR) try { await api.post('/me/prove') } catch (err) { return showError(err) }
   const tag = crypto.randomUUID(), [w, h] = [520, 700]
-  const win = window.open(`/api/google/open${qs({ tag, account: input.account, email: input.email, calendar: input.calendar || null, mine: input.mine || null })}`, 'google-sign-in', `popup,width=${w},height=${h},left=${Math.round(screenX + (outerWidth - w) / 2)},top=${Math.round(screenY + (outerHeight - h) / 2)}`)
+  let to = `/google/open${qs({ tag, account: input.account, email: input.email, calendar: input.calendar || null, mine: input.mine || null })}`
+  if (FROM_APP) try { to = (await api.post<{ url: string }>(to)).url } catch (err) { return showError(err) } else to = `/api${to}`
+  const win = window.open(to, 'google-sign-in', `popup,width=${w},height=${h},left=${Math.round(screenX + (outerWidth - w) / 2)},top=${Math.round(screenY + (outerHeight - h) / 2)}`)
   // The desktop app hands it to the browser and has no window to give back.
   if (!win && !navigator.userAgent.includes('Electron')) return void toast.error('Your browser blocked the Google window. Allow pop-ups for this page, then try again.')
   win?.focus()

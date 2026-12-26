@@ -448,6 +448,31 @@ describe('a teammate\'s own mailbox', () => {
     await app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(answer)}`, { headers: { host: 'localhost:4747', cookie: page.headers.get('set-cookie')!.split(';')[0] } }, { door: 'home' })
     expect(accountIds()).toHaveLength(2)
   })
+  it('goes on in the ordinary browser when the desktop app shows the online CRM, where nobody is signed in', async () => {
+    const host = 'crm.acme.test', at = (path: string, cookie?: string) => app.request(`https://${host}${path}`, { headers: { host, ...(cookie && { cookie }) } }, { door: 'team' })
+    google.addresses.add(`https://${host}/api/google/callback`)
+    const begin = async (tag: string) => (await json<{ url: string }>(ask(SAM, 'POST', `/google/open?tag=${tag}&mine=true`, undefined, { host, cookie: `__Host-crm=${tokenOf(SAM)}` }))).url
+    setSetting('team_address', `https://${host}`)
+    withDigits()
+    const token = crypto.randomUUID(), { fingerprint } = await import('../server/services/sign-in.ts'); put('sessions', { id: fingerprint(token), member_id: SAM, seen_at: Date.now(), ends_at: Date.now() + DAY, proved_at: Date.now() }); tokens.set(SAM, token)
+    // Without being signed in: the old way is refused, the link says whose it is and does nothing yet.
+    expect((await at('/api/google/open?tag=x')).status).toBe(401)
+    const url = await begin('app'), page = await at(url), text = await page.text()
+    expect(page.status).toBe(200); expect(text).toContain('Sam'); expect(page.headers.get('set-cookie')).toBeNull(); expect(text).not.toContain('close()')
+    const on = await at(`${url}&yes=1`), cookie = on.headers.get('set-cookie')!.split(';')[0]
+    expect(on.status).toBe(302)
+    // Good once.
+    const again = await at(`${url}&yes=1`)
+    expect(again.status).toBe(200); expect(await again.text()).toContain('not good any more')
+    expect(await (await at('/api/google/go?ticket=nothing&yes=1')).text()).toContain('not good any more')
+    await at(`/api/google/callback?${new URLSearchParams(google.approve(on.headers.get('location')!, sams))}`, cookie)
+    expect(await json(ask(FIRST_ID, 'GET', '/google/open/app'))).toMatchObject({ state: 'connected' })
+    expect(boxOf(sams).memberId).toBe(SAM)
+    // Only the browser that went on can finish it.
+    const other = await at(`${await begin('other')}&yes=1`)
+    await at(`/api/google/callback?${new URLSearchParams(google.approve(other.headers.get('location')!, sams))}`)
+    expect(await json(ask(FIRST_ID, 'GET', '/google/open/other'))).toMatchObject({ state: 'failed', why: 'elsewhere' })
+  })
   it('needs no cookie at the computer itself, where the desktop app begins and the browser ends', async () => {
     expect(await google.signIn(app, {}, shared)).toMatchObject({ state: 'connected' })
     expect(boxOf(shared).memberId).toBeNull()

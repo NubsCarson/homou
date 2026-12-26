@@ -53,7 +53,7 @@ describe('the list', () => {
     }
   })
   it('opens four things without signing in', () => {
-    expect(RULES.filter(r => r.rights.includes('open')).map(r => `${r.method} ${r.path} ${r.rights}`)).toEqual(['* /health open', '* /in/* open', 'GET /google/callback open'])
+    expect(RULES.filter(r => r.rights.includes('open')).map(r => `${r.method} ${r.path} ${r.rights}`)).toEqual(['* /health open', '* /in/* open', 'GET /google/callback open', 'GET /google/go open'])
   })
   it('ends an address where a word ends', () => {
     expect(ruleOf('GET', '/me')!.path).toBe('/me*')

@@ -14,6 +14,7 @@ import { useOnline } from '@/features/needs/sleep'
 import { ApiError, api } from '@/lib/api'
 import { ago } from '@/lib/format'
 import { useConnections, useTeam } from '@/lib/queries'
+import { FROM_APP } from './google-sign-in'
 import { Address, host } from './address'
 import { HostPanel } from './online'
 
@@ -96,7 +97,7 @@ function Connected({ cloud }: { cloud: CloudStatus }) {
   const qc = useQueryClient(), { data: connections } = useConnections(), team = useTeam()
   const [replacing, setReplacing] = useState(false)
   const check = useMutation({ mutationFn: () => api.post<CloudStatus>('/cloud/sync'), onSuccess: s => { qc.setQueryData(STATUS, s) } })
-  const allow = useMutation({ mutationFn: () => api.post<{ url: string }>('/cloud/calendar'), onSuccess: ({ url }) => { location.href = url } })
+  const allow = useMutation({ mutationFn: () => api.post<{ url: string }>(`/cloud/calendar${FROM_APP ? '?app=1' : ''}`), onSuccess: ({ url }) => { if (FROM_APP) window.open(url); else location.href = url } })
   return (
     <div className="space-y-5">
       <HostPanel host="cloudflare" />

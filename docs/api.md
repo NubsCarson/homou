@@ -241,6 +241,8 @@ One Google app per CRM, made by the owner, lets in every account. Types in `shar
 | `POST /google/app` `{ pasted }` or `{ clientId, clientSecret }`, `personal?` | `GoogleAppView`. `pasted` is the file Google offers to download. Asks Google whether it knows the app before saving it. `done.address` is about the address the CRM is open at. The secret is stored encrypted and never sent back |
 | `POST /google/address` | `GoogleStatus`. The owner says that the outside address was added at Google, which nobody can ask Google for. Bringing a file with it, or a sign-in there, says so by itself. Another address starts over |
 | `GET /google/open?tag=&account=&email=&calendar=true&mine=true` | redirect to Google's sign-in page. Opened in a window of its own. `tag` is any new name, `account` signs that one in again and leaves it whose it is, `email` is picked at Google already, `calendar` asks for the calendar too, `mine` is for whoever asks and not for the business. The desktop app has to hand it to the real browser, because Google refuses windows inside an app |
+| `POST /google/open?tag=...` (the same) | `{ url }`: a page for the ordinary browser, for the desktop app while the CRM runs online. Nobody is signed in in that browser |
+| `GET /google/go?ticket=&yes=1` | that page. Says whose sign-in it is, and with `yes` leads on to Google and ties the sign-in to this browser. The ticket is good once, for three minutes |
 | `GET /google/open/:tag` | `SignInView`: how that sign-in goes. Topic `google`. It stays `waiting` when Google shows an error on its own page |
 | `GET /google/callback` | a small page that closes itself, or a redirect for the sign-in of the booking page |
 | `PATCH /google/settings` `{ signatureFromCrm?, inviteGuests? }` | `GoogleStatus` |

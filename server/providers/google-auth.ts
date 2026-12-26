@@ -348,6 +348,28 @@ export function signInLink({ scopes, hint, prompt = 'consent', began = { door: '
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', ...(hint && { login_hint: hint }),
   })}`
 }
+/** Sign-ins begun in the desktop app while the CRM runs online. Google only opens in the ordinary browser, and nobody is signed in there. */
+const handed = new Map<string, { id: string; url: string; by: string | null; until: number }>()
+/** The page to open in that browser. Its secret is good once, for a few minutes. */
+export function handOver(url: string): string {
+  const ticket = randomBytes(32).toString('base64url')
+  for (const [key, h] of handed) if (h.until < Date.now()) handed.delete(key)
+  handed.set(fingerprint(ticket), { id: new URL(url).searchParams.get('state')!, url, by: currentActor().by, until: Date.now() + 3 * 60_000 })
+  return `/api/google/go?ticket=${ticket}`
+}
+/** Whose sign-in it is. Null: too late, or used already. */
+export function handedBy(ticket: string): { name: string } | null {
+  const h = handed.get(fingerprint(ticket)), who = h?.by ? memberOf(h.by) : null
+  return h && h.until > Date.now() && attempts.has(h.id) && who?.status === 'active' ? { name: who.name } : null
+}
+/** From here on it belongs to the browser with this secret, and only that one can finish it. */
+export function takeOver(ticket: string, browser: string): string | null {
+  if (!handedBy(ticket)) return null
+  const key = fingerprint(ticket), { id, url } = handed.get(key)!
+  handed.delete(key)
+  attempts.get(id)!.browser = fingerprint(browser)
+  return url
+}
 /** Google sends the browser back here, whatever the sign-in was for. A link works only once. `browser`: the secret this browser was given at the start. */
 export async function finishSignIn(query: { code?: string; state?: string; error?: string }, browser?: string): Promise<string | SignInView> {
   const attempt = attempts.get(query.state ?? '')

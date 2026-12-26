@@ -16,6 +16,7 @@ const LINES = `
 * /health open
 * /in/* open
 GET /google/callback open
+GET /google/go open
 GET /events any
 * /me* any
 GET /team any
@@ -53,6 +54,7 @@ GET /connections/needs any
 * /connections/* owner
 GET /google/status any
 GET /google/open* any
+POST /google/open any
 POST /google/app owner prove
 * /google/* owner
 GET /phone/status any

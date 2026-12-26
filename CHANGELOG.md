@@ -1,5 +1,9 @@
 # What changed
 
+## 1.0.1
+
+- Connecting a Google account from the app works again when your CRM runs online. It used to end with "Sign in to go on" in the browser.
+
 ## 1.0.0
 
 The first version for everybody.
