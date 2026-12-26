@@ -364,6 +364,7 @@ describe('the move, with real programs', () => {
     expect(app).toBeTruthy()
     await w.company('put', { token: 'good-token', id: company.id, name: company.name, program: company.program, env: company.env })
     await sleep(3_000)
+    for (let i = 0; i < 200 && (await stranger('GET', '/api/contacts')).status === 502; i++) await sleep(100)
     const owner = await w.visitor(true)
     expect((await owner('GET', '/api/contacts?search=Still')).body.rows).toHaveLength(1)
 

@@ -50,8 +50,13 @@ function keepPlace(copy: Database.Database) {
   for (const row of sqlite.prepare(`select * from settings where key = 'team_address'`).all()) copy.prepare('insert or replace into settings (key, value, secret, updated_at) values (@key, @value, @secret, @updated_at)').run(row)
 }
 export const listBackups = () => fs.readdirSync(BACKUP_DIR).filter(f => f.endsWith('.db')).sort().reverse().map(name => ({ name, size: fs.statSync(path.join(BACKUP_DIR, name)).size, createdAt: fs.statSync(path.join(BACKUP_DIR, name)).mtimeMs })).sort((a, b) => b.createdAt - a.createdAt)
-export async function backupNow() {
-  const name = `crm-${format(new Date(), 'yyyy-MM-dd-HH-mm-ss')}.db`
+let last: Promise<unknown> = Promise.resolve()
+/** One after the other. Two in the same second would write into one file, and both would be gone. */
+export function backupNow(): Promise<string> { const mine = last.then(make, make); last = mine; return mine }
+async function make() {
+  const second = `crm-${format(new Date(), 'yyyy-MM-dd-HH-mm-ss')}`
+  let name = `${second}.db`
+  for (let n = 2; fs.existsSync(path.join(BACKUP_DIR, name)); n++) name = `${second}-${n}.db`
   const file = path.join(BACKUP_DIR, name)
   try { await sqlite.backup(file) } catch (err) {
     // Without any room SQLite cannot even begin, and only says that it could not open the file. Writing one says why.

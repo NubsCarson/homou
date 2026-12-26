@@ -16,6 +16,10 @@ it('goes back to a backup on this computer, and starts again with it', async () 
   const later = async () => (await w.ask('GET', '/contacts?search=Later').catch(() => null))?.body?.rows?.length
   const made = await w.ask('POST', '/backups', {}), { name } = made.body
   expect(made, fs.readFileSync(w.log, 'utf8').slice(-3000)).toMatchObject({ status: 200 })
+  // Two at the same moment are two.
+  const both = await Promise.all([1, 2].map(async () => (await w.ask('POST', '/backups', {})).body.name as string))
+  expect(new Set([name, ...both]).size).toBe(3)
+  expect((await w.ask('GET', '/backups')).body.map((b: { name: string }) => b.name)).toEqual(expect.arrayContaining([name, ...both]))
   await w.ask('POST', '/contacts', { firstName: 'Later' })
   expect(await later()).toBe(1)
   const back = await w.ask('POST', `/backups/${name}/restore`, {})
