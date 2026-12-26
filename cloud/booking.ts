@@ -1,8 +1,8 @@
-import { guestText, phoneQuestion, type BookingDoc, type BookingEvent, type KnownGuest, type LiveGoogle, type PublicAppointment, type PublicCalendar } from '../shared/booking.ts'
-import { eventIdFor, eventIsBusy, eventTimes, openSlots, type Busy, type EventTimes } from '../shared/slots.ts'
+import { CALL, guestText, MEET, phoneQuestion, type BookingDoc, type BookingEvent, type KnownGuest, type LiveGoogle, type PublicAppointment, type PublicCalendar, type PublicHost } from '../shared/booking.ts'
+import { eventIdFor, eventIsBusy, eventTimes, notWorking, openSlots, openWith, whoseTurn, type Busy, type EventTimes } from '../shared/slots.ts'
 import type { ConsentTexts } from '../shared/widget.ts'
-import { bookingHtml, type BookedView, type PageData } from './booking-page.ts'
-import { event, getDoc, page, readJson, same, tooMany, type Ctx, type Env as BaseEnv } from './store.ts'
+import { bookingHtml, peopleToChoose, type BookedView, type PageData } from './booking-page.ts'
+import { escape, event, getDoc, page, readJson, same, tooMany, type Ctx, type Env as BaseEnv } from './store.ts'
 import type { Links } from './widget-page.ts'
 
 type Env = BaseEnv & { /** LiveGoogle as JSON, once the owner allowed it. */ GOOGLE_CALENDAR?: string }
@@ -13,10 +13,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const TABLES = [
   "create table if not exists bookings (id text primary key, token text not null unique, calendar_id text not null, start_at integer not null, end_at integer not null, status text not null, rev integer not null, person text not null default '', place text not null default '')",
   'create index if not exists bookings_end on bookings (end_at)',
+  // The code of the teammate a booking is with. On its own, because a table that is there already cannot get another column here.
+  'create table if not exists booking_hosts (id text primary key, host text not null)',
   'create table if not exists booking_claims (n integer primary key)',
   'create table if not exists booking_tries (network text primary key, hour integer not null, tries integer not null)',
 ]
-type Row = { id: string; token: string; calendar_id: string; start_at: number; end_at: number; status: 'confirmed' | 'unconfirmed' | 'cancelled'; rev: number; person: string; place: string }
+type Row = { id: string; token: string; calendar_id: string; start_at: number; end_at: number; status: 'confirmed' | 'unconfirmed' | 'cancelled'; rev: number; person: string; place: string; host?: string | null }
+const ROWS = 'select b.*, h.host from bookings b left join booking_hosts h on h.id = b.id'
 
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } })
 const problem = (error: string, status = 400, more: object = {}) => json({ error, ...more }, status)
@@ -53,8 +56,8 @@ async function guestIn(doc: BookingDoc, part: unknown): Promise<KnownGuest | nul
     const raw = fromBase64(part), iv = new Uint8Array(12)
     iv.set(raw.subarray(0, 8))
     const key = await crypto.subtle.importKey('raw', fromBase64(doc.key), 'AES-GCM', false, ['decrypt'])
-    const [name, email, id] = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 64 }, key, raw.subarray(8))).split('\n')
-    return { name, email, ...(id && { id }) }
+    const [name, email, id, host] = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 64 }, key, raw.subarray(8))).split('\n')
+    return { name, email, ...(id && { id }), ...(host && { host }) }
   } catch { return null }
 }
 
@@ -65,7 +68,7 @@ type State = { doc: BookingDoc; rows: Row[]; claim: number }
 async function load(env: Env): Promise<State | null> {
   const [doc, { results }] = await Promise.all([
     getDoc<BookingDoc>(env, 'booking'),
-    env.DB.prepare('select (select coalesce(max(n), 0) from booking_claims) as claim, b.* from (select 1) left join bookings b on b.end_at > ?').bind(Date.now() - 2 * DAY).all<Row & { claim: number }>(),
+    env.DB.prepare('select (select coalesce(max(n), 0) from booking_claims) as claim, b.*, h.host from (select 1) left join bookings b on b.end_at > ? left join booking_hosts h on h.id = b.id order by b.rowid').bind(Date.now() - 2 * DAY).all<Row & { claim: number }>(),
   ])
   return doc && { doc, claim: results[0].claim, rows: results.filter(r => r.id) }
 }
@@ -73,16 +76,33 @@ const calendarOf = (doc: BookingDoc, id: string) => doc.calendars.find(c => c.ru
 /** Whether the CRM has not heard of the last change to a booking yet. Until then, what is known here counts. */
 const isNews = (doc: BookingDoc, r: Row) => r.rev > (doc.seen[r.id] ?? 0)
 const asAppointment = (doc: BookingDoc, r: Row): PublicAppointment => {
-  const rules = calendarOf(doc, r.calendar_id)?.rules
-  return { id: r.id, token: r.token, calendarId: r.calendar_id, startAt: r.start_at, endAt: r.end_at, person: true, beforeMin: rules?.bufferBeforeMin ?? 0, afterMin: rules?.bufferAfterMin ?? 0, status: r.status === 'unconfirmed' ? 'unconfirmed' : 'confirmed', place: r.place }
+  const cal = calendarOf(doc, r.calendar_id), rules = cal?.rules, t = cal?.team
+  // One from before there was a team, or for all of them, takes the time of everybody in the type.
+  return { ...(t && { who: r.host && t.mode !== 'together' ? [r.host] : t.people.map(p => p.id) }), id: r.id, token: r.token, calendarId: r.calendar_id, startAt: r.start_at, endAt: r.end_at, person: true, beforeMin: rules?.bufferBeforeMin ?? 0, afterMin: rules?.bufferAfterMin ?? 0, status: r.status === 'unconfirmed' ? 'unconfirmed' : 'confirmed', place: r.place }
 }
 function appointmentsNow({ doc, rows }: State): PublicAppointment[] {
   const news = rows.filter(r => isNews(doc, r)), ids = new Set(news.map(r => r.id))
   return [...doc.appointments.filter(a => !ids.has(a.id)), ...news.filter(r => r.status !== 'cancelled').map(r => asAppointment(doc, r))]
 }
 const lastTold = (doc: BookingDoc, cal: PublicCalendar): Busy[] => cal.conflicts.flatMap(id => (doc.busy[id] ?? []).map(([startAt, endAt]) => ({ startAt, endAt })))
-function openTimes(s: State, cal: PublicCalendar, busy: Busy[], from: number, to: number, ignoreId?: string) {
-  return openSlots(cal.rules, { booked: appointmentsNow(s).filter(a => !ignoreId || a.id !== ignoreId), busy }, from, to, Date.now())
+/** Open times and who of the team has time at each. While one person works alone nobody is named. `busy`: one list for each of them, as `busyOf` gives it. */
+function openTimes(s: State, cal: PublicCalendar, busy: Busy[][], from: number, to: number, ignoreId?: string): Map<number, string[]> {
+  const booked = appointmentsNow(s).filter(a => !ignoreId || a.id !== ignoreId), { rules, team } = cal
+  if (!team) return new Map(openSlots(rules, { booked, busy: busy[0] }, from, to, Date.now()).map(t => [t, []]))
+  const seats = team.people.map((p, i) => ({ id: p.id, busy: [...busy[i], ...notWorking(p, from - 2 * DAY, to + 2 * DAY, rules)], own: p }))
+  return openWith(rules, seats, team.mode === 'together', booked.map(b => ({ ...b, who: b.who ?? team.people.map(p => p.id) })), from, to, Date.now())
+}
+/** The same type, but only with one of them. */
+const onlyWith = (cal: PublicCalendar, code: string | undefined): PublicCalendar => { const people = cal.team?.people.filter(p => p.id === code) ?? []; return people.length ? { ...cal, team: { ...cal.team!, people } } : cal }
+/** The type as it is with one of them: where it happens, and which calendar it goes into. */
+const asWith = (cal: PublicCalendar, host: PublicHost | undefined): PublicCalendar => (host ? { ...cal, home: host.home, ...(host.place && { place: 'custom', placeText: host.place }) } : cal)
+/** Who of those who have time gets it: whoever has this guest already, or whose turn it is. Whatever was booked here since the CRM last looked was a turn too. */
+function hostFor(s: State, cal: PublicCalendar, free: string[], known?: string | null): PublicHost | undefined {
+  const t = cal.team
+  if (!t || t.mode !== 'shared') return t?.people[0]
+  const since = s.rows.filter(r => r.calendar_id === cal.rules.id && r.host && s.doc.seen[r.id] === undefined)
+  const turn = known && free.includes(known) ? known : whoseTurn(t.people.filter(p => free.includes(p.id)).map(p => { const last = since.findLastIndex(r => r.host === p.id); return { ...p, given: p.given + since.filter(r => r.host === p.id).length, at: last < 0 ? p.at : 8e15 + last } }), t.shareBy)
+  return t.people.find(p => p.id === (turn ?? free[0]))
 }
 
 // ---- Google, when the owner allowed the page to ask it ----
@@ -154,6 +174,8 @@ async function busyNow(env: Env, s: State, cal: PublicCalendar, from: number, to
   }
   return events.busy
 }
+/** What is taken for each teammate of a type, in their order. */
+const busyOf = (env: Env, s: State, cal: PublicCalendar, from: number, to: number, fresh = false) => Promise.all((cal.team?.people ?? [cal]).map(p => busyNow(env, s, { ...cal, conflicts: p.conflicts }, from, to, fresh)))
 /** Google's calendar that new events of this type go to, when the page may write there. */
 const homeOf = (doc: BookingDoc, cal: PublicCalendar) => (cal.home && doc.google[cal.home] ? encodeURIComponent(doc.google[cal.home]) : null)
 /** Puts a booking in the owner's calendar, so Google invites the guest now and not when the Mac wakes up. The CRM does the same later under the same id, so there is never a second one. */
@@ -162,7 +184,7 @@ async function writeEvent(env: Env, doc: BookingDoc, cal: PublicCalendar, b: { i
   if (!ask) return null
   const when = (ms: number) => ({ dateTime: new Date(ms).toISOString(), timeZone: doc.timezone })
   const made = await ask(`/${home}/events?conferenceDataVersion=1&sendUpdates=all`, { method: 'POST', body: {
-    id: eventIdFor(b.id), summary: b.title, location: placeOf(cal), start: when(b.startAt), end: when(b.endAt), description: guestText(b.manageUrl, cal), attendees: [{ email: b.email, displayName: b.name }],
+    id: eventIdFor(b.id), summary: b.title, location: cal.place === 'google_meet' ? '' : placeOf(cal), start: when(b.startAt), end: when(b.endAt), description: guestText(b.manageUrl, cal), attendees: [{ email: b.email, displayName: b.name }],
     // Tells the CRM that the owner's notes are not in the description.
     extendedProperties: { private: { crmNotes: 'left out' } },
     ...(cal.place === 'google_meet' && { conferenceData: { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: 'hangoutsMeet' } } } }),
@@ -178,14 +200,14 @@ async function changeEvent(env: Env, doc: BookingDoc, cal: PublicCalendar, id: s
 }
 const quietly = <T>(job: Promise<T>) => job.catch(err => { console.error(String(err)); return null })
 
-const placeOf = (cal: PublicCalendar) => (cal.place === 'custom' ? cal.placeText : cal.place === 'phone' ? 'Phone call' : '')
+const placeOf = (cal: PublicCalendar) => ({ google_meet: MEET, phone: CALL, custom: cal.placeText })[cal.place]
 
 // ---- Booking and changing ----
 
-/** Everything or nothing, and only when nobody was faster. False: look again. */
+/** Everything or nothing, and only when nobody was faster. False: look again. The last numbers stay, or whoever looked two changes ago would find theirs free again. */
 async function claim(env: Env, s: State, ...statements: ReturnType<BaseEnv['DB']['prepare']>[]) {
   try {
-    await env.DB.batch([env.DB.prepare('insert into booking_claims (n) values (?)').bind(s.claim + 1), env.DB.prepare('delete from booking_claims where n < ?').bind(s.claim + 1), ...statements])
+    await env.DB.batch([env.DB.prepare('insert into booking_claims (n) values (?)').bind(s.claim + 1), env.DB.prepare('delete from booking_claims where n < ?').bind(s.claim - 500), ...statements])
     return true
   } catch (err) {
     if (/UNIQUE|constraint/i.test(String(err)) && /booking_claims/.test(String(err))) return false
@@ -200,7 +222,7 @@ export async function tooManyTries(request: Request, env: BaseEnv, what = 'netwo
   // One household or office has a whole block of the longer addresses.
   const network = await fingerprint(env, `${what} ${ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip}`)
   const row = await env.DB.prepare('insert into booking_tries (network, hour, tries) values (?1, ?2, 1) on conflict (network) do update set tries = case when hour = ?2 then tries + 1 else 1 end, hour = ?2 returning tries').bind(network, hour).first<{ tries: number }>()
-  if (Math.random() < 0.05) await env.DB.batch([env.DB.prepare('delete from booking_tries where hour < ?').bind(hour), env.DB.prepare('delete from bookings where end_at < ?').bind(Date.now() - 60 * DAY)])
+  if (Math.random() < 0.05) await env.DB.batch([env.DB.prepare('delete from booking_tries where hour < ?').bind(hour), env.DB.prepare('delete from bookings where end_at < ?').bind(Date.now() - 60 * DAY), env.DB.prepare('delete from booking_hosts where id not in (select id from bookings)')])
   return row!.tries > max
 }
 const BUSY_NETWORK = () => problem('Too many tries from your connection. Wait an hour, or contact us another way.', 429)
@@ -257,7 +279,7 @@ async function book(request: Request, env: Env, slug: string, origin: string) {
 
   const person = await fingerprint(env, `person ${email}`), manageUrl = (token: string) => `${origin}/m/${token}`
   // The answer to the first try got lost on the way.
-  const before = await env.DB.prepare('select * from bookings where id = ?').bind(id).first<Row>()
+  const before = await env.DB.prepare(`${ROWS} where b.id = ?`).bind(id).first<Row>()
   if (before) return before.person === person && before.start_at === startAt ? json({ booking: view(doc, cal, asAppointment(doc, before), 'on', origin) }) : problem('Something in the form did not look right. Reload the page and try again.')
   if (await tooManyTries(request, env)) return BUSY_NETWORK()
   const mine = await env.DB.prepare("select count(*) as n from bookings where person = ? and end_at > ? and status != 'cancelled'").bind(person, Date.now()).first<{ n: number }>()
@@ -266,14 +288,18 @@ async function book(request: Request, env: Env, slug: string, origin: string) {
   const timezone = zone(given.timezone, doc.timezone), endAt = startAt + cal.rules.durationMin * MINUTE, token = base64url(crypto.getRandomValues(new Uint8Array(16)))
   const known = await guestIn(doc, given.c), title = fillTitle(cal.title, { name, email, phone: answers.find(a => cal.fields.find(f => f.id === a.id)?.type === 'phone')?.value ?? '' })
   const agreed = words && { phone, page: `${origin}/b/${slug}`, info, marketing, ...words, ...(yes && { ip: request.headers.get('cf-connecting-ip') ?? '', browser: clean(request.headers.get('user-agent'), 200) }) }
-  const busy = await busyNow(env, s, cal, startAt, endAt, true)
+  // Only one of them, when the guest may choose and did.
+  const chosen = cal.team?.guestPicks ? cal.team.people.find(p => p.id === given.with) : undefined, pool = onlyWith(cal, chosen?.id)
+  const busy = await busyOf(env, s, pool, startAt, endAt, true)
   for (let tries = 0; ; tries++) {
-    if (!openTimes(s, cal, busy, startAt, startAt).includes(startAt)) return problem(TAKEN, 409, { code: 'taken', ...(await times(env, s, cal, Date.now(), Date.now() + LOOK, undefined, true)) })
-    const row: Row = { id, token, calendar_id: cal.rules.id, start_at: startAt, end_at: endAt, status: cal.autoConfirm ? 'confirmed' : 'unconfirmed', rev: 1, person, place: placeOf(cal) }
-    const news: BookingEvent = { action: 'booked', id, rev: 1, calendarId: cal.rules.id, token, startAt, endAt, timezone, name, email, answers, title, ...(known && { known }), ...(agreed && { agreed }) }
-    if (await claim(env, s, save(env, row), event(env, 'booking', news))) {
+    const free = openTimes(s, pool, busy, startAt, startAt).get(startAt)
+    if (!free) return problem(TAKEN, 409, { code: 'taken', ...(await times(env, s, pool, Date.now(), Date.now() + LOOK, undefined, true)) })
+    const host = hostFor(s, pool, free, known?.host), own = asWith(cal, host)
+    const row: Row = { id, token, calendar_id: cal.rules.id, start_at: startAt, end_at: endAt, status: cal.autoConfirm ? 'confirmed' : 'unconfirmed', rev: 1, person, place: placeOf(own), host: host?.id }
+    const news: BookingEvent = { action: 'booked', id, rev: 1, calendarId: cal.rules.id, token, startAt, endAt, timezone, name, email, answers, title, ...(known && { known }), ...(agreed && { agreed }), ...(host && { host: host.id }), ...(chosen && { chosen: true }) }
+    if (await claim(env, s, ...save(env, row), event(env, 'booking', news))) {
       // A request only goes in the calendar once the owner says yes, and the CRM does that.
-      const link = cal.autoConfirm && homeOf(doc, cal) ? await quietly(writeEvent(env, doc, cal, { id, startAt, endAt, title, name, email, manageUrl: manageUrl(token) })) : null
+      const link = cal.autoConfirm && homeOf(doc, own) ? await quietly(writeEvent(env, doc, own, { id, startAt, endAt, title, name, email, manageUrl: manageUrl(token) })) : null
       if (link) await env.DB.prepare('update bookings set place = ? where id = ?').bind(row.place = link, id).run()
       return json({ booking: view(doc, cal, asAppointment(doc, row), 'on', origin) })
     }
@@ -281,21 +307,23 @@ async function book(request: Request, env: Env, slug: string, origin: string) {
     s = (await load(env))!
   }
 }
-const save = (env: Env, r: Row) => env.DB.prepare('insert into bookings (id, token, calendar_id, start_at, end_at, status, rev, person, place) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) on conflict (id) do update set start_at = ?4, end_at = ?5, status = ?6, rev = ?7, place = ?9')
-  .bind(r.id, r.token, r.calendar_id, r.start_at, r.end_at, r.status, r.rev, r.person, r.place)
+const save = (env: Env, r: Row) => [env.DB.prepare('insert into bookings (id, token, calendar_id, start_at, end_at, status, rev, person, place) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) on conflict (id) do update set start_at = ?4, end_at = ?5, status = ?6, rev = ?7, place = ?9')
+  .bind(r.id, r.token, r.calendar_id, r.start_at, r.end_at, r.status, r.rev, r.person, r.place), ...(r.host ? [env.DB.prepare('insert into booking_hosts (id, host) values (?1, ?2) on conflict (id) do update set host = ?2').bind(r.id, r.host)] : [])]
 
 type Found = { row: Row; cal: PublicCalendar; now: PublicAppointment; state: BookedView['state'] }
 /** The appointment behind a link, as it stands now. */
 async function findBooking(env: Env, s: State, token: string): Promise<Found | null> {
   const { doc } = s, told = doc.appointments.find(a => a.token === token)
-  const row = await env.DB.prepare('select * from bookings where token = ?').bind(token).first<Row>()
+  const row = await env.DB.prepare(`${ROWS} where b.token = ?`).bind(token).first<Row>()
   if (!row && !told) return null
   const news = row && isNews(doc, row), now = told && !news ? told : asAppointment(doc, row!), type = calendarOf(doc, now.calendarId)
   if (!type) return null
   // The owner may have made this one longer or shorter than its type, and it stays that long when it moves.
-  const cal = { ...type, rules: { ...type.rules, durationMin: Math.round((now.endAt - now.startAt) / MINUTE) } }
+  const long = { ...type, rules: { ...type.rules, durationMin: Math.round((now.endAt - now.startAt) / MINUTE) } }, t = type.team, host = now.who?.[0]
+  // It stays with the same teammate, so only their times count. Also with one who only got it later and is not in the type.
+  const cal = !t || !host || t.mode === 'together' || (t.mode === 'shared' && !t.keepPerson && t.people.some(p => p.id === host)) ? long : onlyWith({ ...long, team: { ...t, people: [...t.people, ...t.others ?? []] } }, host)
   const state = (news ? row.status === 'cancelled' : !told && now.endAt > Date.now()) ? 'cancelled' : now.startAt <= Date.now() ? 'over' : 'on'
-  return { cal, now, state, row: { id: now.id, token, calendar_id: now.calendarId, start_at: now.startAt, end_at: now.endAt, status: now.status, rev: Math.max(row?.rev ?? 0, doc.seen[now.id] ?? 0), person: row?.person ?? '', place: now.place } }
+  return { cal, now, state, row: { id: now.id, token, calendar_id: now.calendarId, start_at: now.startAt, end_at: now.endAt, status: now.status, rev: Math.max(row?.rev ?? 0, doc.seen[now.id] ?? 0), person: row?.person ?? '', place: now.place, host } }
 }
 async function change(request: Request, env: Env, token: string, origin: string) {
   if (tooMany(request, 'change', 20)) return BUSY_NETWORK()
@@ -303,30 +331,34 @@ async function change(request: Request, env: Env, token: string, origin: string)
   let s = await load(env)
   if (!given || !s) return problem('Something did not look right. Reload the page and try again.')
   if (await tooManyTries(request, env)) return BUSY_NETWORK()
-  let busy: Busy[] | undefined
+  let busy: Busy[][] | undefined
   for (let tries = 0; tries < 8; tries++) {
     const { doc }: State = s, found = await findBooking(env, s, token)
     if (!found) return problem('This link does not work any more.', 404)
-    const { cal, now, row } = found
+    const { cal, now, row } = found, own = asWith(cal, cal.team?.people.find(p => p.id === row.host))
     if (given.action === 'cancel') {
       if (found.state === 'cancelled') return json({ booking: view(doc, cal, now, 'cancelled', origin) })
       if (found.state !== 'on' || !cal.allowCancel) return problem('This can not be cancelled here any more.', 409)
       const news: BookingEvent = { action: 'cancelled', id: row.id, rev: row.rev + 1, calendarId: row.calendar_id, reason: clean(given.reason, 500, true) }
-      if (await claim(env, s, save(env, { ...row, status: 'cancelled', rev: row.rev + 1 }), event(env, 'booking', news))) {
-        await quietly(changeEvent(env, doc, cal, row.id, null))
+      if (await claim(env, s, ...save(env, { ...row, status: 'cancelled', rev: row.rev + 1 }), event(env, 'booking', news))) {
+        await quietly(changeEvent(env, doc, own, row.id, null))
         return json({ booking: view(doc, cal, now, 'cancelled', origin) })
       }
     } else if (given.action === 'move') {
       if (found.state !== 'on' || !cal.allowReschedule) return problem('This can not be moved here any more.', 409)
       const startAt = Number(given.startAt), endAt = startAt + (row.end_at - row.start_at)
       if (!Number.isSafeInteger(startAt) || startAt < 0 || startAt > 8e15) return problem('Pick a time first.')
-      busy ??= await busyNow(env, s, cal, startAt, endAt, true)
+      busy ??= await busyOf(env, s, cal, startAt, endAt, true)
       if (startAt === row.start_at) return json({ booking: view(doc, cal, now, 'on', origin) })
-      if (!openTimes(s, cal, busy, startAt, startAt, row.id).includes(startAt)) return problem(TAKEN, 409, { code: 'taken', ...(await times(env, s, cal, Date.now(), Date.now() + LOOK, row.id, true)) })
-      const after = { ...row, start_at: startAt, end_at: endAt, rev: row.rev + 1 }
-      const news: BookingEvent = { action: 'moved', id: row.id, rev: after.rev, calendarId: row.calendar_id, startAt, endAt, timezone: zone(given.timezone, doc.timezone) }
-      if (await claim(env, s, save(env, after), event(env, 'booking', news))) {
-        await quietly(changeEvent(env, doc, cal, row.id, { startAt, endAt }))
+      const free = openTimes(s, cal, busy, startAt, startAt, row.id).get(startAt)
+      if (!free) return problem(TAKEN, 409, { code: 'taken', ...(await times(env, s, cal, Date.now(), Date.now() + LOOK, row.id, true)) })
+      // With the same one if they have time then.
+      const host = hostFor(s, cal, free, row.host), other = !!host && host.id !== row.host
+      const after = { ...row, start_at: startAt, end_at: endAt, rev: row.rev + 1, ...(other && { host: host.id, place: placeOf(asWith(cal, host)) }) }
+      const news: BookingEvent = { action: 'moved', id: row.id, rev: after.rev, calendarId: row.calendar_id, startAt, endAt, timezone: zone(given.timezone, doc.timezone), ...(other && { host: host.id }) }
+      if (await claim(env, s, ...save(env, after), event(env, 'booking', news))) {
+        // Out of one calendar and into another one is for the CRM to do.
+        if (!other) await quietly(changeEvent(env, doc, own, row.id, { startAt, endAt }))
         return json({ booking: view(doc, cal, asAppointment(doc, after), 'on', origin) })
       }
     } else return problem('Something did not look right. Reload the page and try again.')
@@ -344,18 +376,19 @@ async function times(env: Env, s: State, cal: PublicCalendar, from: number, to: 
   const last = Date.now() + cal.rules.maxDaysAhead * DAY, whole = (ms: number, round: (n: number) => number) => round(ms / DAY) * DAY
   let slots: number[] = [], until = Math.min(to, from + 70 * DAY, last)
   for (let start = from; start < until; start = until, until = Math.min(until + 70 * DAY, last)) {
-    slots = openTimes(s, cal, await busyNow(env, s, cal, whole(start, Math.floor), whole(until, Math.ceil), fresh), start, until, ignoreId)
+    slots = [...openTimes(s, cal, await busyOf(env, s, cal, whole(start, Math.floor), whole(until, Math.ceil), fresh), start, until, ignoreId).keys()]
     // Fully booked for weeks, or only open far ahead: go on to the first time there is.
     if (slots.length) break
   }
   return { slots, from, until: until >= last ? Number.MAX_SAFE_INTEGER : until }
 }
 function view(doc: BookingDoc, cal: PublicCalendar, a: PublicAppointment, state: BookedView['state'], origin: string): BookedView {
-  return { token: a.token, startAt: a.startAt, endAt: a.endAt, waiting: a.status === 'unconfirmed', state, place: a.place, canMove: state === 'on' && cal.allowReschedule, canCancel: state === 'on' && cal.allowCancel, url: `${origin}/m/${a.token}`, again: cal.on ? `/b/${cal.slug}` : null }
+  const name = cal.team?.people.find(p => p.id === a.who?.[0])?.name
+  return { token: a.token, startAt: a.startAt, endAt: a.endAt, waiting: a.status === 'unconfirmed', state, place: a.place, canMove: state === 'on' && cal.allowReschedule, canCancel: state === 'on' && cal.allowCancel, url: `${origin}/m/${a.token}`, again: cal.on ? `/b/${cal.slug}` : null, ...(name && { with: name }) }
 }
 const pageData = (doc: BookingDoc, cal: PublicCalendar): Omit<PageData, 'mode' | 'api' | 'times'> => ({
   business: doc.business, name: cal.name, description: cal.description, minutes: cal.rules.durationMin, place: cal.place, placeText: cal.placeText,
-  fields: cal.fields.map(({ id, label, type, required, options }) => ({ id, label, type, required, options })), thanks: cal.thanks, redirectUrl: cal.redirectUrl, autoConfirm: cal.autoConfirm, confirms: doc.confirms, timezone: doc.timezone,
+  fields: cal.fields.map(({ id, label, type, required, options }) => ({ id, label, type, required, options })), thanks: cal.thanks, redirectUrl: cal.redirectUrl, autoConfirm: cal.autoConfirm, confirms: cal.confirms === undefined ? doc.confirms : cal.confirms, timezone: doc.timezone, people: peopleToChoose(cal),
 })
 /** The boxes for texts, where the page asks for the number of the person. */
 async function consentOn(env: Env, { consent }: BookingDoc, cal: PublicCalendar, origin: string): Promise<PageData['consent']> {
@@ -383,9 +416,17 @@ function calendarFile(doc: BookingDoc, cal: PublicCalendar, a: PublicAppointment
   return new Response(text.map(fold).join('\r\n'), { headers: { 'content-type': 'text/calendar; charset=utf-8', 'content-disposition': 'attachment; filename="appointment.ics"', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex' } })
 }
 
-/** Everything under /b/ and /m/. Null is "page not found". */
+/** Every type somebody can book, when the owner wants one link for all of them. */
+function listPage(doc: BookingDoc | null): Response | null {
+  const open = doc?.list ? doc.calendars.filter(c => c.on) : []
+  if (!open.length) return null
+  const row = (c: PublicCalendar) => `<a href="/b/${encodeURIComponent(c.slug)}"><b>${escape(c.name)}</b><span>${c.rules.durationMin} min${c.description ? `. ${escape(c.description)}` : ''}</span></a>`
+  return page(doc!.business || 'Pick what suits you', `<style>nav{display:grid;gap:8px;margin-top:24px;text-align:left}nav a{display:block;padding:12px 16px;border:1px solid light-dark(#e4e4e7,#3f3f46);border-radius:10px;color:inherit;text-decoration:none}nav a:hover{background:light-dark(#fafafa,#1c1c1f)}nav a:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}nav b,nav span{display:block}nav b{font-weight:500}nav span{font-size:14px;color:light-dark(#62626b,#a1a1aa)}</style><p>What would you like to book?</p><nav>${open.map(row).join('')}</nav>`)
+}
+/** Everything under /b and /m. Null is "page not found". */
 export async function booking(request: Request, env: Env, _ctx: Ctx): Promise<Response | null> {
   const url = new URL(request.url), [, what, key = '', more, rest] = url.pathname.split('/'), reading = request.method === 'GET' || request.method === 'HEAD'
+  if (what === 'b' && !key && more === undefined && reading) return listPage(await getDoc<BookingDoc>(env, 'booking'))
   if (rest !== undefined || !key) return null
   if (request.method === 'POST' && more === undefined) return what === 'b' ? book(request, env, key.toLowerCase(), url.origin) : what === 'm' ? change(request, env, key, url.origin) : null
   if (!reading) return null
@@ -398,7 +439,7 @@ export async function booking(request: Request, env: Env, _ctx: Ctx): Promise<Re
   if (what === 'b' && /^[\w-]{1,80}$/.test(key)) {
     const slug = key.toLowerCase(), s = await load(env), cal = s?.doc.calendars.find(c => c.slug === slug && c.on)
     if (!s || !cal) return more === 'times' ? problem('This booking page is not open any more.', 404) : more === undefined ? closed() : null
-    if (more === 'times') { const r = range(); return r ? json({ ...await times(env, s, cal, ...r), ticket: await newTicket(env, slug) }) : problem('Which days?') }
+    if (more === 'times') { const r = range(); return r ? json({ ...await times(env, s, cal.team?.guestPicks ? onlyWith(cal, url.searchParams.get('with') ?? undefined) : cal, ...r), ticket: await newTicket(env, slug) }) : problem('Which days?') }
     if (more !== undefined) return null
     const part = url.searchParams.get('c'), guest = await guestIn(s.doc, part), now = Date.now()
     return html(request, { ...pageData(s.doc, cal), mode: 'book', api: `/b/${slug}`, times: await times(env, s, cal, now, now + LOOK), ticket: await newTicket(env, slug), consent: await consentOn(env, s.doc, cal, url.origin), ...(guest && { guest: { name: guest.name, email: guest.email }, c: part! }) })

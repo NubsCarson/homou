@@ -1,5 +1,5 @@
 import { eq, like } from 'drizzle-orm'
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { matchesCondition } from '../shared/conditions.ts'
 import type { Contact, Operator, WorkflowGraph } from '../shared/types.ts'
 import { approve, listApprovals, requestApproval } from '../server/ai/approvals.ts'
@@ -13,12 +13,12 @@ import { getSetting, setSetting } from '../server/lib/settings.ts'
 import { bookAppointment, deleteAppointment, listCalendars, updateAppointment } from '../server/services/calendars.ts'
 import { createCompany, getCompany, listCompanies, updateCompany } from '../server/services/companies.ts'
 import { checkMany, dismissDuplicates, findDuplicates, importContacts, messageMany, stopMany } from '../server/services/contact-bulk.ts'
-import { createContact, deleteContacts, findContact, findExisting, getContact, listContacts, mergeContacts, updateContact } from '../server/services/contacts.ts'
+import { createContact, findContact, findExisting, getContact, listContacts, mergeContacts, updateContact } from '../server/services/contacts.ts'
 import { createField, createValue, deleteField, deleteValue, listFields, orderFields, updateField, usersOf } from '../server/services/fields.ts'
 import { deleteSmartList, listSmartLists, orderSmartLists, saveSmartList } from '../server/services/lists.ts'
 import { ensureConversation, listConversations, listMessages, updateConversation, type ConversationViewName } from '../server/services/conversations.ts'
 import { receiveMessage, retryMessage, sendMessage } from '../server/services/messages.ts'
-import { listPipelines, createOpportunity, deleteOpportunity, listOpportunities } from '../server/services/opportunities.ts'
+import { listPipelines, createOpportunity, listOpportunities } from '../server/services/opportunities.ts'
 import { search } from '../server/services/search.ts'
 import { decodeCsv, guessTargets, importTargets, isDayFirst, readCsv, toCsv, toRow } from '../web/src/features/contacts/csv.ts'
 import { addTag, listTags, mergeTag, resolveTag, tagMany, updateTag } from '../server/services/tags.ts'
@@ -27,6 +27,10 @@ import { tick, workflowsSettled } from '../server/workflows/engine.ts'
 import { onCrmEvent } from '../server/workflows/events.ts'
 import { enroll } from './enroll.ts'
 import { createWorkflow, deleteWorkflow, publish, saveWorkflow, unpublish } from '../server/workflows/store.ts'
+import { deleteContacts, deleteOpportunity } from '../server/services/trash.ts'
+
+/** These are about other things, so they send whatever the time is. */
+const ANY_HOUR = { window: null }
 
 const events: CrmEvent[] = []
 let n = 0
@@ -35,14 +39,14 @@ const DAY = 86_400_000
 const where = (field: string, op: Operator, value?: unknown) => ({ match: 'all' as const, conditions: [{ field, op, value }] })
 const says = (from: string, body = 'Hello?') => receiveMessage({ channel: 'sms', from, body, provider: 'practice', providerId: crypto.randomUUID() })!
 const sentTo = (c: { id: string }) => listMessages({ contactId: c.id }).filter(m => m.direction === 'out').map(m => m.body)
-const flow = (triggers: WorkflowGraph['triggers'], steps: WorkflowGraph['steps']) => publish(createWorkflow({ name: `Flow ${++n}`, graph: { triggers, steps } }).id)
+const flow = (triggers: WorkflowGraph['triggers'], steps: WorkflowGraph['steps']) => publish(createWorkflow({ name: `Flow ${++n}`, settings: ANY_HOUR, graph: { triggers, steps } }).id)
 const text = (body: string, config = {}) => ({ id: 'send_sms_1', type: 'send_sms', config: { body, ...config } })
 const pause = { id: 'wait_1', type: 'wait', config: { mode: 'duration', duration: { amount: 1, unit: 'days' } } }
 const runsOf = (c: { id: string }) => db.select().from(workflowRuns).where(eq(workflowRuns.contactId, c.id)).all()
 beforeAll(() => { seed(); onEvent(e => { events.push(e) }); onEvent(onCrmEvent) })
 beforeEach(async () => { await eventsSettled(); events.length = 0 })
 const req = (method: string, path: string, body?: unknown) =>
-  app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 
 /** What this really took, in ms. The clock on the wall also counts what other programs do meanwhile. */
 const worked = (since: NodeJS.CpuUsage) => { const { user, system } = process.cpuUsage(since); return (user + system) / 1000 }
@@ -252,13 +256,13 @@ describe('custom fields', () => {
     const f = createField({ object: 'contact', name: 'Used', type: 'text' }), v = createValue({ name: 'Used link', value: 'x' })
     createField({ object: 'contact', name: 'Used not', type: 'text' })
     const list = saveSmartList({ name: 'Uses it', filters: { match: 'all', conditions: [{ field: 'contact.used', op: 'is', value: 'x' }] } }), other = saveSmartList({ name: 'Uses another', filters: { match: 'all', conditions: [{ field: 'contact.used_not', op: 'is', value: 'x' }] } })
-    const w = createWorkflow({ name: 'Links it', graph: { triggers: [], steps: [{ id: 's1', type: 'send_sms', config: { body: '{{custom_values.used_link}}' } }] } })
+    const w = createWorkflow({ name: 'Links it', settings: ANY_HOUR, graph: { triggers: [], steps: [{ id: 's1', type: 'send_sms', config: { body: '{{custom_values.used_link}}' } }] } })
     expect([deleteField(f.id), deleteValue(v.id)]).toEqual([{ usedBy: ['Uses it'] }, { usedBy: ['Links it'] }])
     deleteSmartList(list.id); deleteSmartList(other.id); deleteWorkflow(w.id)
   })
   it('says what still uses a stage', () => {
     const [used, other] = listPipelines()[0].stages
-    const w = createWorkflow({ name: 'Moves them', graph: { triggers: [], steps: [{ id: 's1', type: 'move_opportunity', config: { stageId: used.id } }] } })
+    const w = createWorkflow({ name: 'Moves them', settings: ANY_HOUR, graph: { triggers: [], steps: [{ id: 's1', type: 'move_opportunity', config: { stageId: used.id } }] } })
     expect([usersOf(used.id), usersOf(other.id)]).toEqual([['Moves them'], []])
     deleteWorkflow(w.id)
   })
@@ -336,12 +340,14 @@ describe('companies', () => {
 })
 
 describe('the timeline', () => {
-  const lines = async (id: string) => (await (await app.request(`http://localhost:4747/api/activities?contactId=${id}`, { headers: { host: 'localhost:4747', 'x-crm': '1' } })).json() as { type: string; title: string }[])
+  const lines = async (id: string) => (await (await app.request(`http://localhost:4747/api/activities?contactId=${id}`, { headers: { host: 'localhost:4747', 'x-crm': '1' } }, { door: 'home' })).json() as { type: string; title: string }[])
   it('says when do not disturb was changed by hand, and by whom it was asked for', async () => {
-    const c = createContact({ name: 'Dee Quiet', phone: phone() })
+    // On a quick computer all of it happens in the same millisecond, and still stands in the order it happened.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now()), c = createContact({ name: 'Dee Quiet', phone: phone() })
     updateContact(c.id, { dnd: { sms: true, call: true } })
     updateContact(c.id, { dnd: { sms: false, call: true } })
     says(c.phone!, 'STOP'); says(c.phone!, 'STOP')
+    now.mockRestore()
     expect((await lines(c.id)).filter(a => a.type === 'dnd').map(a => a.title).reverse()).toEqual(['Texts and calls turned off', 'Texts turned back on', 'Replied STOP. Texts turned off'])
   })
   it('forgets a note and an appointment that were deleted', async () => {

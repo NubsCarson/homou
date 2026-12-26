@@ -16,10 +16,20 @@ export type Line = {
   readyAt?: number
   /** Differs from what is set for all numbers. */
   greeting?: string; toVoicemail?: boolean
+  /** Whose number it was when that greeting was written. Nobody else's callers hear it. Left out: everybody's. */
+  greetingOf?: string
+  /** Whether its calls are recorded. Left out, it is as the one switch for all numbers was set, from before each had its own. `notice`: what the other side hears about that, '' for nothing. */
+  record?: boolean; notice?: string
+  /** Its recordings are written down. */
+  transcripts?: boolean
   /** Since when it is not on the Twilio account any more. */
   goneAt?: number
   /** What its calls go to now, when somebody changed that at Twilio. */
   elsewhere?: string
+  /** Who rings, the way it was last sent to Twilio, see ringPlan(). Left out, it is the first person. */
+  ring?: string
+  /** Twilio knows what to ask when the script does not answer. */
+  safe?: boolean
 }
 /** Everything the CRM created or changed at Twilio. Saved after every step, which is what makes setup undoable. */
 export type PhoneState = {
@@ -29,6 +39,10 @@ export type PhoneState = {
   defaultSid?: string
   /** One script answers the calls of all numbers. `script` says which version of it is there. */
   serviceSid?: string; environmentSid?: string; domain?: string; appSid?: string; identity?: string; script?: number
+  /** What writes calls down at Twilio. */
+  writerSid?: string
+  /** The settings of the script as they were last sent. */
+  sent?: string
 }
 /** Until now there was one number, and it sat right in the state. */
 type OldState = Omit<PhoneState, 'lines'> & { lines?: Line[]; numberSid?: string; number?: string; original?: Json; readyAt?: number }
@@ -92,6 +106,7 @@ const REASONS: Record<number, string> = {
   21631: 'Phone companies there want an address for this number. Get it in Twilio, then use it here.',
   21649: 'Phone companies there want papers about you or your company for this number. Get it in Twilio, then use it here.',
   21635: 'That number is a landline and cannot get texts. Try calling.',
+  95250: 'Twilio writes calls down with AI and wants you to accept its terms for that first. It takes one click on their page.',
   30002: 'Your Twilio account is suspended. Open Twilio to see why.',
   30003: 'Their phone is off or out of reach. Try again later.',
   30004: 'Their phone or carrier is blocking your texts. Try calling.',
@@ -154,13 +169,15 @@ export async function download(s: PhoneState, url: string) {
   return { mime: (res.headers.get('content-type') ?? 'application/octet-stream').split(';')[0], data: Buffer.from(await res.arrayBuffer()) }
 }
 
-/** Lets the browser phone sign in for an hour. Made here, so the key itself never leaves the server. */
-export function voiceToken(s: PhoneState, ttl = 3600) {
+/** What a browser rings under. The first person has the one from before there was a team. */
+export const identityOf = (s: PhoneState, person: { short: string }) => (person.short === '0' ? s.identity! : `${s.identity}_${person.short}`)
+/** Lets the browser phone sign in for a while. Made here, so the key itself never leaves the server. */
+export function voiceToken(s: PhoneState, identity = s.identity, ttl = 3600) {
   const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
   const now = Math.floor(Date.now() / 1000)
   const unsigned = `${b64({ typ: 'JWT', alg: 'HS256', cty: 'twilio-fpa;v=1' })}.${b64({
     jti: `${s.keySid}-${randomUUID()}`, iss: s.keySid, sub: s.accountSid, iat: now, exp: now + ttl,
-    grants: { identity: s.identity, voice: { incoming: { allow: true }, outgoing: { application_sid: s.appSid } } },
+    grants: { identity, voice: { incoming: { allow: true }, outgoing: { application_sid: s.appSid } } },
   })}`
   return `${unsigned}.${createHmac('sha256', s.keySecret).update(unsigned).digest('base64url')}`
 }

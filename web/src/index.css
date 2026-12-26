@@ -142,6 +142,11 @@
 @keyframes scroll-fade-start { from { --fade-start: 0px; } to { --fade-start: 28px; } }
 @keyframes scroll-fade-end { from { --fade-end: 28px; } to { --fade-end: 0px; } }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+/* As many columns as fit, none of them narrower than this: cols-72 is 18rem. More room makes more of them. */
+@utility cols-* {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, --spacing(--value(integer))), 1fr));
+}
 @utility scroll-fade-b {
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade-end)), transparent);
   animation: scroll-fade-end linear both;
@@ -206,10 +211,10 @@
 .app .top-row { -webkit-app-region: drag; }
 /* Something else lies over it. */
 .app [inert] .top-row { -webkit-app-region: initial; }
-/* What comes later in the page wins, and the button that lies on this bar comes earlier. */
-.app aside[aria-label='Ask AI'] > .top-row::after { content: ''; position: absolute; top: 0; right: 0; width: calc(3rem + var(--room-right)); height: var(--top-h); pointer-events: none; -webkit-app-region: no-drag; }
+/* What comes later in the page wins, and the buttons that lie on this bar come earlier. */
+.app aside[aria-label='Ask AI'] > .top-row::after { content: ''; position: absolute; top: 0; right: 0; width: calc(1rem + var(--top-buttons) * 2rem + var(--room-right)); height: var(--top-h); pointer-events: none; -webkit-app-region: no-drag; }
 .app :is(.top-row, [data-slot='sheet-content']) :is(a, button, input, textarea, select, label, [role='button'], [contenteditable='true'], [tabindex='0']),
-.app :is([data-ask-button], [role='separator'], [role='dialog'], [role='alertdialog'], [role='region'][aria-label='Phone'], [data-slot='select-content'], [data-radix-popper-content-wrapper]) { -webkit-app-region: no-drag; }
+.app :is([data-top-buttons], [role='separator'], [role='dialog'], [role='alertdialog'], [role='region'][aria-label='Phone'], [data-slot='select-content'], [data-radix-popper-content-wrapper]) { -webkit-app-region: no-drag; }
 /* A click next to an open menu closes it, also up there. */
 .app body:has(> [data-radix-popper-content-wrapper] > :not([data-slot='tooltip-content'])) .top-row { -webkit-app-region: no-drag; }
 /* Goes along with the menu as it folds away. On a narrow window the menu is gone at once, and so is the room. */

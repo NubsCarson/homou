@@ -2,15 +2,22 @@ import { useQuery } from '@tanstack/react-query'
 import type { AgentTemplate, AgentView, AiRunView, AiStatus, ApprovalView, ToolInfo } from '@shared/ai'
 import type { ModelChoice } from '@shared/models'
 import type { AiStep, ContactView } from '@shared/types'
-import { api, ApiError, qs } from '@/lib/api'
-import { queryClient, useAccount, useConnections, usePref } from '@/lib/queries'
+import { api, ApiError, offline, qs } from '@/lib/api'
+import { queryClient, useAccount, useConnections, useMe, usePref } from '@/lib/queries'
 
 export const STATUS = ['ai', 'status']
 export const useAiStatus = () => useQuery({ queryKey: STATUS, queryFn: () => api.get<AiStatus>('/ai/status'), refetchOnMount: 'always' })
-/** Whether any AI is connected, whichever it is. Undefined while loading. */
+/** Whether AI can be connected and changed by whoever looks. Alone that is you. */
+export const useOwnsAi = () => { const me = useMe(); return !me || me.role === 'owner' }
+/** Whoever may not use AI sees none of it. */
+export const useMayAsk = () => useMe()?.rights.ai !== false
+/** With a team: why no AI works for whoever looks, although it may work for others. */
+export function useWhyOff() { const me = useMe(); return useQuery({ queryKey: STATUS, queryFn: () => api.get<AiStatus>('/ai/status'), enabled: !!me && !me.alone }).data?.why ?? null }
+/** Whether any AI works for whoever looks, whichever it is. Undefined while loading. */
 export const useAiConnected = () => useConnections().data?.ai.connected
 export const useTools = () => useQuery({ queryKey: ['ai', 'tools'], queryFn: () => api.get<ToolInfo[]>('/ai/tools') })
-export const useAgents = () => useQuery({ queryKey: ['agents', 'list'], queryFn: () => api.get<AgentView[]>('/ai/agents') })
+/** Only for whoever may use automations and agents. */
+export const useAgents = () => useQuery({ queryKey: ['agents', 'list'], queryFn: () => api.get<AgentView[]>('/ai/agents'), enabled: useMe()?.rights.automations !== false })
 export const useAgent = (id: string) => useQuery({ queryKey: ['agents', 'one', id], queryFn: () => api.get<AgentView>(`/ai/agents/${id}`), placeholderData: () => queryClient.getQueryData<AgentView[]>(['agents', 'list'])?.find(a => a.id === id) })
 export const useAgentTemplates = () => useQuery({ queryKey: ['agents', 'templates'], queryFn: () => api.get<AgentTemplate[]>('/ai/agents/templates') })
 export const useAgentRuns = (agentId: string) => useQuery({ queryKey: ['ai-runs', 'agent', agentId], queryFn: () => api.get<AiRunView[]>(`/ai/runs${qs({ agentId, limit: 200 })}`) })
@@ -38,14 +45,13 @@ export type ChatQuestion = { threadId: string | null; message: string; context?:
 type ChatEvents = { onStart: (ids: { runId: string; threadId: string }) => void; onText: (delta: string) => void; onStep: (step: AiStep) => void; /** AI takes the owner to a screen. */ onOpen?: (path: string) => void }
 /** Asks one question and reads the answer as it is written. */
 export async function streamChat(input: ChatQuestion, on: ChatEvents): Promise<AiRunView> {
-  const lost = () => new ApiError('The CRM is not running. Open it again from your computer.', 'offline')
-  const res = await fetch('/api/ai/chat', { method: 'POST', headers: { 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(input) }).catch(() => { throw lost() })
+  const res = await fetch('/api/ai/chat', { method: 'POST', headers: { 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(input) }).catch(() => { throw offline() })
   if (!res.ok || !res.body) { const json = await res.json().catch(() => null); throw new ApiError(json?.error ?? 'Something went wrong', json?.code ?? 'internal', json?.data) }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
   for (;;) {
-    const { value, done } = await reader.read().catch(() => { throw lost() })
-    if (done) throw lost()
+    const { value, done } = await reader.read().catch(() => { throw offline() })
+    if (done) throw offline()
     buffer += value
     const events = buffer.split('\n\n')
     buffer = events.pop()!

@@ -1,9 +1,10 @@
-import { and, eq, inArray, like, ne } from 'drizzle-orm'
+import { and, eq, inArray, like, ne, sql } from 'drizzle-orm'
 import type { z } from 'zod'
 import type { importRow } from '../../shared/inputs.ts'
+import type { Give } from '../../shared/team.ts'
 import type { Contact, ContactView, Tag } from '../../shared/types.ts'
-import { companies, contacts, db, messages } from '../db/index.ts'
-import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
+import { companies, contacts, db, messages, trash, withDeleted } from '../db/index.ts'
+import { asSeen, changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { missingTags, render } from '../lib/merge.ts'
 import { inParts } from '../lib/parts.ts'
@@ -11,15 +12,18 @@ import { formatPhone, normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 import { openings, zonesOf } from '../lib/their-time.ts'
 import { logActivity } from './activity.ts'
+import { adder, assign, chooser, tell } from './assign.ts'
 import { wrongNumbers } from './call-list.ts'
 import { companyRecord } from './companies.ts'
 import { consentFor, consentOf, heldBackAmong, noteConsent, phonesOf } from './consent.ts'
-import { buildContext, inWords } from './context.ts'
+import { buildContext, inWords, personRecord } from './context.ts'
 import { allContacts, clean, contactRecord, contactsById, contactStats, findOrCreateCompany, getContact, insertContacts, NO_STATS, setDnd, silentNumbers, updateContact, type ContactInput } from './contacts.ts'
 import { beginMany, endMany, writtenMany } from './many.ts'
+import { acting, alone, can, memberOf, noRight } from './members.ts'
 import { cancelScheduled, fillTags, sendMessage } from './messages.ts'
 import { blockedAs } from './never-email.ts'
 import { addTag, resolveTag } from './tags.ts'
+import { backForNow, catchUp } from './trash.ts'
 
 /** In the order asked for. */
 export function pickContacts(ids: string[]): ContactView[] {
@@ -56,26 +60,33 @@ function takeConsent(contactId: string, said: Texts) {
   else if (!info && !marketing && had.state === 'yes' && at > had.at) setDnd(contactId, { sms: true }, 'Did not agree to texts, says an imported file')
 }
 
-export type ImportResult = { added: string[]; updated: string[]; skipped: number; problems: { row: number; name: string; reason: string }[] }
+export type ImportResult = { added: string[]; updated: string[]; /** Were deleted and are here again, with everything there was. */ back: string[]; skipped: number; /** They belong to somebody whose contacts this person does not see, so nothing was changed. */ taken: number; problems: { row: number; name: string; reason: string }[] }
 /**
  * Adds or updates many people at once. Matches on email, then on phone unless the first names differ. Blank cells
- * never erase anything, and a second email or phone is kept as an extra one instead of replacing the first.
+ * never erase anything, and a second email or phone is kept as an extra one instead of replacing the first. Whoever was
+ * deleted comes back instead of being added a second time.
  */
-export function importContacts(input: { rows: (ContactInput & { texts?: Texts })[]; tags?: string[]; updateExisting?: boolean; source?: string }): ImportResult {
-  const out: ImportResult = { added: [], updated: [], skipped: 0, problems: [] }
+export function importContacts(input: { rows: (ContactInput & { texts?: Texts })[]; tags?: string[]; updateExisting?: boolean; source?: string; /** Whose the new ones are when the file does not say it. Left out, whoever imports them. */ whose?: () => string | null }): ImportResult {
+  const out: ImportResult = { added: [], updated: [], back: [], skipped: 0, taken: 0, problems: [] }
   // At this depth automations stay quiet, so an import never texts thousands of people.
   return runAs({ ...currentActor(), depth: 99 }, () => db.transaction(() => {
     const owner = new Map<string, string>()
     const claim = (id: string, addresses: (string | null | undefined)[]) => { for (const a of addresses) if (a && !owner.has(a)) owner.set(a, id) }
-    const firstNames = new Map<string, string>()
-    for (const c of db.select({ id: contacts.id, firstName: contacts.firstName, email: contacts.email, phone: contacts.phone, additionalEmails: contacts.additionalEmails, additionalPhones: contacts.additionalPhones }).from(contacts).all()) { firstNames.set(c.id, c.firstName); claim(c.id, [c.email, c.phone, ...c.additionalEmails, ...c.additionalPhones]) }
+    const firstNames = new Map<string, string>(), away = new Set(db.select({ id: trash.id }).from(trash).all().map(t => t.id))
+    // Whoever is here comes first, should somebody deleted have the same address.
+    const everybody = withDeleted(() => db.select({ id: contacts.id, firstName: contacts.firstName, email: contacts.email, phone: contacts.phone, additionalEmails: contacts.additionalEmails, additionalPhones: contacts.additionalPhones }).from(contacts).all())
+    for (const c of away.size ? everybody.toSorted((a, b) => Number(away.has(a.id)) - Number(away.has(b.id))) : everybody) { firstNames.set(c.id, c.firstName); claim(c.id, [c.email, c.phone, ...c.additionalEmails, ...c.additionalPhones]) }
     // A file names the same few tags and companies over and over.
     const once = <T>(find: (name: string) => T) => { const known = new Map<string, T>(); return (name: string) => { const key = name.trim().toLowerCase(); if (!known.has(key)) known.set(key, find(name.trim())); return known.get(key)! } }
     const tagOf = once(resolveTag), companyOf = once(findOrCreateCompany)
     // New people are put in together. Someone further down who turns out to be one of them needs them to be there.
     const fresh: { id: string; values: Partial<Contact>; tags: Tag[] }[] = [], waiting = new Set<string>()
     const putIn = () => { insertContacts(fresh.splice(0)); waiting.clear() }
-    const person = (id: string) => { if (waiting.has(id)) putIn(); return getContact(id) }
+    // An address finds everybody. Who belongs to a colleague is left alone, and not named.
+    const { eyes } = currentActor(), hidden = eyes && eyes.sees !== 'all' ? (() => { const theirs = asSeen(() => new Set(withDeleted(() => db.select({ id: contacts.id }).from(contacts).all()).map(c => c.id))), gone = asSeen(() => new Set(db.select({ id: trash.id }).from(trash).all().map(t => t.id))); return (id: string) => firstNames.has(id) && !added.has(id) && (!theirs.has(id) || (away.has(id) && !gone.has(id))) })() : () => false
+    const added = new Set<string>(), gives = new Map<string, string[]>()
+    const person = (id: string) => { if (waiting.has(id)) putIn(); return withDeleted(() => getContact(id)) }
+    const nameOf = (id: string) => (hidden(id) ? 'somebody in your team' : `${person(id).name}${away.has(id) ? ', who is deleted' : ''}`)
 
     const asked: [id: string, said: Texts][] = []
     input.rows.forEach(({ texts, ...raw }, i) => {
@@ -95,12 +106,12 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
       const byEmail = whose(emails), known = whose(phones)
       // An office or a family often shares one number. Two people must not become one because of it.
       const byPhone = known && known !== byEmail && !sameName(row, firstNames.get(known)!) ? undefined : known
-      if (byEmail && byPhone && byEmail !== byPhone) return problem(`The email belongs to ${person(byEmail).name} but the phone belongs to ${person(byPhone).name}. Nothing was changed`)
+      if (byEmail && byPhone && byEmail !== byPhone) return problem(`The email belongs to ${nameOf(byEmail)} but the phone belongs to ${nameOf(byPhone)}. Nothing was changed`)
       const match = byEmail ?? byPhone
       const free = (addresses: string[]) => addresses.filter(a => {
         const other = owner.get(a)
         if (!other || other === match) return true
-        problem(`${a.startsWith('+') ? formatPhone(a) : a} already belongs to ${person(other).name}, so it was left out`)
+        problem(`${a.startsWith('+') ? formatPhone(a) : a} already belongs to ${nameOf(other)}, so it was left out`)
       })
       const tags = [...rowTags, ...(input.tags ?? [])].filter(t => t.trim())
       if (!match) {
@@ -108,7 +119,8 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
         if (!values.name && !values.firstName && !values.lastName && !email && !phone) return problem('No name, email or phone number')
         const id = crypto.randomUUID(), { companyName, ...rest } = values
         const cleaned = clean(rest)
-        fresh.push({ id, values: { source: input.source, ...(companyName?.trim() ? { companyId: companyOf(companyName) } : {}), ...cleaned, email, additionalEmails, phone, additionalPhones }, tags: tags.map(tagOf) })
+        added.add(id)
+        fresh.push({ id, values: { source: input.source, ...(companyName?.trim() ? { companyId: companyOf(companyName) } : {}), ...cleaned, assignedId: cleaned.assignedId ?? (input.whose ? input.whose() : adder()), email, additionalEmails, phone, additionalPhones }, tags: tags.map(tagOf) })
         waiting.add(id)
         firstNames.set(id, cleaned.firstName ?? '')
         claim(id, [email, ...additionalEmails, phone, ...additionalPhones])
@@ -116,7 +128,10 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
         if (texts) asked.push([id, texts])
         return
       }
-      if (!input.updateExisting) { out.skipped++; return }
+      if (hidden(match)) { out.taken++; return }
+      const back = away.delete(match)
+      if (back) { backForNow(match); out.back.push(match) }
+      if (!input.updateExisting) { if (!back) out.skipped++; return }
       const before = person(match)
       try {
         db.transaction(() => {
@@ -124,7 +139,9 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
           if (values.name && !/\s/.test(values.name.trim()) && !values.firstName && !values.lastName) { values.firstName = values.name.trim(); delete values.name }
           const all = (...addresses: (string | null)[]) => [...new Set(addresses.filter(a => a != null))]
           const [email = null, ...additionalEmails] = all(before.email, ...before.additionalEmails, ...free(emails)), [phone = null, ...additionalPhones] = all(before.phone, ...before.additionalPhones, ...free(phones))
-          firstNames.set(match, updateContact(match, { ...values, ...(values.dnd && { dnd: { ...before.dnd, ...values.dnd } }), email, additionalEmails, phone, additionalPhones }).firstName)
+          const { assignedId, ...rest } = values
+          if (assignedId && assignedId !== before.assignedId) gives.set(assignedId, [...gives.get(assignedId) ?? [], match])
+          firstNames.set(match, updateContact(match, { ...rest, ...(values.dnd && { dnd: { ...before.dnd, ...values.dnd } }), email, additionalEmails, phone, additionalPhones }).firstName)
           for (const t of tags) addTag(match, t)
           claim(match, [email, ...additionalEmails, phone, ...additionalPhones])
           out.updated.push(match)
@@ -136,6 +153,8 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
       }
     })
     putIn()
+    for (const [id, ids] of gives) assign({ what: 'contacts', ids, to: { kind: 'member', id } })
+    if (out.back.length) catchUp(out.back)
     for (const [id, said] of asked) takeConsent(id, said)
     out.updated = [...new Set(out.updated)]
     return out
@@ -143,9 +162,14 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
 }
 
 /** The same for a file with tens of thousands of people. The row numbers stay those of the whole file. */
-export async function importMany(input: Parameters<typeof importContacts>[0]): Promise<ImportResult> {
-  const parts = await inParts(input.rows, 500, (rows, from) => { const r = importContacts({ ...input, rows }); return { ...r, problems: r.problems.map(p => ({ ...p, row: p.row + from })) } })
-  return { added: parts.flatMap(p => p.added), updated: [...new Set(parts.flatMap(p => p.updated))], skipped: parts.reduce((n, p) => n + p.skipped, 0), problems: parts.flatMap(p => p.problems) }
+export async function importMany({ to, ...input }: Omit<Parameters<typeof importContacts>[0], 'whose'> & { /** Whose the new ones are when the file does not say it. */ to?: Give }): Promise<ImportResult> {
+  const me = acting(), choose = to && !alone() ? chooser(to) : null
+  if (me && to && !(to.kind === 'member' && to.id === me.id) && !can(me, 'give')) throw noRight('give')
+  const parts = await inParts(input.rows, 500, (rows, from) => { const r = importContacts({ ...input, rows, ...(choose && { whose: () => choose({ contactId: null, opportunityId: null }) ?? null }) }); return { ...r, problems: r.problems.map(p => ({ ...p, row: p.row + from })) } })
+  // One line in the bell of each, however many they got.
+  const added = parts.flatMap(p => p.added)
+  if (me) for (const [id, some] of Map.groupBy(db.select({ id: contacts.id, to: contacts.assignedId }).from(contacts).where(sql`${contacts.id} in (select value from json_each(${JSON.stringify(added)}))`).all(), c => c.to)) if (id && id !== me.id) tell(id, some.map(c => ({ what: 'contacts', id: c.id, contactId: c.id })))
+  return { added, back: parts.flatMap(p => p.back), updated: [...new Set(parts.flatMap(p => p.updated))], skipped: parts.reduce((n, p) => n + p.skipped, 0), taken: parts.reduce((n, p) => n + p.taken, 0), problems: parts.flatMap(p => p.problems) }
 }
 
 /** Moves people from one type to another, such as cold leads to leads. Anyone of a third type stays what they are. Returns who changed, so it can be undone exactly. */
@@ -203,7 +227,8 @@ export function dismissDuplicates(ids: string[], back = false) {
 /** buildContext for each of them. What they share is worked out once, or a message to thousands would be checked for seconds after every word. */
 function* contextsOf(people: ContactView[]) {
   const shared = buildContext(), stats = contactStats(people.map(c => c.id)), firms = new Map(db.select().from(companies).all().map(c => [c.id, c]))
-  for (const c of people) { const firm = firms.get(c.companyId ?? ''); yield { ...shared, contact: contactRecord(c, stats.get(c.id) ?? NO_STATS), company: firm ? companyRecord(firm) : {} } }
+  const team = !alone(), persons = new Map<string | null, Record<string, unknown>>(), person = (id: string | null) => persons.get(id) ?? persons.set(id, personRecord(memberOf(id))).get(id)!
+  for (const c of people) { const firm = firms.get(c.companyId ?? ''); yield { ...shared, ...(team && { assigned: person(c.assignedId) }), contact: contactRecord(c, stats.get(c.id) ?? NO_STATS), company: firm ? companyRecord(firm) : {} } }
 }
 export type ManyMessage = { ids: string[]; channel: 'sms' | 'email'; subject?: string; body: string; html?: string; /** Your numbers the texts go out from. */ fromNumbers?: string[]; /** The text offers something, and is no reminder or answer. */ offer?: boolean }
 /** Said once to everybody, unless you say it in your own words. */
@@ -299,6 +324,7 @@ async function writeMany(id: string, input: ManyMessage): Promise<Written> {
 /** Stops the ones that have not gone out yet. */
 export function stopMany(messageIds: string[]) {
   let stopped = 0
-  for (const id of messageIds) try { cancelScheduled(id); stopped++ } catch { /* already sent */ }
+  // Also for somebody who was deleted, or it would go out after all once they are back.
+  withDeleted(() => { for (const id of messageIds) try { cancelScheduled(id); stopped++ } catch { /* already sent */ } })
   return stopped
 }

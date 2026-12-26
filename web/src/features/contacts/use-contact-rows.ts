@@ -23,5 +23,5 @@ function useRows<T extends { id: string }>(topic: 'contacts' | 'companies', { so
   const rowAt = useCallback((i: number) => byId.get(ids[i]), [byId, ids])
   return { ids, total, rowAt, onRange, head }
 }
-export const useContactRows = (q: { search?: string; filters?: ConditionGroup; sort: ListSort; companyId?: string; cold?: 'only' }) => useRows<ContactView>('contacts', q)
-export const useCompanyRows = (q: { search?: string; sort: ListSort; cold?: boolean }) => useRows<CompanyView>('companies', q)
+export const useContactRows = (q: { search?: string; filters?: ConditionGroup; sort: ListSort; companyId?: string; cold?: 'only'; who?: string }) => useRows<ContactView>('contacts', q)
+export const useCompanyRows = (q: { search?: string; sort: ListSort; cold?: boolean; who?: string }) => useRows<CompanyView>('companies', q)

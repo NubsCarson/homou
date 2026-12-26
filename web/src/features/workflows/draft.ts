@@ -1,10 +1,14 @@
+import type { Stale } from '@shared/team'
 import type { Workflow, WorkflowGraph } from '@shared/types'
 
-export type Patch = { graph?: WorkflowGraph; name?: string }
+/** `openedAt`: what the steps looked like here before these changes. */
+export type Patch = { graph?: WorkflowGraph; name?: string; openedAt?: number }
 export type DraftState = {
   graph: WorkflowGraph; name: string
   save: 'saved' | 'saving' | 'failed'
   canUndo: boolean; canRedo: boolean
+  /** A teammate saved the steps meanwhile. Nothing is saved from here until somebody says what counts. */
+  stale?: Stale
 }
 /** `LONGEST`: someone who keeps typing is saved in between, so the preview keeps up. */
 const WAIT = 400, LONGEST = 1200, MERGE = 1500, KEEP = 100
@@ -73,17 +77,21 @@ export class Draft {
     clearTimeout(this.timer)
     if (this.busy) { await this.busy.catch(() => {}); return this.flush() }
     if (!Object.keys(this.pending).length) return
+    if (this.state.stale) throw new Error(`${this.state.stale.by} changed the steps. Say first which ones count.`)
     const patch = this.pending
     this.pending = {}
-    this.busy = this.send(patch).then(w => { this.savedAt = w.updatedAt })
+    this.busy = this.send(patch.graph ? { ...patch, openedAt: this.savedAt } : patch).then(w => { this.savedAt = w.updatedAt })
     try { await this.busy } catch (err) {
       this.pending = { ...patch, ...this.pending }
-      this.set({ save: 'failed' })
+      const { code, data } = err as { code?: string; data?: Stale }
+      this.set({ save: 'failed', ...(code === 'stale' && { stale: data }) })
       throw err
     } finally { this.busy = null }
     if (Object.keys(this.pending).length) return this.flush()
     this.set({ save: 'saved' })
   }
+  /** What a teammate made of it counts. What was here can still be brought back with Undo. */
+  take(w: Workflow) { clearTimeout(this.timer); this.pending = {}; this.savedAt = 0; this.set({ stale: undefined, save: 'saved' }); this.adopt(w) }
   /** Something else changed it, such as another tab. What is being typed here always wins. */
   adopt(w: Workflow) {
     if (this.unsaved || w.updatedAt <= this.savedAt) return

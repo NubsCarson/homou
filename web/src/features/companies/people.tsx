@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { rememberList } from '@/features/contacts/list-memory'
 import { usePhone } from '@/features/phone/phone-provider'
+import { useMay } from '@/features/records/assign'
 import { useSheet } from '@/features/records/sheets'
 import { useWriteTo } from '@/features/tasks/contact-actions'
 import { AddPeopleDialog } from '@/features/workflows/add-people'
@@ -17,7 +18,7 @@ import { phoneText } from '@/lib/format'
 
 /** Everyone at one company. A click opens them, with the arrows going through the others. */
 export function CompanyPeople({ company }: { company: CompanyView }) {
-  const { call } = usePhone(), { open, add } = useSheet(), write = useWriteTo(), [joining, setJoining] = useState(false)
+  const { call } = usePhone(), { open, add } = useSheet(), write = useWriteTo(), [joining, setJoining] = useState(false), may = useMay()
   const { data, isPending } = useQuery({ queryKey: ['contacts', 'company', company.id], queryFn: () => api.post<{ rows: ContactView[]; ids: string[] }>('/contacts/query', { companyId: company.id, sort: 'name', dir: 'asc', limit: 500 }) })
   const ids = useMemo(() => data?.ids ?? [], [data])
   useEffect(() => { if (ids.length) rememberList({ url: `/companies/${company.id}`, name: company.name, ids }) }, [ids, company.id, company.name])
@@ -49,9 +50,9 @@ export function CompanyPeople({ company }: { company: CompanyView }) {
           if (!id || c?.companyId === company.id) return
           link(id, company.id)
           if (c?.companyId) toast(`${c.name} moved here from ${c.companyName}`, { action: { label: 'Undo', onClick: () => link(id, c.companyId) } })
-        }} placeholder="Add someone from your contacts" allowCreate={false} className="w-auto min-w-0 flex-1 basis-56" />
+        }} placeholder="Add someone from your contacts" allowCreate={false} className="w-auto max-w-md min-w-0 flex-1 basis-56" />
         <Button variant="outline" onClick={() => add('contact', { companyId: company.id, companyName: company.name })}><Plus />New person</Button>
-        {ids.length > 0 && <Button variant="ghost" className="text-muted-foreground" onClick={() => setJoining(true)}><Zap />Add {ids.length === 1 ? 'to automation' : `all ${ids.length} to automation`}</Button>}
+        {ids.length > 0 && may('bulk') && <Button variant="ghost" className="text-muted-foreground" onClick={() => setJoining(true)}><Zap />Add {ids.length === 1 ? 'to automation' : `all ${ids.length} to automation`}</Button>}
       </div>
       <AddPeopleDialog contactIds={ids} open={joining} onOpenChange={setJoining} />
     </div>

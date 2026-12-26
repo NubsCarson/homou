@@ -19,7 +19,7 @@ const { addPeople, createCampaign, launchCampaign, summaryOf } = store
 /** The whole way, with nothing replaced but Google itself: the emails that leave, what mail apps read in them, and the answers that come back. */
 vi.mock('../server/services/mail-domains.ts', () => ({ lookUp: async () => true }))
 const fake = await new FakeGoogle().start(), ann = fake.add('ann@work-one.test'), bob = fake.add('bob@work-two.test')
-const json = async (method: string, path: string, body?: unknown) => (await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as Promise<any>
+const json = async (method: string, path: string, body?: unknown) => (await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })).json() as Promise<any>
 const go = async (ms: number) => { vi.setSystemTime(ms); await tick() }
 /** A look every minute. Any longer in between and it takes the computer for asleep, and with Google connected it first gives answers a moment to come in. */
 const run = async (until: number, every = MIN) => { while (Date.now() < until) await go(Math.min(until, Date.now() + every)) }

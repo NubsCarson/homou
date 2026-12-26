@@ -1,8 +1,9 @@
 import { ClipboardPaste } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import type { WorkflowTrigger } from '@shared/types'
-import { newTrigger, STEPS, stepDef, triggerDef, TRIGGERS, type StepDef, type TriggerDef } from '@shared/workflows'
+import type { WorkflowStep, WorkflowTrigger } from '@shared/types'
+import { newTrigger, STEPS, stepDef, TEAM_STEPS, TEAM_TRIGGERS, triggerDef, TRIGGERS, type StepDef, type TriggerDef } from '@shared/workflows'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
+import { useTeam } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { copiedStep, mostUsed, useWorkflows } from './data'
 import { stepName } from './graph'
@@ -19,6 +20,13 @@ export const triggerFor = (type: string) => (type === CALL_RESULT ? { ...newTrig
 const STEP_MENU: StepDef[] = STEPS.flatMap(s => (s.type === 'create_task' ? [{ ...s, type: CALL_TASK, label: 'Call task', description: CALL_TASK_DOES, icon: 'phone' }, s] : s.type === 'if_else' ? [s, { ...s, type: ASK_OPENED, label: 'Did they open an email?', description: 'One path for yes, one for no', icon: 'mail-open' }] : [s]))
 const TRIGGER_MENU: TriggerDef[] = TRIGGERS.filter(t => !t.hidden).flatMap(t => (t.type === 'call_ended' ? [t, { ...t, type: CALL_RESULT, label: 'Call result', description: 'When you say how a call went, like Meeting booked', icon: 'phone-call' }] : [t]))
 
+/** "Wait for reply", for a teammate. */
+export const WAIT_TEAMMATE = 'wait_teammate'
+const WAIT_DOES = 'Pause until a teammate texts, emails or calls them, or time runs out', TELL_DOES = 'Tell teammates in the CRM and by email'
+/** What a step does, where it says something else with a team. */
+export const teamSays = (s: WorkflowStep, team: boolean) => (s.type === 'create_task' && s.config.type === 'call' && team ? 'Puts them on the list of calls under Tasks' : s.type === 'wait_reply' && s.config.from === 'teammate' ? WAIT_DOES : s.type === 'notify_me' && s.config.to ? TELL_DOES : undefined)
+const TEAM_MENU: StepDef[] = STEP_MENU.flatMap(s => (s.type === 'notify_me' ? [{ ...s, label: 'Notify', description: TELL_DOES }] : s.type === 'wait_reply' ? [s, { ...s, type: WAIT_TEAMMATE, label: 'Wait for a teammate', description: WAIT_DOES, icon: 'user-check' }] : s.type === 'delete_contact' ? [s, ...TEAM_STEPS] : [s]))
+
 /** A trigger by the name it was picked under. */
 export const nameOfTrigger = (t: WorkflowTrigger) => (t.type === 'call_ended' && t.config.status === 'picked' ? TRIGGER_MENU.find(d => d.type === CALL_RESULT) : triggerDef(t.type))
 
@@ -34,7 +42,8 @@ function Choice({ def, prefix = '', onPick }: { def: StepDef | TriggerDef; prefi
 }
 /** Other words people know these by. */
 const ALSO: Record<string, string> = {
-  send_sms: 'sms message', notify_me: 'alert notification', wait: 'delay pause sleep', if_else: 'condition branch', split: 'a/b test', ai_decide: 'classify intent branch', ai_extract: 'parse', ask_opened: 'opens tracking if else yes no', create_opportunity: 'deal', move_opportunity: 'deal stage', opportunity_status: 'deal opportunity',
+  assign: 'owner round robin assigned user share distribute remove unassign', followers: 'follow add remove contact', assigned_changed: 'owner assigned user', teammate_answered: 'reply response staff', wait_teammate: 'response time sla reply',
+  send_sms: 'sms message', notify_me: 'internal notification alert', wait: 'delay pause sleep', if_else: 'condition branch', split: 'a/b test', ai_decide: 'classify intent branch', ai_extract: 'parse', ask_opened: 'opens tracking if else yes no', create_opportunity: 'deal', move_opportunity: 'deal stage', opportunity_status: 'deal opportunity',
   update_fields: 'edit contact', set_value: 'math number text date', webhook: 'http api zapier', customer_replied: 'reply message received inbound text email sms', call_ended: 'missed call voicemail', call_task: 'phone dial ring manual', call_result: 'disposition outcome answered booked interested', wait_call: 'disposition outcome result answered phone', status_changed: 'opportunity deal status', stale_opportunity: 'deal stale', opportunity_created: 'deal', stage_changed: 'deal pipeline', manual: 'by hand', schedule: 'daily weekly time',
 }
 /** Names that start with what was typed come first, then other words in the name, then the rest. */
@@ -59,7 +68,7 @@ function Picker({ placeholder, defs, top, onPick, onPaste }: { placeholder: stri
         {typed ? (found.length ? <CommandGroup>{found.map(d => <Choice key={d.type} def={d} onPick={onPick} />)}</CommandGroup> : <CommandEmpty>Nothing found</CommandEmpty>) : (
           <>
             {copied && <CommandGroup><CommandItem value="paste" onSelect={onPaste}><ClipboardPaste /><span className="truncate">Paste "{stepName(copied)}"</span></CommandItem></CommandGroup>}
-            {top && <CommandGroup heading="Most used">{top.map(t => <Choice key={t} def={stepDef(t)!} prefix="top_" onPick={onPick} />)}</CommandGroup>}
+            {top && <CommandGroup heading="Most used">{top.map(t => <Choice key={t} def={defs.find(d => d.type === t) ?? stepDef(t)!} prefix="top_" onPick={onPick} />)}</CommandGroup>}
             {[...groups].map(([name, items]) => <CommandGroup key={name} heading={name}>{items.map(d => <Choice key={d.type} def={d} onPick={onPick} />)}</CommandGroup>)}
           </>
         )}
@@ -68,8 +77,8 @@ function Picker({ placeholder, defs, top, onPick, onPaste }: { placeholder: stri
   )
 }
 export function StepPicker({ onPick, onPaste, leaveOut }: { onPick: (type: string) => void; onPaste: () => void; leaveOut: string[] }) {
-  const { data } = useWorkflows()
+  const { data } = useWorkflows(), menu = useTeam().length ? TEAM_MENU : STEP_MENU
   const top = useMemo(() => mostUsed((data ?? []).map(w => w.draft)), [data])
-  return <Picker placeholder="Find a step" defs={STEP_MENU.filter(s => !leaveOut.includes(s.type))} top={top} onPick={onPick} onPaste={onPaste} />
+  return <Picker placeholder="Find a step" defs={menu.filter(s => !leaveOut.includes(s.type))} top={top} onPick={onPick} onPaste={onPaste} />
 }
-export const TriggerPicker = ({ onPick }: { onPick: (type: string) => void }) => <Picker placeholder="Find what starts it" defs={TRIGGER_MENU} onPick={onPick} />
+export function TriggerPicker({ onPick }: { onPick: (type: string) => void }) { const team = useTeam().length > 0; return <Picker placeholder="Find what starts it" defs={team ? [...TRIGGER_MENU, ...TEAM_TRIGGERS] : TRIGGER_MENU} onPick={onPick} /> }

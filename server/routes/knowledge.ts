@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { body } from '../lib/http.ts'
+import { note } from '../services/audit.ts'
 import { connectGithub, disconnectGithub, githubStatus, listFolders, listRepos } from '../providers/github.ts'
 import { addKnowledge, getPage, knowledgeInput, listKnowledge, listPages, removeKnowledge, saveKnowledge, searchKnowledge, syncKnowledge } from '../services/knowledge.ts'
 
@@ -16,8 +17,8 @@ knowledgeRoutes.get('/search', c => {
 })
 
 knowledgeRoutes.get('/github', c => c.json(githubStatus()))
-knowledgeRoutes.post('/github/connect', async c => c.json(await connectGithub(await body(c, z.discriminatedUnion('mode', [z.object({ mode: z.literal('mac') }), z.object({ mode: z.literal('token'), token: z.string().trim().min(1).max(500) })])))))
-knowledgeRoutes.post('/github/disconnect', c => c.json(disconnectGithub()))
+knowledgeRoutes.post('/github/connect', async c => { const now = await connectGithub(await body(c, z.discriminatedUnion('mode', [z.object({ mode: z.literal('mac') }), z.object({ mode: z.literal('token'), token: z.string().trim().min(1).max(500) })]))); note('connected', { detail: { name: 'GitHub' } }); return c.json(now) })
+knowledgeRoutes.post('/github/disconnect', c => { note('disconnected', { detail: { name: 'GitHub' } }); return c.json(disconnectGithub()) })
 knowledgeRoutes.get('/github/repos', async c => c.json(await listRepos(c.req.query('search'))))
 knowledgeRoutes.get('/github/folders', async c => c.json(await listFolders(c.req.query('repo') ?? '')))
 

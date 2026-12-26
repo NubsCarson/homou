@@ -164,7 +164,7 @@ describe('booking', () => {
   it('fills in the title, place and notes for a person, and leaves blocked time plain', () => {
     const cal = make({ name: 'Intro call', locationType: 'phone', notesTemplate: 'Email: {{contact.email}}' })
     expect(bookAppointment({ calendarId: cal.id, contactId: person, startAt: ny('2027-01-05T09:00') })).toMatchObject({ title: 'Intro call with Cal Person', location: 'Phone call', notes: 'Email: cal@example.com', status: 'confirmed', contactName: 'Cal Person' })
-    expect(bookAppointment({ calendarId: cal.id, startAt: ny('2027-01-05T10:00') })).toMatchObject({ title: 'Intro call', location: null, notes: null })
+    expect(bookAppointment({ calendarId: cal.id, startAt: ny('2027-01-05T10:00') })).toMatchObject({ title: 'Intro call', location: '', notes: null })
   })
   it('keeps the length when only the start moves, and says so once', async () => {
     const a = bookAppointment({ calendarId: make().id, contactId: person, startAt: ny('2027-01-05T10:00') })
@@ -290,7 +290,7 @@ describe('appointment types', () => {
     expect(() => updateCalendar(cal.id, { availability: { mon: [{ start: '17:00', end: '09:00' }] } })).toThrow(/after the start/)
   })
   it('says what is wrong in words, and offers nothing later than Google is read', async () => {
-    const cal = make(), patch = async (body: unknown) => (await app.request(`http://localhost:4747/api/calendars/${cal.id}`, { method: 'PATCH', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) })).json() as Promise<any>
+    const cal = make(), patch = async (body: unknown) => (await app.request(`http://localhost:4747/api/calendars/${cal.id}`, { method: 'PATCH', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }, { door: 'home' })).json() as Promise<any>
     expect((await patch({ booking: { redirectUrl: 'https://not an address' } })).error).toBe('This does not look like a web address')
     expect((await patch({ durationMin: 2 })).error).toMatch(/^durationMin: /)
     expect((await patch({ maxDaysAhead: 366 })).error).toMatch(/^maxDaysAhead: /)
@@ -299,13 +299,13 @@ describe('appointment types', () => {
     expect(freeSlots(cal.id, Date.now() + 364 * DAY, Date.now() + 700 * DAY).at(-1)).toBeLessThanOrEqual(Date.now() + 365 * DAY)
   })
   it('saves rules through the API and checks them', async () => {
-    const req = (method: string, body?: unknown) => app.request('http://localhost:4747/api/calendars/rules', { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+    const req = (method: string, body?: unknown) => app.request('http://localhost:4747/api/calendars/rules', { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
     const cal = make()
     expect((await req('PATCH', { daysOff: [{ from: 'tomorrow', to: '2027-01-01' }] })).status).toBe(400)
     expect((await req('PATCH', { daysOff: [{ from: '2027-01-08', to: '2027-01-02' }] })).status).toBe(400)
     expect((await req('PATCH', { defaultId: 'nope' })).status).toBe(404)
     expect((await req('PATCH', { daysOff: [{ from: '2027-01-02', to: '2027-01-08' }], dailyLimits: { [cal.id]: 4 } })).status).toBe(200)
-    expect(await (await req('GET')).json()).toEqual({ daysOff: [{ from: '2027-01-02', to: '2027-01-08' }], dailyLimits: { [cal.id]: 4 } })
+    expect(await (await req('GET')).json()).toEqual({ daysOff: [{ from: '2027-01-02', to: '2027-01-08' }], dailyLimits: { [cal.id]: 4 }, listPage: false })
   })
 })
 

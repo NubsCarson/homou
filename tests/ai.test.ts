@@ -51,7 +51,7 @@ const phone = () => `+1415666${String(2000 + ++n)}`
 const person = (name = 'Maya Chen') => createContact({ name, phone: phone(), email: `p${++n}@example.com` })
 const texts = (contactId: string) => listMessages({ contactId }).filter(m => m.direction === 'out').map(m => m.body)
 const hears = (c: { phone: string | null }, body: string) => receiveMessage({ channel: 'sms', from: c.phone!, body, provider: 'twilio', providerId: `SM${++n}` })
-const req = (method: string, url: string, body?: unknown) => app.request(`http://localhost:4747/api/ai${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, url: string, body?: unknown) => app.request(`http://localhost:4747/api/ai${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 
 /** Stands in for Claude. `use` calls a tool the way Claude would, and says when it was not offered. */
 type Script = (req: ModelRequest, use: (name: string, args?: Record<string, unknown>) => Promise<string>) => Promise<string | object> | string | object
@@ -132,7 +132,8 @@ describe('the sign-in never reads files on this computer', () => {
     const env = childEnv
     childEnv = { ...env, ANTHROPIC_API_KEY: undefined, CLAUDE_CONFIG_DIR: path.join(dir, 'nobody') }
     try {
-      expect(await signedIn()).toBe(false)
+      // Which of the two it is depends on this computer.
+      expect(['out', 'missing']).toContain(await signedIn())
       await expect(send()).rejects.toMatchObject({ code: 'signin' })
       expect(sent).toEqual([])
     } finally { childEnv = env }
@@ -339,7 +340,7 @@ describe('approvals', () => {
     claude(async (_, use) => { await use('send_sms', { contactId: c.id, body: 'Hi' }); return 'Asked' })
     const r = await start(agent({ send_sms: 'ask' }), null)
     expect(run(r.id).status).toBe('needs_approval')
-    const res = await app.request('http://localhost:4747/api/contacts/delete', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ ids: [c.id] }) })
+    const res = await app.request('http://localhost:4747/api/contacts/delete', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ ids: [c.id] }) }, { door: 'home' })
     expect(res.status).toBe(200)
     await eventsSettled()
     expect(run(r.id).status).toBe('done')

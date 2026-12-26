@@ -17,8 +17,12 @@ export default {
   // Nothing else from this folder, and never "data".
   files: [
     'desktop/**', '!desktop/{build.ts,download.mjs,entitlements.plist}', 'server/**', 'shared/**', 'cloud/**', 'dist/**', 'package.json',
+    // What goes online with "Host it on Cloudflare", ready-made by scripts/build-cloudflare.mjs.
+    'host/cloudflare/out/**',
     // The database comes ready-made for every system, and each app gets the one it needs. `${platform}` would be the system it is built on.
     '!node_modules/better-sqlite3/{deps,src,binding.gyp}', '!node_modules/better-sqlite3/prebuilds/*', 'node_modules/better-sqlite3/prebuilds/${env.CRM_SYSTEM}-${arch}.node',
+    // What goes online with "Host it on Vercel" is this same program, on Linux (server/host/program.ts).
+    'host/vercel/**', 'node_modules/better-sqlite3/prebuilds/linux-x64.node',
     // Claude Code is not ours to hand out. The app uses the one on the computer (server/ai/claude-code.ts).
     '!node_modules/@anthropic-ai/claude-agent-sdk-*/**',
   ],

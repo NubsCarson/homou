@@ -2,12 +2,15 @@ import { ArrowUpRight, Bot, Building2, Flag, KanbanSquare, Repeat, StickyNote, U
 import { memo, use, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import TextareaAutosize from 'react-textarea-autosize'
+import { FIRST_ID } from '@shared/team'
 import type { ContactView, TaskView } from '@shared/types'
 import { ContactSearch } from '@/components/app/contact'
+import { PersonAvatar, PersonName, PersonPicker, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { RecordColumn } from '@/features/contacts/record-table'
+import { AssignPicker, useMay } from '@/features/records/assign'
 import type { useSheet } from '@/features/records/sheets'
 import { dayLabel } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -98,6 +101,21 @@ export const ContactCell = memo(function ContactCell({ task, within, sheet }: Ce
     </div>
   )
 })
+
+/** Whose task it is. In a new row it is yours until you pick somebody, or type @ and a name. */
+export const AssignedCell = memo(function AssignedCell({ task }: CellProps) {
+  const { t, draft } = useLive(task), { by } = usePeople(), may = useMay()('give')
+  const face = <button type="button" aria-label={`Assigned to: ${by(t.assignedId)?.name ?? 'nobody'}. Change`} disabled={!may && t.assignedId !== null} className={CELL}><PersonName id={t.assignedId} empty={<span className={HINT}>Assign</span>} /></button>
+  if (draft) return may ? <PersonPicker value={t.assignedId} onChange={assignedId => draft.set({ assignedId })}>{face}</PersonPicker> : face
+  return may || t.assignedId === null ? <AssignPicker things={{ what: 'tasks', ids: [t.id], name: t.title, about: t.contactName }} value={t.assignedId} name={`row:${t.id}`}>{face}</AssignPicker> : face
+})
+/** Who gave it to you, when it was not yourself. In the list of a record also whose it is, when it is not yours. */
+function Whose({ task: t, face }: { task: TaskView; face?: boolean }) {
+  const { team, me, by, callIt } = usePeople(), from = t.memberId ?? FIRST_ID
+  if (!team.length) return null
+  if (t.assignedId === me.id) return t.source === 'me' && from !== me.id && by(from) ? <span className="mr-1 shrink-0 text-xs text-muted-foreground">From {callIt(from)}</span> : null
+  return face && by(t.assignedId) ? <PersonAvatar id={t.assignedId} alone className="mr-1 size-4" /> : null
+}
 
 export const DueCell = memo(function DueCell({ task }: CellProps) {
   const { t, draft, save } = useLive(task)
@@ -190,6 +208,7 @@ export const MainCell = memo(function MainCell({ task, within, sheet }: CellProp
     <div className="relative flex min-w-0 items-center gap-2 pl-px">
       <TaskCheck task={task} ticked={ticked} onTick={tick} />
       <TitleCell task={task} struck={ticked} />
+      <Whose task={task} face={!!within} />
       {/* The Tasks page has a column for them. */}
       {within && task.description && <span title={task.description} className="mr-1 shrink-0"><StickyNote className="size-3 text-muted-foreground" aria-label="Has notes" /></span>}
       {task.source !== 'me' && (task.source === 'agent' ? <Bot className="mr-1 size-3 shrink-0 text-muted-foreground" aria-label="Added by AI" /> : <Zap className="mr-1 size-3 shrink-0 text-muted-foreground" aria-label="Added by an automation" />)}
@@ -199,10 +218,11 @@ export const MainCell = memo(function MainCell({ task, within, sheet }: CellProp
 })
 
 const bare = (content: ReactNode) => <div className="px-0.5">{content}</div>
-/** Every column there is, the first one always shown. "Assigned to" belongs right after Contact. */
-export const taskColumns = (props: Omit<CellProps, 'task'>): RecordColumn<TaskView>[] => [
+/** Every column there is, the first one always shown. "Assigned to" is only there with a team. */
+export const taskColumns = (props: Omit<CellProps, 'task'>, team = false): RecordColumn<TaskView>[] => [
   { id: 'title', label: 'Task', width: 330, min: 206, bare: true, cell: t => <div className="pl-2"><MainCell task={t} {...props} /></div> },
   { id: 'contact', label: 'Contact', width: 214, min: 122, bare: true, cell: t => bare(<ContactCell task={t} {...props} />) },
+  ...(team ? [{ id: 'assigned', label: 'Assigned to', width: 118, min: 96, bare: true, cell: (t: TaskView) => bare(<AssignedCell task={t} />) }] : []),
   { id: 'dueAt', label: 'Due', width: 142, min: 130, bare: true, cell: t => bare(<DueCell task={t} />) },
   { id: 'type', label: 'Type', width: 88, min: 80, bare: true, cell: t => bare(<TypeCell task={t} />) },
   { id: 'priority', label: 'Priority', width: 104, min: 92, bare: true, descFirst: true, cell: t => bare(<PriorityCell task={t} />) },

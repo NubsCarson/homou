@@ -37,7 +37,7 @@ describe('what a campaign becomes', () => {
 
   it('keeps a draft that was never started, word for word', () => {
     const { draft, settings, ...w } = one(`select * from workflows where id = 'draft'`)
-    expect(w).toEqual({ id: 'draft', name: 'Spring outreach', description: null, status: 'draft', version_id: null, practice: 0, paused_reason: null, launched_at: null, finished_at: null, wordings_off: '[]', created_at: at(1), updated_at: at(2) })
+    expect(w).toEqual({ id: 'draft', name: 'Spring outreach', description: null, status: 'draft', version_id: null, practice: 0, paused_reason: null, launched_at: null, finished_at: null, wordings_off: '[]', member_id: null, edited_id: null, edited_at: null, created_at: at(1), updated_at: at(2) })
     const wait = (id: string, days: number) => ({ id, type: 'wait', config: expect.objectContaining({ mode: 'duration', duration: { amount: days, unit: 'days' } }) })
     expect(JSON.parse(draft)).toEqual({ triggers: [], steps: [
       { id: 'd1', type: 'send_email', config: { thread: 'new', approve: false, wordingId: 'd1-a', subject: 'Question about [their product]', html: '<p>Hi {{contact.first_name | there}}, I saw [something specific].</p>' } }, wait('wait_1', 3),

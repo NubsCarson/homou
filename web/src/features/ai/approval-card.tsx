@@ -11,7 +11,7 @@ import { plainText } from '@/features/conversations/data'
 import { api, qs, showError } from '@/lib/api'
 import { dateTime } from '@/lib/format'
 import { keys as shortcut } from '@/lib/keys'
-import { useContact } from '@/lib/queries'
+import { useContact, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { OtherTime } from './other-time'
 import { ActionEditor, actionTitle, ActionView, canEdit, messageChannel, type Args } from './action-view'
@@ -41,20 +41,20 @@ type Props = {
 }
 /** Something AI wants to do, shown exactly as it will happen, with yes, change it, or no. */
 export function ApprovalCard({ approval: a, active, keys, compact, onDecided, ref, className }: Props) {
-  const confirm = useConfirm()
+  const confirm = useConfirm(), automations = useMe()?.rights.automations !== false
   const { data: contact } = useContact(a.contactId)
   const channel = messageChannel(a.tool)
   const [draft, setDraft] = useState<Args | null>(null)
   const [busy, setBusy] = useState<'approve' | 'deny' | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const [rebooked, setRebooked] = useState<number | null>(null)
-  const call = { tool: a.tool, args: draft ?? a.args, title: a.title, toolLabel: a.toolLabel, contactId: a.contactId }
+  const call = { tool: a.tool, args: draft ?? a.args, title: a.title, toolLabel: a.toolLabel, contactId: a.contactId, from: a.from }
   const editing = !!draft, pending = a.status === 'pending'
   /** Emptied something it cannot do without. */
   const blank = editing && (['body', 'title', 'subject', 'tag'].some(k => typeof a.args[k] === 'string' && a.args[k].trim() && !String(draft[k] ?? '').trim()) || (!!a.args.html && !plainText(draft.html ?? '').trim()))
 
   const decide = async (how: 'approve' | 'deny', always = false) => {
-    if (busy || !pending || (how === 'approve' && blank)) return
+    if (busy || !pending || (how === 'approve' && (blank || !a.may))) return
     if (how === 'approve' && a.risk === 'destructive' && !await confirm({ title: `${a.title}?`, action: 'Delete', destructive: true })) return
     setBusy(how)
     try {
@@ -90,7 +90,7 @@ export function ApprovalCard({ approval: a, active, keys, compact, onDecided, re
       <div className="mb-2.5 flex items-start gap-2">
         <Icon className={cn('mt-0.5 size-4 shrink-0', a.risk === 'destructive' ? 'text-destructive' : 'text-muted-foreground')} />
         <p className="min-w-0 flex-1 font-medium text-pretty [overflow-wrap:anywhere]">{actionTitle(call, a.contactName)}</p>
-        {pending && a.agentId && a.risk !== 'destructive' && !editing && (
+        {pending && a.agentId && a.risk !== 'destructive' && !editing && automations && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-xs" aria-label="More" className="-my-0.5 text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => void allow()}><ShieldCheck />Always allow this for {a.agentName}</DropdownMenuItem></DropdownMenuContent>
@@ -104,10 +104,10 @@ export function ApprovalCard({ approval: a, active, keys, compact, onDecided, re
       {a.status === 'failed' && a.tool === 'book_appointment' && <div className="mt-2.5 ml-6">{rebooked ? <p role="status" className="flex items-center gap-1.5 text-[13px]"><Check className="size-3.5 text-success" />Booked for {dateTime(rebooked).replace(/^To/, 'to')}</p> : <OtherTime args={a.args} contactId={a.contactId} onBooked={b => setRebooked(b.startAt)} />}</div>}
       {pending && (
         <div className={cn('mt-3 flex flex-wrap items-center gap-2', !editing && 'ml-6')}>
-          <Button size="sm" variant={active ? (a.risk === 'destructive' ? 'destructive' : 'default') : 'outline'} disabled={!!busy || blank} onClick={() => void decide('approve')}>{busy === 'approve' && <Spinner />}{yes}{keys && active && <Kbd className="hidden bg-primary-foreground/15 text-inherit md:inline-flex">{editing ? shortcut('⌘↵') : 'A'}</Kbd>}</Button>
+          {!a.may ? <p className="mr-1 text-[13px] text-muted-foreground">You need more rights to say yes to this. An admin can.</p> : <Button size="sm" variant={active ? (a.risk === 'destructive' ? 'destructive' : 'default') : 'outline'} disabled={!!busy || blank} onClick={() => void decide('approve')}>{busy === 'approve' && <Spinner />}{yes}{keys && active && <Kbd className="hidden bg-primary-foreground/15 text-inherit md:inline-flex">{editing ? shortcut('⌘↵') : 'A'}</Kbd>}</Button>}
           {editing ? <Button size="sm" variant="ghost" onClick={cancel}>Cancel</Button> : (
             <>
-              {canEdit(call) && <Button size="sm" variant="ghost" disabled={!!busy} onClick={edit}>Edit{keys && active && <Kbd className="hidden md:inline-flex">E</Kbd>}</Button>}
+              {canEdit(call) && a.may && <Button size="sm" variant="ghost" disabled={!!busy} onClick={edit}>Edit{keys && active && <Kbd className="hidden md:inline-flex">E</Kbd>}</Button>}
               <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void decide('deny')}>{busy === 'deny' && <Spinner />}Skip{keys && active && <Kbd className="hidden md:inline-flex">S</Kbd>}</Button>
             </>
           )}

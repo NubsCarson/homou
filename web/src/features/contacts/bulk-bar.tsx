@@ -1,17 +1,18 @@
-import { Download, Mail, MessageSquare, Phone, ShieldCheck, Tag, Trash2, UserRoundCheck, X, Zap } from 'lucide-react'
+import { Download, Mail, MessageSquare, Phone, ShieldCheck, Tag, Trash2, UserRound, UserRoundCheck, X, Zap } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { TagPicker } from '@/components/app/tags'
+import { AssignPicker, useMay, type Things } from '@/features/records/assign'
 import { ConsentForList } from '@/features/settings/registration/consent-list'
 import { StartFromContacts } from '@/features/phone/start-calling'
 import { AddPeopleDialog } from '@/features/workflows/add-people'
 import { api, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { queryClient, useTags } from '@/lib/queries'
-import { moveToLeads, useDeleteContacts } from './data'
+import { queryClient, useMe, useTags } from '@/lib/queries'
+import { deleteContacts, moveToLeads } from './data'
 import { MessageManyDialog } from './message-many'
 import { exportContacts } from './export'
 
@@ -31,12 +32,17 @@ export function SelectionBar({ label, count, total, onSelectAll, onClear, childr
     </>
   )
 }
+/** The first button in such a bar, only with a team. The key A opens it too. */
+export function AssignButton({ things, onDone }: { things: Things; onDone?: () => void }) {
+  const me = useMe(), may = useMay()
+  return !me || me.alone || !may('give') ? null : <AssignPicker things={things} name="ticked" side="top" onDone={onDone}><Button variant="ghost" size="sm"><UserRound />Assign</Button></AssignPicker>
+}
 /** What you can do to everyone who is ticked. */
 export function BulkBar({ ids, total, cold, onSelectAll, onClear }: { ids: string[]; total: number; /** Some of them are cold leads. */ cold: boolean; onSelectAll: () => void; onClear: () => void }) {
-  const { data: tags = [] } = useTags()
+  const { data: tags = [] } = useTags(), may = useMay()
   const [agreed, setAgreed] = useState(false)
   const [message, setMessage] = useState<{ channel: 'sms' | 'email'; open: boolean }>({ channel: 'sms', open: false })
-  const [joining, setJoining] = useState(false), [calling, setCalling] = useState(false), remove = useDeleteContacts()
+  const [joining, setJoining] = useState(false), [calling, setCalling] = useState(false)
   const setTag = async (tagId: string, on: boolean) => {
     const change = (who: string[], add: boolean) => api.post<{ changed: string[] }>('/contacts/tags', { ids: who, [add ? 'add' : 'remove']: [tagId] })
     // A few thousand people take a couple of seconds.
@@ -52,6 +58,7 @@ export function BulkBar({ ids, total, cold, onSelectAll, onClear }: { ids: strin
   return (
     <>
       <SelectionBar label="Actions for the selected people" count={ids.length} total={total} onSelectAll={onSelectAll} onClear={onClear}>
+        <AssignButton things={{ what: 'contacts', ids }} onDone={onClear} />
         {cold && <Button variant="ghost" size="sm" onClick={() => void moveToLeads(ids).then(onClear)}><UserRoundCheck />Move to leads</Button>}
         <TagPicker value={[]} onChange={([id]) => void setTag(id, true)}><Button variant="ghost" size="sm"><Tag />Add tag</Button></TagPicker>
         <Popover>
@@ -60,13 +67,13 @@ export function BulkBar({ ids, total, cold, onSelectAll, onClear }: { ids: strin
             <Command><CommandInput placeholder="Find a tag" /><CommandList><CommandEmpty>No tags</CommandEmpty><CommandGroup>{tags.filter(t => t.contactCount).map(t => <CommandItem key={t.id} value={t.name} onSelect={() => void setTag(t.id, false)}><span className="size-2 rounded-full" style={{ background: t.color }} /><span className="truncate">{t.name}</span></CommandItem>)}</CommandGroup></CommandList></Command>
           </PopoverContent>
         </Popover>
-        <Button variant="ghost" size="sm" onClick={() => setJoining(true)}><Zap />Add to automation</Button>
+        {may('bulk') && <><Button variant="ghost" size="sm" onClick={() => setJoining(true)}><Zap />Add to automation</Button>
         <Button variant="ghost" size="sm" onClick={() => setMessage({ channel: 'sms', open: true })}><MessageSquare />Text</Button>
-        <Button variant="ghost" size="sm" onClick={() => setMessage({ channel: 'email', open: true })}><Mail />Email</Button>
-        <Button variant="ghost" size="sm" title="One after another" onClick={() => setCalling(true)}><Phone />Call</Button>
+        <Button variant="ghost" size="sm" onClick={() => setMessage({ channel: 'email', open: true })}><Mail />Email</Button></>}
+        {may('calls') && <Button variant="ghost" size="sm" title="One after another" onClick={() => setCalling(true)}><Phone />Call</Button>}
         <Button variant="ghost" size="icon-sm" aria-label="They agreed to texts" title="They agreed to texts" onClick={() => setAgreed(true)}><ShieldCheck /></Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Export" title="Export" onClick={() => void exportContacts(ids)}><Download /></Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Delete" title="Delete" className="text-destructive hover:text-destructive" onClick={() => void remove({ ids }).then(ok => { if (ok) onClear() })}><Trash2 /></Button>
+        {may('export') && <Button variant="ghost" size="icon-sm" aria-label="Export" title="Export" onClick={() => void exportContacts(ids)}><Download /></Button>}
+        {may('delete') && <Button variant="ghost" size="icon-sm" aria-label="Delete" title="Delete" className="text-destructive hover:text-destructive" onClick={() => void deleteContacts({ ids }).then(ok => { if (ok) onClear() })}><Trash2 /></Button>}
       </SelectionBar>
       <AddPeopleDialog contactIds={ids} open={joining} onOpenChange={setJoining} />
       <StartFromContacts ids={ids} open={calling} onOpenChange={setCalling} />

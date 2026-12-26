@@ -42,9 +42,10 @@ const loose = (errors: unknown): Problem[] => (Array.isArray(errors) && errors.l
 export type Profile = { sid: string; status: 'draft' | 'pending-review' | 'in-review' | 'twilio-rejected' | 'twilio-approved'; problems: Problem[] }
 /** The main business profile. Only the owner can make it, on Twilio's site. */
 export async function findProfile(s: PhoneState): Promise<Profile | null> {
-  const [policies, profiles] = [await all(s, `${TRUST}/Policies?PageSize=50`, 'results'), await all(s, `${TRUST}/CustomerProfiles?PageSize=50`, 'results')]
-  // Twilio changes the ids of its rule sets, so the name decides.
-  const name = (sid: string) => String(policies.find(p => p.sid === sid)?.friendly_name ?? ''), main = profiles.filter(p => /^primary\b.*profile/i.test(name(p.policy_sid))), mine = main.length ? main : profiles.filter(p => name(p.policy_sid) && !/secondary|starter/i.test(name(p.policy_sid)))
+  const profiles = await all(s, `${TRUST}/CustomerProfiles?PageSize=50`, 'results'), names = new Map<string, string>()
+  // Twilio changes the ids of its rule sets, so the name decides. Its list of them leaves out the one of a new business, so each is asked for by itself.
+  for (const sid of new Set(profiles.map(p => p.policy_sid as string))) names.set(sid, String((await twilio(s, 'GET', `${TRUST}/Policies/${sid}`)).friendly_name ?? ''))
+  const name = (sid: string) => names.get(sid)!, main = profiles.filter(p => /^primary\b.*profile/i.test(name(p.policy_sid))), mine = main.length ? main : profiles.filter(p => name(p.policy_sid) && !/secondary|starter/i.test(name(p.policy_sid)))
   const rank = (p: Json) => ['twilio-approved', 'in-review', 'pending-review', 'twilio-rejected', 'draft'].indexOf(p.status)
   const best = mine.sort((a, b) => rank(a) - rank(b))[0]
   return best ? { sid: best.sid, status: best.status, problems: loose(best.errors) } : null
@@ -81,7 +82,7 @@ export async function readCampaign(s: PhoneState, service: string): Promise<Camp
 }
 export const listServices = async (s: PhoneState) => (await all(s, `${MESSAGING}/Services?PageSize=100`, 'services')).map(m => ({ sid: m.sid as string, name: m.friendly_name as string }))
 export const campaignsIn = async (s: PhoneState, service: string) => (await all(s, `${MESSAGING}/Services/${service}/Compliance/Usa2p?PageSize=50`, 'compliance', NEWEST)).map(c => campaignOf(c, service))
-export const numbersIn = async (s: PhoneState, service: string) => (await all(s, `${MESSAGING}/Services/${service}/PhoneNumbers?PageSize=1000`, 'phone_numbers')).map(n => n.sid as string)
+export const numbersIn = async (s: PhoneState, service: string) => (await all(s, `${MESSAGING}/Services/${service}/PhoneNumbers?PageSize=100`, 'phone_numbers')).map(n => n.sid as string)
 /** The kinds of campaign this business may have. */
 export const kindsFor = async (s: PhoneState, service: string, brand: string) => ((await twilio(s, 'GET', `${MESSAGING}/Services/${service}/Compliance/Usa2p/Usecases?${new URLSearchParams({ BrandRegistrationSid: brand })}`)).us_app_to_person_usecases as Json[] ?? []).map(u => String(u.code))
 

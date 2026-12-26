@@ -41,7 +41,7 @@ beforeEach(() => {
 })
 afterEach(async () => { await eventsSettled(); vi.useRealTimers() })
 
-const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api/mailboxes${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api/mailboxes${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 const people = (n: number, more: Parameters<typeof person>[0] = {}) => Array.from({ length: n }, () => person(more))
 const news = () => db.select().from(notifications).all()
 const on = (d: number) => world.sent.filter(s => dayOf(s.at, ZONE) === `2027-06-${String(d).padStart(2, '0')}`)

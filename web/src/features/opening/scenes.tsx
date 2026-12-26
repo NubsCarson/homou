@@ -12,13 +12,17 @@ import { AgentFace } from '@/features/ai/agent-face'
 import { tellApp, useAppAbout } from '@/features/leads/app'
 import { Stored } from '@/features/needs/stored'
 import { Currency, TimeZone } from '@/features/settings/business'
+import { useAsking } from '@/features/mailboxes/data'
+import { AskWhose } from '@/features/mailboxes/whose-mail'
 import { INSIDE } from '@/features/settings/connections'
+import { GoogleSettings } from '@/features/settings/google'
 import { GetNumber } from '@/features/settings/phone-get'
 import { ConnectCards } from '@/features/setup/connect'
 import { usePickPipeline } from '@/features/setup/pipeline'
 import { api, qs } from '@/lib/api'
 import { dayLabel, timeLabel } from '@/lib/format'
 import { fade, tryLook } from '@/lib/look'
+import { useConnectionCards } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { greeting } from '@/pages/home'
 import { about, AFTER_CONNECTIONS, choicesOf, GOALS, LOOKS, needOf, type Details, type GoalKey, type LookKey, type Progress, type SceneKey } from './list'
@@ -448,11 +452,9 @@ function Goals() {
 
 // ---- 7. One scene for each connection ----
 
-/** Looks often while somebody is at it. The answer is on this computer, so nobody outside is asked. */
-const useCards = () => useQuery({ queryKey: ['connection-cards'], queryFn: () => api.get<ConnectionCard[]>('/connections/cards'), refetchInterval: 1_500 }).data
 const works = (card: ConnectionCard | undefined) => card?.state === 'on' || card?.state === 'busy'
 function Connect() {
-  const { s, room, point, go, layer, calm } = useFilm(), at = s.at.slice('connect:'.length), need = needOf(at), choices = choicesOf(at), cards = useCards()
+  const { s, room, point, go, layer, calm } = useFilm(), at = s.at.slice('connect:'.length), need = needOf(at), choices = choicesOf(at), cards = useConnectionCards().data
   const [picked, setPicked] = useState<ConnectionKey>(), key = choices.find(c => works(cards?.find(x => x.key === c))) ?? picked ?? choices[0]
   const { name, gives, costs } = CARDS.find(c => c.key === key)!, { why, takes, note } = about(need), card = cards?.find(c => c.key === key), on = works(card), half = key === 'phone' && card?.state === 'started'
   const [open, setOpen] = useState(false), [picking, setPicking] = useState(false), tile = useRef<HTMLDivElement>(null), panel = useRef<HTMLDivElement>(null), was = useRef<boolean | undefined>(undefined), Inside = INSIDE[key]
@@ -488,7 +490,7 @@ function Connect() {
         <div className={cn(!open && !room.phone && '-mt-24')}>
           <div className={cn('flex gap-5', !open && 'flex-col', open && 'items-center')}>
             <div ref={tile} data-tile className={cn('grid shrink-0 place-items-center rounded-2xl border bg-card', open ? 'size-12 rounded-xl' : 'size-16')}><BrandLogo brand={CONNECTION_BRAND[key]} className="size-1/2" /></div>
-            <Title className={open ? 'text-2xl sm:text-[28px]' : ''}>{on ? `${name} is connected` : choices.length > 1 ? 'Connect your AI' : `Connect ${name}`}</Title>
+            <Title className={open ? 'text-2xl sm:text-[28px]' : ''}>{on || half ? `${name} is connected` : choices.length > 1 ? 'Connect your AI' : `Connect ${name}`}</Title>
           </div>
           {!on && choices.length > 1 && <Companies choices={choices} value={key} onChange={setPicked} />}
           {on ? <Alive connection={key} card={card!} /> : half ? <Hint>{card.detail}</Hint> : !open && (
@@ -499,7 +501,7 @@ function Connect() {
               <p data-in className="mt-4 text-[13px] text-muted-foreground">{costs}<span className="px-2">·</span>{takes}</p>
             </>
           )}
-          {open && !on && !half && <div ref={panel} data-panel data-in="plain" className="mt-6 max-w-2xl rounded-xl border bg-card p-5"><Inside key={key} /></div>}
+          {open && !on && !half && <div ref={panel} data-panel data-in="plain" className="mt-6 max-w-2xl rounded-xl border bg-card p-5">{key === 'google' ? <GoogleSettings here /> : <Inside key={key} />}</div>}
         </div>
         {on ? <Next /> : (
           // The steps can be longer than the window, and the way past them stays in view.
@@ -529,13 +531,14 @@ function Companies({ choices, value, onChange }: { choices: readonly ConnectionK
 }
 /** Once it is there, something real of it can be seen: the number, the address, the next thing in the calendar. */
 function Alive({ connection, card }: { connection: ConnectionKey; card: ConnectionCard }) {
-  const soon = useQuery({ queryKey: ['appointments', 'opening'], queryFn: () => api.get<AppointmentView[]>(`/appointments${qs({ from: Date.now(), to: Date.now() + 30 * 86_400_000 })}`), enabled: connection === 'google' }).data?.find(a => a.startAt > Date.now())
+  const soon = useQuery({ queryKey: ['appointments', 'opening'], queryFn: () => api.get<AppointmentView[]>(`/appointments${qs({ from: Date.now(), to: Date.now() + 30 * 86_400_000 })}`), enabled: connection === 'google' }).data?.find(a => a.startAt > Date.now()), asking = useAsking(connection === 'google')
   return (
     <div role="status" className="mt-4 space-y-3 motion-safe:animate-in motion-safe:duration-700 motion-safe:fade-in-0">
       <div className="flex items-center gap-4">
         {needOf(connection) === 'ai' && <AgentFace look={{ face: 0, color: 0 }} className="size-14" />}
         <p className="text-[22px] font-medium tracking-tight wrap-anywhere tabular-nums sm:text-[28px]">{card.detail}</p>
       </div>
+      {connection === 'google' && <AskWhose boxes={asking} className="max-w-2xl" />}
       {soon && <p className="text-[15px] text-muted-foreground">Next in your calendar: <span className="text-foreground">{soon.title}</span>, {dayLabel(soon.startAt).replace(/^(To|Yes)/, t => t.toLowerCase())} at {timeLabel(soon.startAt)}</p>}
     </div>
   )
@@ -545,7 +548,7 @@ function Everything() {
   const { setup, go, room } = useFilm(), box = useRef<HTMLDivElement>(null)
   useAim(() => { const r = standing(box.current!.closest('form')!.querySelector('h1')!); return [r.x - 16, r.y + r.height / 2, { arc: true }] }, [])
   const pick = (e: React.MouseEvent) => {
-    const key = (e.target as Element).closest('a')?.getAttribute('href')?.split('#')[1]
+    const key = (e.target as Element).closest('a')?.dataset.connection
     if (!key || !CARDS.some(c => c.key === key)) return
     e.preventDefault()
     e.stopPropagation()

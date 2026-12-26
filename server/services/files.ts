@@ -2,21 +2,25 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm'
 import type { FileRow, FileView } from '../../shared/types.ts'
-import { contacts, db, files, syncFiles, syncState } from '../db/index.ts'
-import { changed, emit } from '../lib/bus.ts'
+import { calls, contacts, db, files, syncFiles, syncState, withDeleted } from '../db/index.ts'
+import { changed, currentActor, emit } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
+import * as shelf from '../host/shelf.ts'
 import { DATA_DIR, FILES_DIR } from '../lib/paths.ts'
 
-export const MAX_FILE_BYTES = 100 * 1024 * 1024
+/** A host with little memory says less (host/types.ts). */
+const MAX_MB = Number(process.env.CRM_MAX_FILE_MB ?? 100)
+export const MAX_FILE_BYTES = MAX_MB * 1024 * 1024
+export const tooLarge = () => new AppError(`Files can be up to ${MAX_MB} MB`, { status: 413 })
 type Links = Partial<Pick<FileRow, 'contactId' | 'companyId' | 'opportunityId' | 'messageId' | 'folder'>>
 
 export function saveFile(input: { name: string; mime?: string; data: Buffer } & Links): FileRow {
   const { data, name, mime, ...links } = input
-  if (data.length > MAX_FILE_BYTES) throw new AppError('Files can be up to 100 MB')
+  if (data.length > MAX_FILE_BYTES) throw tooLarge()
   const id = crypto.randomUUID()
   // Stored under a random name, so the original file name never reaches the disk path.
   fs.writeFileSync(path.join(FILES_DIR, id), data, { mode: 0o600 })
-  const row = db.insert(files).values({ id, name: path.basename(name) || 'file', mime: mime || 'application/octet-stream', size: data.length, path: id, ...links }).returning().get()
+  const { actor, by } = currentActor(), row = db.insert(files).values({ id, memberId: actor === 'sync' ? null : by, name: path.basename(name) || 'file', mime: mime || 'application/octet-stream', size: data.length, path: id, ...links }).returning().get()
   if (!row.messageId) emit('file.added', { contactId: row.contactId, opportunityId: row.opportunityId, data: { fileId: id, name: row.name } })
   changed('files', 'messages')
   return row
@@ -39,6 +43,17 @@ export function readFile(row: FileRow) {
     throw new AppError(onItsWay(row) ? `"${row.name}" was added on another computer and has not arrived here yet. Try again in a minute.` : `"${row.name}" is not on this computer`, { status: 404, code: 'not_here' })
   }
 }
+/** Piece by piece, as fast as whoever asked can take it, so a large one is never in memory as a whole. */
+export function pieces(row: FileRow, from: number, to: number): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    pull(out) {
+      const piece = from < to ? shelf.read(row.path, from, Math.min(1_048_576, to - from)) : null
+      if (!piece?.length) return out.close()
+      from += piece.length
+      out.enqueue(new Uint8Array(piece))
+    },
+  }, { highWaterMark: 0 })
+}
 export function updateFile(id: string, patch: Partial<Pick<FileRow, 'name' | 'folder' | 'contactId' | 'companyId' | 'opportunityId' | 'messageId'>>) {
   const row = db.update(files).set(patch).where(eq(files.id, id)).returning().get()
   if (!row) throw notFound('File')
@@ -57,18 +72,19 @@ export function attachFile(id: string, links: { messageId: string; contactId: st
 export function deleteFile(id: string) {
   const row = getFile(id)
   db.delete(files).where(eq(files.id, id)).run()
+  if (row.mime.startsWith('audio/') && db.update(calls).set({ recordingFileId: '' }).where(eq(calls.recordingFileId, id)).run().changes) changed('calls')
   // Copies on messages share the same bytes.
-  if (!db.select({ id: files.id }).from(files).where(eq(files.path, row.path)).get()) fs.rmSync(filePath(row), { force: true })
+  if (!withDeleted(() => db.select({ id: files.id }).from(files).where(eq(files.path, row.path)).get())) fs.rmSync(filePath(row), { force: true })
   changed('files', 'messages')
 }
 const REMOVED_DIR = path.join(DATA_DIR, 'files-removed')
 const HOUR = 3_600_000
 /**
- * Puts away files on disk whose row is gone, which happens when a contact is deleted. It also happens when the CRM starts
+ * Puts away files on disk whose row is gone, which happens when a contact is deleted for good. It also happens when the CRM starts
  * with an older or empty database, so they are kept for 30 days and come back when their row does.
  */
 export function sweepFiles() {
-  const known = new Set(db.select({ path: files.path }).from(files).all().map(f => f.path))
+  const known = new Set(withDeleted(() => db.select({ path: files.path }).from(files).all()).map(f => f.path))
   const age = (file: string) => Date.now() - fs.statSync(file).mtimeMs
   fs.mkdirSync(REMOVED_DIR, { recursive: true, mode: 0o700 })
   for (const name of fs.readdirSync(REMOVED_DIR)) {

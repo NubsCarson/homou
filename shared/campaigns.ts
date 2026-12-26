@@ -1,4 +1,5 @@
 import type { blocklist, emailEvents, emailSends, mailboxes, workflowPeople } from '../server/db/schema.ts'
+import type { SendAs } from './team.ts'
 import type { DayKey, EmailSettings, Sending } from './types.ts'
 import type { Duration, Problem } from './workflows.ts'
 
@@ -85,7 +86,7 @@ export type PeopleInput = {
   /** What to do with addresses that are catch-all or that nobody could check. Left out, nobody is added when there are any, and `ask` says how many. */
   unsure?: 'add' | 'leave_out'
 }
-export type PeopleImport = { added: number; contactIds: string[]; /** Why others were left out, most common first. */ skipped: { reason: string; count: number }[]; spread: boolean; /** Nobody was added yet: ask about these first and send it again with `unsure`. */ ask?: { status: 'catch_all' | 'unknown'; count: number }[] }
+export type PeopleImport = { added: number; /** Were deleted and are here again, whether added or in it already. */ back?: number; contactIds: string[]; /** Why others were left out, most common first. */ skipped: { reason: string; count: number }[]; spread: boolean; /** Nobody was added yet: ask about these first and send it again with `unsure`. */ ask?: { status: 'catch_all' | 'unknown'; count: number }[] }
 
 /** An email as this person will read it, signature and last line included. `answers`: the subject of the email it replies to. */
 export type EmailPreview = { subject: string; html: string; text: string; missing: string[]; from: string; to: string; answers: string | null }
@@ -155,8 +156,20 @@ export type AutomationStats = {
 /** `step`: "Email 2". `note`: something the CRM did by itself, such as switching a weaker wording off. What it was is in `detail`. */
 export type Activity = { id: string; type: 'sent' | EmailEvent['type'] | 'note'; at: number; contactId: string | null; name: string; email: string | null; step: string | null; variant: string | null; url: string | null; machine: boolean; detail: string | null; conversationId: string | null }
 
-/** The mailboxes an automation sends from: the ones that were picked, and every one with one of its tags. None picked: the main one, or the one they know. */
-export const boxesOf = (email: Partial<EmailSettings> | undefined, all: Pick<Mailbox, 'id' | 'tags'>[]) => [...new Set([...email?.mailboxes ?? [], ...all.filter(m => m.tags.some(t => email?.mailboxTags?.includes(t))).map(m => m.id)])]
+/** It sends as a person of the team, from their own mailbox. Null: from the ones that were picked. */
+export const sendsAs = (email: Partial<EmailSettings> | undefined) => (email?.sendAs && email.sendAs.kind !== 'usual' ? email.sendAs : null)
+/** What somebody may send from without being asked: the team's mailboxes, their own, and whatever is open to all. */
+export const openTo = (m: Pick<Mailbox, 'memberId' | 'othersSend'>, memberId: string) => !m.memberId || m.memberId === memberId || m.othersSend
+/** Whether it stands under My profile of this person, and not with the inboxes of the business. While they work alone nothing had to say whose it is, so there it is also the everyday one and whatever has a calendar, unless it stood with the shared ones before that. */
+export const isOwn = (m: Pick<MailboxView, 'memberId' | 'main' | 'syncCalendar' | 'shared'>, me: { id: string; alone: boolean }) => m.memberId === me.id || (me.alone && !m.memberId && !m.shared && (m.main || m.syncCalendar))
+type Box = Pick<Mailbox, 'id' | 'tags'> & Partial<Pick<MailboxView, 'memberId' | 'main'>>
+/** The mailboxes an automation sends from: the ones that were picked, and every one with one of its tags. None picked: the main one, or the one they know. As a person: everybody's it can be, and the main one for whoever has nobody. */
+export const boxesOf = (email: Partial<EmailSettings> | undefined, all: Box[]) => { const as = sendsAs(email); return as ? ofPeople(as, all) : pickedBoxes(email, all) }
+function ofPeople(as: Exclude<SendAs, { kind: 'usual' }>, all: Box[]) {
+  const theirs = all.filter(m => (as.kind === 'member' ? m.memberId === as.id : m.memberId)), usual = as.otherwise === 'usual' && (as.kind === 'assigned' || !theirs.length)
+  return all.filter(m => theirs.includes(m) || (usual && m.main)).map(m => m.id)
+}
+const pickedBoxes = (email: Partial<EmailSettings> | undefined, all: Box[]) => [...new Set([...email?.mailboxes ?? [], ...all.filter(m => m.tags.some(t => email?.mailboxTags?.includes(t))).map(m => m.id)])]
 
 /** `other`: another tab, or filed away by a rule. `missing`: it was not there after some minutes. `failed`: it did not go out. */
 export type Landed = 'waiting' | 'inbox' | 'promotions' | 'other' | 'spam' | 'missing' | 'failed'
@@ -175,6 +188,10 @@ export type MailboxView = Mailbox & {
   syncMail: boolean
   /** Whoever writes to it becomes a contact. */
   newContactsFromMail: boolean
+  /** Just connected, and nobody has chosen that yet. */
+  asksWhose: boolean
+  /** An inbox of the business that has a calendar or is the main one, from before there was a team. */
+  shared: boolean
   /** Its calendar counts too. `calendarAllowed` is false until Google was asked for it. */
   syncCalendar: boolean
   calendarAllowed: boolean

@@ -5,20 +5,23 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { CONNECTIONS, type ConnectionCard, type ConnectionKey, type ConnectionTest, type Fix, type TestKind } from '../../shared/connections.ts'
+import { CONNECTIONS, MY_ACCOUNT, type ConnectionCard, type ConnectionKey, type ConnectionTest, type Fix, type TestKind } from '../../shared/connections.ts'
 import { COMPANIES, COMPANY, type CompanyKey, type ModelId } from '../../shared/models.ts'
 import type { PhoneTexting } from '../../shared/views.ts'
 import { aiSettings, assertReady, callModel, monthStart } from '../ai/client.ts'
+import { accountOf } from '../host/accounts.ts'
+import { hostOf } from '../host/index.ts'
+import { teamAddress } from '../lib/address.ts'
 import { isConnected, modelAt, modeOf, refreshCompany, spentBy, stateOf, stillOn } from '../ai/companies.ts'
 import { db, forgotten, knowledge } from '../db/index.ts'
-import { changed, onTopics } from '../lib/bus.ts'
+import { changed } from '../lib/bus.ts'
 import { AppError, needs, notConnected } from '../lib/errors.ts'
 import { formatPhone, normalizePhone } from '../lib/phone.ts'
 import { getSetting } from '../lib/settings.ts'
 import { checkCloud, cloudStatus, publicPage } from '../providers/cloud.ts'
 import { askPage, cloudflare, CloudflareError, PageError, visitPage } from '../providers/cloud-setup.ts'
 import { githubStatus, listRepos, readOneFile, whoAmI } from '../providers/github.ts'
-import { accountIds, call, describeProblem, googleApp, GoogleError, inAccount, MAIN, mainAccount, state as googleState, urls, usesCalendar } from '../providers/google-auth.ts'
+import { accountIds, call, describeProblem, googleApp, GoogleError, inAccount, isSomebodys, mainAccount, state as googleState, teammates, teamUri, urls, usesCalendar } from '../providers/google-auth.ts'
 import { accountHealth } from '../providers/google-sync.ts'
 import { mailbox } from '../providers/google.ts'
 import { account as twilioAccount, defaultLine, getState, readyLines, readyState, reason, twilio, TwilioError, type Json, type Line } from '../providers/twilio-api.ts'
@@ -29,9 +32,10 @@ import { access, link } from '../sync/state.ts'
 import { download, readRows, removeObjects, rpc, SupabaseError, upload, type About } from '../sync/supabase.ts'
 import { TABLES } from '../sync/tables.ts'
 import { TRY } from './booking.ts'
-import { findByAddress } from './contacts.ts'
+import { lineCalls } from './call-list.ts'
 import { assertCarriersTake, noteCarrier, textingOf as textingNow } from './registration.ts'
 import { status as supabaseStatus, syncByHand } from './sync.ts'
+import { anybody, isDeleted } from './trash.ts'
 
 /** How long the tests wait for something out there. */
 export const pace = { look: 2_000, mail: 45_000, phone: 90_000, page: 15_000, ticket: 2_100 }
@@ -45,10 +49,7 @@ export type Check = { title: string; always?: boolean; alone?: boolean; run: () 
 class Stuck extends Error { fix?: Fix; constructor(message: string, fix?: Fix) { super(message); this.fix = fix } }
 
 const tests = new Map<ConnectionKey, ConnectionTest>()
-const tell = () => changed('connection-cards')
-/** Only while somebody looks at the cards, because every change makes Home and Reports add up again too. */
-let lookedAt = 0
-onTopics(topics => { if (Date.now() - lookedAt < 120_000 && topics.some(t => ['connections', 'ai', 'google', 'mailboxes', 'cloud', 'supabase', 'knowledge'].includes(t))) tell() })
+const tell = () => changed('connections')
 
 /**
  * More steps for the test of a connection, from the part of the CRM they belong to. Runs before the last step, which cleans up.
@@ -120,7 +121,7 @@ const many = (n: number, one: string) => `${n.toLocaleString('en-US')} ${one}${n
 
 /** The same for every AI company. */
 const everyAi = <T>(make: (company: CompanyKey) => T) => Object.fromEntries(COMPANIES.map(c => [c, make(c)])) as Record<CompanyKey, T>
-const PLANS: Record<ConnectionKey, (account?: string) => Check[]> = { ...everyAi(company => () => ai(company)), supabase, google, phone, cloud, github }
+const PLANS: Record<ConnectionKey, (account?: string) => Check[]> = { ...everyAi(company => () => ai(company)), supabase, google, phone, cloud, vercel, github }
 
 function ai(company: CompanyKey): Check[] {
   const { name } = COMPANY[company], model = (tier: 'fast' | 'smart') => modelAt(company, tier) as ModelId, timeoutMs = company === 'ollama' ? 300_000 : undefined
@@ -206,8 +207,10 @@ function supabase(): Check[] {
 }
 const supabaseFix = (p: { fix: string | null; url?: string }): Fix | undefined => (p.fix === 'open' ? { label: 'Open Supabase', url: p.url } : p.fix === 'token' ? { label: 'Paste a new token' } : p.fix === 'choose' ? { label: 'Choose which to keep' } : undefined)
 
+/** Every account but those of teammates, which only they look after. */
+const ours = () => { const theirs = teammates(); return accountIds().filter(id => !theirs.has(id)) }
 function google(account = mainAccount()): Check[] {
-  if (!accountIds().includes(account)) throw notConnected('google')
+  if (!ours().includes(account)) throw notConnected('google')
   const here = <T>(job: () => T) => inAccount(account, job), { email } = here(googleState), calendar = here(usesCalendar)
   let mail: { id: string; messageId: string } | null = null, event: string | null = null
   const look = async (id: string) => (await call<{ labelIds?: string[] }>(`${urls.gmail}/messages/${id}?format=minimal`)).labelIds ?? []
@@ -217,7 +220,7 @@ function google(account = mainAccount()): Check[] {
       // The way every email leaves, except that it belongs to nobody, so it shows up in no conversation and counts nowhere.
       const sent = await mailbox(account).send({
         id: randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject: 'Test from your CRM', body: 'This is the test you just started in your CRM. It works.\n\nThe CRM moves this email to the trash by itself.', html: null, fromAddress: null, toAddress: email, cc: null, bcc: null,
-        provider: 'gmail', providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+        provider: 'gmail', providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
       }).catch(err => { throw err instanceof GoogleError ? err : new Stuck((err as Error).message.replace(/ This email goes out by itself.*$/, '')) })
       mail = { id: sent.providerId.split('/').at(-1)!, messageId: sent.rfcMessageId ?? '' }
       return `Sent from ${email}`
@@ -301,11 +304,11 @@ function ownPhone(kind: 'text' | 'call', input: string): Check[] {
   if (!s || !line) throw notConnected('phone')
   if (!to) throw new AppError('Type your own phone number')
   // Prices elsewhere are many times higher than what the button says.
-  if (!/^\+1[2-9]\d{2}[2-9]\d{6}$/.test(to) || /^\+1900/.test(to)) throw new AppError('This test only works with a phone in the US or Canada')
+  if (!lineCalls(to)) throw new AppError('This test only works with a phone in the US or Canada')
   if (s.lines.some(l => l.number === to)) throw new AppError('That is a number of the CRM itself. Type the one of your own phone.')
   // Many add themselves as their first contact, to try things out.
-  const contact = findByAddress({ phone: to }), you = getSetting<{ ownerPhone?: string; ownerName?: string; ownerEmail?: string }>('account'), same = (a?: string | null, b?: string | null) => !!a?.trim() && a.trim().toLowerCase() === b?.trim().toLowerCase()
-  if (contact && to !== normalizePhone(you?.ownerPhone) && !same(contact.name, you?.ownerName) && !same(contact.email, you?.ownerEmail)) throw new AppError(`That number belongs to ${contact.name}. If that is you, enter it as your phone under Settings, Your business.`)
+  const contact = anybody({ phone: to }), you = getSetting<{ ownerPhone?: string; ownerName?: string; ownerEmail?: string }>('account'), same = (a?: string | null, b?: string | null) => !!a?.trim() && a.trim().toLowerCase() === b?.trim().toLowerCase()
+  if (contact && to !== normalizePhone(you?.ownerPhone) && !same(contact.name, you?.ownerName) && !same(contact.email, you?.ownerEmail)) throw new AppError(`That number belongs to ${contact.name}${isDeleted(contact.id) ? ', whom you deleted' : ''}. If that is you, enter it as your phone under Settings, My profile.`)
   let sid = ''
   const url = () => `${twilioAccount(s)}/${kind === 'text' ? 'Messages' : 'Calls'}/${sid}.json`
   if (kind === 'text') return [
@@ -346,7 +349,7 @@ function ownPhone(kind: 'text' | 'call', input: string): Check[] {
 
 function cloud(): Check[] {
   const p = publicPage()
-  if (!p) throw needs('cloud')
+  if (!p) { if (process.env.CRM_HOST === 'cloudflare') return [online()]; throw needs('cloud') }
   const token = `test${randomUUID().replaceAll('-', '')}`, d1 = `/accounts/${p.accountId}/d1/database/${p.databaseId}/query`
   let used = false
   return [
@@ -396,6 +399,20 @@ function cloud(): Check[] {
   ]
 }
 
+/** The account, and the CRM there when it runs there. */
+function vercel(): Check[] {
+  const at = accountOf('vercel')
+  if (process.env.CRM_HOST === 'vercel') return [online()]
+  if (!at) throw needs('vercel')
+  return [{ title: 'The saved token', run: async () => {
+    const { accounts, problem } = await hostOf('vercel').check(at.token, {})
+    if (problem || !accounts.some(a => a.id === at.account)) throw new Stuck(problem ?? `It does not open "${at.name}" any more. Disconnect, then connect again with a new token.`)
+    return `It opens "${at.name}"`
+  } }]
+}
+/** Whoever sees this came in that way, so what is left to look at is where everything else leads. */
+const online = (): Check => ({ title: 'Your CRM', run: async () => `Runs here, at ${teamAddress()?.replace(/^https?:\/\//, '')}` })
+
 function github(): Check[] {
   if (!githubStatus().connected) throw needs('github')
   let repo = ''
@@ -416,7 +433,7 @@ function github(): Check[] {
 
 // ---- How it is going ----
 
-type Now = Pick<ConnectionCard, 'state' | 'detail'> & { costs?: string; problem?: ConnectionCard['problem']; accounts?: ConnectionCard['accounts'] }
+type Now = Pick<ConnectionCard, 'state' | 'detail' | 'next'> & { costs?: string; problem?: ConnectionCard['problem']; accounts?: ConnectionCard['accounts'] }
 const OFF: Now = { state: 'off', detail: '' }
 const day = (ms: number) => new Date(ms).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
 const clock = (ms: number) => `${day(ms) === day(Date.now()) ? 'today' : `on ${day(ms)}`} at ${new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
@@ -443,25 +460,34 @@ const NOW: Record<ConnectionKey, () => Now> = {
     return refused.length ? { ...at, problem: { text: `Supabase did not take ${many(refused.length, 'record')}. They are safe on this computer.`, fix: { label: 'See which' }, inside: true } } : at
   },
   google: () => {
-    const ids = accountIds(), main = mainAccount(), accounts = ids.map(id => ({ id, name: inAccount(id, googleState).email ?? 'Google account' })).sort((a, b) => Number(b.id === main) - Number(a.id === main))
-    if (!ids.length) return googleApp()?.secret ? { state: 'started', detail: 'Your Google app is ready. Sign in with your account to finish.' } : OFF
-    const bad = accounts.flatMap(a => { const { problem, endsAt, syncCalendar } = accountHealth(a.id), shown = a.id === main || a.id === MAIN || syncCalendar; return problem ? [{ ...a, shown, ...inAccount(a.id, () => googleFix(problem)) }] : endsAt ? [{ ...a, shown, text: `Google signs it out on ${day(endsAt)}, because your Google app is not published yet.`, fix: { label: 'See what to do' } as Fix }] : [] })
-    const [first] = bad, who = ids.length > 1 ? `${first?.name}: ` : ''
+    const ids = ours(), main = mainAccount(), accounts = ids.map(id => ({ id, name: inAccount(id, googleState).email ?? 'Google account' })).sort((a, b) => Number(b.id === main) - Number(a.id === main))
+    if (!ids.length) return googleApp()?.secret ? { state: 'started', detail: 'The Google app is ready. Your own account is still missing.' } : OFF
+    // Publishing the app is for this card. What only one account needs is solved where that one stands.
+    const bad = accounts.flatMap(a => { const { problem, endsAt } = accountHealth(a.id); return problem ? [{ ...a, inside: !isSomebodys(a.id), ...inAccount(a.id, () => googleFix(problem)) }] : endsAt ? [{ ...a, inside: true, text: `Google signs it out on ${day(endsAt)}, because your Google app is not published yet.`, fix: { label: 'See what to do' } as Fix }] : [] })
+    const [first] = bad, inside = bad.every(a => a.inside), who = ids.length > 1 ? `${first?.name}: ` : '', moved = process.env.CRM_HOST && googleApp()?.secret && teamUri()?.works === false
     return {
       state: 'on', detail: `${accounts[0].name}${ids.length > 1 ? ` and ${ids.length - 1} more` : ''}`, accounts,
-      problem: first ? { text: `${who}${first.text}${bad.length > 1 ? ` ${bad.length - 1} more ${bad.length === 2 ? 'account needs' : 'accounts need'} you too.` : ''}`, fix: bad.length > 1 ? { label: 'See all of them', ...(!bad.every(a => a.shown) && { url: '/workflows?tab=mailboxes' }) } : first.fix?.label === 'Sign in again' ? { ...first.fix, account: { id: first.id, email: first.name } } : first.fix, inside: bad.every(a => a.shown) } : null,
+      problem: !googleApp()?.secret ? { text: 'Your account is here, but your Google app has no secret any more. Email and calendar wait until you paste a new one.', fix: { label: 'See what to do' }, inside: true }
+        : first ? { text: `${who}${first.text}${bad.length > 1 ? ` ${bad.length - 1} more ${bad.length === 2 ? 'account needs' : 'accounts need'} you too.` : ''}`, fix: bad.length > 1 ? { label: 'See all of them', ...(!inside && { url: bad.every(a => isSomebodys(a.id)) ? MY_ACCOUNT : '/workflows?tab=mailboxes' }) } : first.fix?.label === 'Sign in again' ? { ...first.fix, account: { id: first.id, email: first.name } } : first.fix, inside }
+        : moved ? { text: 'Google does not know the new address of your CRM yet. Until you add it there, no other account can be connected.', fix: { label: 'See what to do' }, inside: true } : null,
     }
   },
   phone: () => {
     const s = getState(), lines = inOrder(s), [main] = lines, see: Fix = { label: 'See what to do', url: '/settings/phone' }
     if (!s) return OFF
-    if (!main) return { state: 'started', detail: `Connected to ${s.accountName}. Choose a number to finish.`, problem: health.problem ? { text: health.problem, inside: true } : null }
+    if (!main) return { state: 'started', detail: `${s.accountName}. Now it needs a number.`, next: { label: 'Get a number', url: '/settings/phone' }, problem: health.problem ? { text: health.problem, inside: true } : null }
     const at = { state: 'on' as const, detail: `${formatPhone(main.number)}${lines.length > 1 ? ` and ${lines.length - 1} more` : ''}` }, [lost] = strayed(lines)
     if (health.problem || lost) return { ...at, problem: { text: health.problem ?? lost, fix: health.needsKey ? { label: 'Connect again' } : lost ? see : undefined, inside: !!health.problem } }
     const silent = lines.find(l => ['missing', 'refused'].includes(textingOf(l)?.state ?? '')), why = silent && textingOf(silent)!
     return { ...at, problem: silent ? { text: `Texts from ${formatPhone(silent.number)} do not get through yet. ${why!.message}`, fix: why!.link?.startsWith('/') ? { ...see, url: why!.link } : see } : null }
   },
+  vercel: () => {
+    if (process.env.CRM_HOST === 'vercel') return { state: 'on', detail: `Your CRM runs here: ${teamAddress()?.replace(/^https?:\/\//, '')}` }
+    const at = accountOf('vercel')
+    return !at ? OFF : { state: 'on', detail: `${at.name}. Your CRM still runs on this computer.`, problem: supabaseStatus().project ? null : { text: 'Vercel has no database, so Homou keeps your data in your own Supabase. Connect Supabase to host here.', fix: { label: 'Connect Supabase', url: '/settings/connections#supabase' } } }
+  },
   cloud: () => {
+    if (process.env.CRM_HOST === 'cloudflare') return { state: 'on', detail: `Your CRM runs here: ${teamAddress()?.replace(/^https?:\/\//, '')}` }
     const { connected, url, starting, problem, needsToken } = cloudStatus(), detail = url?.replace('https://', '') ?? ''
     if (!connected) return OFF
     return { state: starting ? 'busy' : 'on', detail: starting ? 'A new address takes a few minutes until it works everywhere' : detail, problem: problem ? { text: problem, ...(needsToken && { fix: { label: 'Paste a new token' } }), inside: true } : null }
@@ -483,11 +509,11 @@ const TRIES = (key: ConnectionKey) => ({
   google: 'Sends yourself an email, adds an event to your calendar and takes both away again. Costs nothing.',
   phone: 'Looks at your numbers, at what answers your calls and at your balance. Costs nothing and rings nobody.',
   cloud: 'Opens your page, counts a test open, books a time and cancels it. Costs nothing.',
+  vercel: 'Looks whether Vercel still accepts the saved token. Costs nothing.',
   github: 'Reads one file. It can never change anything.',
 })[key]
 
 export function connectionCards(): ConnectionCard[] {
-  lookedAt = Date.now()
   return CONNECTIONS.map(key => {
     const now = NOW[key]()
     // What was tried before it was disconnected says nothing about the next one.

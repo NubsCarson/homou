@@ -1,21 +1,26 @@
 import { arrayMove, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, ArrowRight, ChevronDown, Copy, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown, Copy, Lock, Pencil, Plus, Trash2, UsersRound } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { SmartListView } from '@shared/types'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api, showError } from '@/lib/api'
-import { putBack, queryClient } from '@/lib/queries'
+import { useMay } from '@/features/records/assign'
+import { putBack, queryClient, useMe, usePref } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { SortableList } from './sortable'
 
 const KEY = ['lists', 'contact']
-export const useSmartLists = () => useQuery({ queryKey: KEY, queryFn: () => api.get<SmartListView[]>('/lists?object=contact') })
+/** The order everybody sees belongs to whoever may set things up. The others have one of their own. */
+export function useSmartLists() {
+  const query = useQuery({ queryKey: KEY, queryFn: () => api.get<SmartListView[]>('/lists?object=contact') }), [order] = usePref<string[]>('list_order', []), own = !useMay()('setup'), at = (id: string) => { const i = order.indexOf(id); return i < 0 ? order.length : i }
+  return { ...query, data: own ? query.data?.toSorted((a, b) => at(a.id) - at(b.id)) : query.data }
+}
 /** Everything a list remembers. */
 export type ListContents = Pick<SmartListView, 'filters' | 'columns' | 'sort'>
 
@@ -26,8 +31,12 @@ const ACTIVE = 'font-medium text-foreground after:absolute after:inset-x-2 after
 export const COLD = 'cold'
 export function SmartListTabs({ lists, active, onSelect, contents }: { lists: SmartListView[]; active: string | null; onSelect: (id: string | null) => void; contents: ListContents }) {
   const { data: cold } = useQuery({ queryKey: ['contacts', 'cold'], queryFn: () => api.get<{ count: number }>('/contacts/cold') })
-  const [renaming, setRenaming] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null), me = useMe(), may = useMay(), team = !!me && !me.alone, [, saveOrder] = usePref<string[]>('list_order', [])
+  /** Your own ones, and with the right also what is everybody's. */
+  const mine = (l: SmartListView) => !team || l.memberId === me.id || (!l.memberId && may('setup'))
+  const share = (l: SmartListView, shared: boolean) => void api.patch(`/lists/${l.id}`, { shared }).then(() => toast(shared ? `Your whole team has the list "${l.name}" now` : `Only you have the list "${l.name}" now`), showError)
   const reorder = (ids: string[]) => {
+    if (!may('setup')) return saveOrder(ids)
     queryClient.setQueryData<SmartListView[]>(KEY, old => ids.map(id => old?.find(l => l.id === id)).filter(l => l !== undefined))
     api.post('/lists/order', { ids }).catch(putBack('lists'))
   }
@@ -36,7 +45,7 @@ export function SmartListTabs({ lists, active, onSelect, contents }: { lists: Sm
     try { await api.del(`/lists/${list.id}`) } catch (err) { return showError(err) }
     onSelect(null)
     const { name, filters, columns, sort, position } = list
-    toast(`Deleted the list "${name}"`, { description: 'The people in it are still here.', action: { label: 'Undo', onClick: () => void api.patch(`/lists/${list.id}`, { object: 'contact', name, filters, columns, sort, position }).then(() => onSelect(list.id), showError) } })
+    toast(`Deleted the list "${name}"`, { description: 'The people in it are still here.', action: { label: 'Undo', onClick: () => void api.post('/lists', { id: list.id, object: 'contact', name, filters, columns, sort, position, shared: !list.memberId }).then(() => onSelect(list.id), showError) } })
   }
   return (
     <div className="flex shrink-0 items-center overflow-x-auto border-b px-2 [scrollbar-width:none]" role="tablist" aria-label="Smart lists">
@@ -45,12 +54,14 @@ export function SmartListTabs({ lists, active, onSelect, contents }: { lists: Sm
       <SortableList horizontal ids={lists.map(l => l.id)} onReorder={reorder}>
         {lists.map((l, i) => (
           <ListTab key={l.id} list={l} active={l.id === active} onSelect={() => onSelect(l.id)} renaming={renaming === l.id} onRenamed={name => { setRenaming(null); if (name && name !== l.name) { queryClient.setQueryData<SmartListView[]>(KEY, old => old?.map(x => (x.id === l.id ? { ...x, name } : x))); api.patch(`/lists/${l.id}`, { name }).catch(putBack('lists')) } }}>
-            <DropdownMenuItem onSelect={() => setRenaming(l.id)}><Pencil />Rename</DropdownMenuItem>
+            {team && l.memberId && <DropdownMenuLabel className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground"><Lock className="size-3" />Only you</DropdownMenuLabel>}
+            {mine(l) && <DropdownMenuItem onSelect={() => setRenaming(l.id)}><Pencil />Rename</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => void create({ name: `${l.name} copy`, filters: l.filters, columns: l.columns, sort: l.sort }).catch(showError)}><Copy />Duplicate</DropdownMenuItem>
             {i > 0 && <DropdownMenuItem onSelect={() => reorder(arrayMove(lists.map(x => x.id), i, i - 1))}><ArrowLeft />Move left</DropdownMenuItem>}
             {i < lists.length - 1 && <DropdownMenuItem onSelect={() => reorder(arrayMove(lists.map(x => x.id), i, i + 1))}><ArrowRight />Move right</DropdownMenuItem>}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={() => void remove(l)}><Trash2 />Delete list</DropdownMenuItem>
+            {team && mine(l) && <DropdownMenuItem onSelect={() => share(l, !!l.memberId)}>{l.memberId ? <><UsersRound />Share with the team</> : <><Lock />Keep it for myself</>}</DropdownMenuItem>}
+            {mine(l) && <><DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onSelect={() => void remove(l)}><Trash2 />Delete list</DropdownMenuItem></>}
           </ListTab>
         ))}
       </SortableList>

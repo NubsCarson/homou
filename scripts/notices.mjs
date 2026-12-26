@@ -8,7 +8,8 @@ export const FILE = at('THIRD-PARTY-NOTICES.txt')
 /** Folders in node_modules whose code people get: what the server needs, what the screens are built from, and everything those need. */
 export function shipped() {
   const { packages } = JSON.parse(read(at('package-lock.json'))), own = packages[''], found = new Set()
-  const sources = fs.readdirSync(at('web'), { recursive: true }).map(String).filter(f => /\.(tsx?|css)$/.test(f)).map(f => read(at('web', f))).join('\n')
+  // The screens, and what goes online with the CRM (scripts/build-cloudflare.mjs).
+  const sources = ['web', 'host'].flatMap(dir => fs.readdirSync(at(dir), { recursive: true }).map(String).filter(f => /\.(tsx?|css)$/.test(f)).map(f => read(at(dir, f)))).join('\n')
   const inScreens = name => new RegExp(`(?:from|import)\\s*\\(?\\s*["']${name}["'/]`).test(sources)
   const add = (name, from) => {
     // Node looks next to the package first, and then further up.

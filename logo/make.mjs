@@ -36,8 +36,8 @@ export function all(source) {
       ['desktop/icon-full.png', 1024, svg('100 100 824 824', onTile)],
       ['desktop/trayTemplate.png', 18, bar],
       ['desktop/trayTemplate@2x.png', 36, bar],
-      // A phone rounds the corners itself, and shows black where there is nothing.
-      ['web/public/apple-touch-icon.png', 180, svg('0 0 180 180', `<rect width="180" height="180" fill="${TILE}"/><g transform="translate(32.7 32.7) scale(3.58)">${shapes(mark, BLUE[1], REST[1])}</g>`)],
+      // A phone rounds the corners itself, and shows black where there is nothing. The two others are for web/public/app.webmanifest.
+      ...[['apple-touch-icon', 180], ['app-192', 192], ['app-512', 512]].map(([name, size]) => [`web/public/${name}.png`, size, svg('0 0 180 180', `<rect width="180" height="180" fill="${TILE}"/><g transform="translate(32.7 32.7) scale(3.58)">${shapes(mark, BLUE[1], REST[1])}</g>`)]),
     ],
   }
 }

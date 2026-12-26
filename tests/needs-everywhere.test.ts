@@ -24,7 +24,7 @@ import { NEEDS, needText } from '../shared/needs.ts'
 import { lastWords } from '../web/src/features/ai/agent-text'
 import { asked, askForError } from '../web/src/features/needs/ask'
 
-const call = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: res.status, body: await res.json() } }
+const call = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }); return { status: res.status, body: await res.json() } }
 const problem = (fn: () => unknown) => { try { fn() } catch (err) { return err as AppError } throw new Error('It worked') }
 let n = 0
 const lead = (firstName: string) => createContact({ firstName, type: 'lead', email: `${firstName.toLowerCase()}${++n}@example.com` })
@@ -52,9 +52,9 @@ describe('an agent without an AI', () => {
     await eventsSettled()
     expect(missed()).toEqual(['Nora', 'Omar'])
     expect(told()).toMatchObject([{ title: 'Welcome is waiting for AI', link: `/agents/${id}`, body: expect.stringContaining('Nora') }])
-    expect(lastWords(agentView(id), true).text).toBe('2 people came by, and I need an AI to look at them.')
-    expect(lastWords(agentView(id)).text).toMatch(/Shall I look at them now/)
-    expect(lastWords({ ...agentView(id), missed: [] }, true).text).toBe('I start as soon as an AI is connected.')
+    expect(lastWords({ ...agentView(id), waits: true }).text).toBe('2 people came by, and I need an AI to look at them.')
+    expect(lastWords({ ...agentView(id), waits: false }).text).toMatch(/Shall I look at them now/)
+    expect(lastWords({ ...agentView(id), missed: [], waits: true }).text).toBe('I start as soon as an AI is connected.')
   })
   it('looks at them after all once you say so, and knows that it is late', async () => {
     lead('Nora'); lead('Omar')
@@ -150,7 +150,7 @@ describe('Ask AI, asked for something that is not there', () => {
     updateCalendar(cal.id, { booking: { ...cal.booking, on: true } as never })
     const said = await useTool(session(null), tool, {})
     expect(said).toMatchObject({ failed: true, text: expect.stringContaining(needText('booking_links')) })
-    for (const part of [NEEDS.cloud.why, 'Costs: Free.', '[Connect Cloudflare](/settings/connections#cloud)']) expect(said.text).toContain(part)
+    for (const part of [NEEDS.cloud.why, 'Costs: Free to start.', '[Connect Cloudflare](/settings/connections#cloud)']) expect(said.text).toContain(part)
     // Those can end up in front of a customer.
     const agent = await useTool(session('some-agent'), tool, { calendarId: cal.id })
     expect(agent.failed).toBe(true)
@@ -161,7 +161,8 @@ describe('Ask AI, asked for something that is not there', () => {
     saveAiSettings({ mode: 'key' })
     useFakeModel(async req => { heard.push(req.prompt, req.system); return { text: 'Booking links need Cloudflare.', data: undefined } })
     await startChat({ message: 'Send Maya my booking link' }).finished
-    for (const key of ['phone', 'google', 'cloud'] as const) expect(heard[0]).toContain(`[${NEEDS[key].action}](${NEEDS[key].to})`)
+    // Twilio was connected above, so only a number is missing there.
+    for (const { action, to } of [NEEDS.phone.next, NEEDS.google, NEEDS.cloud]) expect(heard[0]).toContain(`[${action}](${to})`)
     expect(heard[1]).toMatch(/not connected or set up yet, say so in one sentence with the reason/)
   })
   it('keeps the screen short: only the error itself is written down', async () => {

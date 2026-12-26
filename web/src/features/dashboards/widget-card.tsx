@@ -7,6 +7,7 @@ import { useShell } from '@/components/app/shell'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Explain } from '@/features/reports/parts'
+import { useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { WidgetBody } from './widget-body'
 
@@ -25,38 +26,38 @@ export function EditableText({ value, onSave, label, placeholder, className, inp
 }
 
 type Actions = { onRename: (title: string) => void; onEdit: () => void; onDuplicate: () => void; onDelete: () => void; onSave: () => void }
-export function WidgetCard({ widget: w, data, currency, columns, style, actions, resizing }: { widget: Widget; data: WidgetData | undefined; currency: string; /** How many the page has now. On a small screen every widget is as wide as it can be. */ columns: number; style: React.CSSProperties; actions: Actions; resizing: boolean }) {
-  const { setNodeRef, setActivatorNodeRef, attributes, listeners, isDragging } = useSortable({ id: w.id })
-  const { openAssistant } = useShell(), [asTable, setAsTable] = useState(false), plain = w.type === 'text', chart = !plain && w.type !== 'number' && w.type !== 'table'
-  const menu = (
+export function WidgetCard({ widget: w, data, currency, columns, style, actions, resizing, locked }: { widget: Widget; /** It can be looked at and not changed. */ locked?: boolean; data: WidgetData | undefined; currency: string; /** How many the page has now. On a small screen every widget is as wide as it can be. */ columns: number; style: React.CSSProperties; actions: Actions; resizing: boolean }) {
+  const { setNodeRef, setActivatorNodeRef, attributes, listeners, isDragging } = useSortable({ id: w.id, disabled: locked })
+  const exports = useMe()?.rights.export, { openAssistant } = useShell(), [asTable, setAsTable] = useState(false), plain = w.type === 'text', chart = !plain && w.type !== 'number' && w.type !== 'table'
+  const menu = locked && plain ? null : (
     <div className={cn('ml-auto flex shrink-0 items-center', ON_HOVER)}>
-      <Button variant="ghost" size="icon-xs" aria-label={`Edit ${w.title || 'this widget'}`} title="Edit" className={cn('text-muted-foreground', NO_TOUCH)} onClick={actions.onEdit}><Pencil /></Button>
+      {!locked && <Button variant="ghost" size="icon-xs" aria-label={`Edit ${w.title || 'this widget'}`} title="Edit" className={cn('text-muted-foreground', NO_TOUCH)} onClick={actions.onEdit}><Pencil /></Button>}
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-xs" aria-label={`More for ${w.title || 'this widget'}`} className="text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end" onCloseAutoFocus={e => e.preventDefault()}>
-          <DropdownMenuItem onSelect={actions.onEdit}><Pencil />Edit</DropdownMenuItem>
-          <DropdownMenuItem onSelect={actions.onDuplicate}><Copy />Duplicate</DropdownMenuItem>
+          {!locked && <DropdownMenuItem onSelect={actions.onEdit}><Pencil />Edit</DropdownMenuItem>}
+          {!locked && <DropdownMenuItem onSelect={actions.onDuplicate}><Copy />Duplicate</DropdownMenuItem>}
           {chart && <DropdownMenuItem onSelect={() => setAsTable(!asTable)}>{asTable ? <ChartNoAxesColumn /> : <Table2 />}{asTable ? 'Show as a chart' : 'Show as a table'}</DropdownMenuItem>}
-          {!plain && <DropdownMenuItem disabled={!data?.columns.length} onSelect={actions.onSave}><Download />Save as a spreadsheet</DropdownMenuItem>}
+          {!plain && exports && <DropdownMenuItem disabled={!data?.columns.length} onSelect={actions.onSave}><Download />Save as a spreadsheet</DropdownMenuItem>}
           {!plain && <DropdownMenuItem onSelect={() => openAssistant(`What stands out in "${w.title}" on this page?`)}><Sparkles />Ask AI about this</DropdownMenuItem>}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={actions.onDelete}><Trash2 />Remove</DropdownMenuItem>
+          {!locked && <><DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={actions.onDelete}><Trash2 />Remove</DropdownMenuItem></>}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
   )
   return (
     <section ref={setNodeRef} style={style} aria-label={w.title || 'Text'} data-widget={w.id} className={cn('group/card relative flex min-w-0 flex-col rounded-lg print:break-inside-avoid', plain ? 'border border-transparent hover:border-border' : 'border bg-card', isDragging && 'opacity-35', resizing && 'ring-2 ring-brand/50')}>
-      <div {...listeners} className={cn('@container relative flex shrink-0 cursor-grab touch-pan-y items-center gap-1.5 pr-1.5 active:cursor-grabbing', plain ? 'h-8 pl-0.5' : 'h-9 pl-4')}>
-        <button type="button" ref={setActivatorNodeRef} {...attributes} aria-label={`Move ${w.title || 'this widget'}. Press space, then the arrow keys`} className={cn('absolute top-1/2 -translate-y-1/2 cursor-grab rounded text-muted-foreground/60 outline-none focus-visible:ring-2 focus-visible:ring-ring', plain ? '-left-4' : 'left-0.5', ON_HOVER, NO_TOUCH)}><GripVertical className="size-3.5" /></button>
-        <h3 className={cn('flex min-w-0', plain ? 'text-[15px] font-semibold tracking-tight' : w.type === 'number' ? 'text-[13px] text-muted-foreground' : 'text-sm font-medium')}><EditableText label="Title" placeholder={plain ? 'Add a heading' : 'Add a title'} value={w.title} onSave={actions.onRename} /></h3>
+      <div {...listeners} className={cn('@container relative flex shrink-0 touch-pan-y items-center gap-1.5 pr-1.5', !locked && 'cursor-grab active:cursor-grabbing', plain ? 'h-8 pl-0.5' : 'h-9 pl-4')}>
+        {!locked && <button type="button" ref={setActivatorNodeRef} {...attributes} aria-label={`Move ${w.title || 'this widget'}. Press space, then the arrow keys`} className={cn('absolute top-1/2 -translate-y-1/2 cursor-grab rounded text-muted-foreground/60 outline-none focus-visible:ring-2 focus-visible:ring-ring', plain ? '-left-4' : 'left-0.5', ON_HOVER, NO_TOUCH)}><GripVertical className="size-3.5" /></button>}
+        <h3 className={cn('flex min-w-0', plain ? 'text-[15px] font-semibold tracking-tight' : w.type === 'number' ? 'text-[13px] text-muted-foreground' : 'text-sm font-medium')}>{locked ? <span className="truncate">{w.title}</span> : <EditableText label="Title" placeholder={plain ? 'Add a heading' : 'Add a title'} value={w.title} onSave={actions.onRename} />}</h3>
         {data?.about && <span className="print:hidden"><Explain about={w.title || 'this'}><span className="whitespace-pre-line">{data.about}</span></Explain></span>}
         {/* In a narrow tile the title needs the room. A number says "Right now" underneath. */}
         {(data?.now ? w.type !== 'number' : w.query?.range) && <span className="hidden shrink-0 truncate text-xs text-muted-foreground @[15rem]:inline">{data?.now ? 'Right now' : rangeLabel(w.query!.range!)}</span>}
         {menu}
       </div>
       <div className={cn('min-h-0 flex-1', plain ? 'overflow-y-auto px-0.5' : w.type === 'number' ? 'px-4 pb-1.5' : 'px-4 pt-1 pb-3')}><WidgetBody widget={w} data={data} currency={currency} asTable={asTable} /></div>
-      <Corner id={w.id} title={w.title} wide={columns === 12} />
+      {!locked && <Corner id={w.id} title={w.title} wide={columns === 12} />}
     </section>
   )
 }

@@ -33,7 +33,10 @@ app.commandLine.appendSwitch('host-resolver-rules', 'MAP localhost 127.0.0.1')
 let win: BrowserWindow | null = null
 let quitting = false, inside: typeof import('./inside.ts') | null = null
 let trouble: Trouble | null = null
-const isCrm = (url: string) => [ORIGIN, `http://localhost:${setup.port}`, addressOf(setup.port)].includes(URL.parse(url)?.origin ?? '')
+/** Where the CRM runs while it is not on this computer. Only what the CRM here says, which made it. */
+let online: string | null = null
+async function whereIsIt() { const at = await ask<{ phase: string; address: string | null }>('/host'); if (at) online = at.phase === 'here' ? null : URL.parse(at.address ?? '')?.origin ?? null }
+const isHome = (url: string) => [ORIGIN, `http://localhost:${setup.port}`, addressOf(setup.port)].includes(URL.parse(url)?.origin ?? ''), isCrm = (url: string) => isHome(url) || (!!online && URL.parse(url)?.origin === online)
 /** Compared as a file, because the same folder can be written in several ways in an address. */
 const isStart = (url: string) => { try { return fileURLToPath(url) === START } catch { return false } }
 const tell = (news: AppNews) => { if (win && isCrm(win.webContents.getURL())) win.webContents.send('crm', news) }
@@ -79,7 +82,7 @@ async function ready() {
   })
   ses.setPermissionCheckHandler((_contents, permission, origin, details) => ours(origin) && (may.includes(permission) || (permission === 'media' && details.mediaType === 'audio')))
   ses.on('will-download', (_event, item) => sites.catchDownload(item, null))
-  sites.startSites({ window: () => win, port: setup.port, isCrm, tell, outside, menu: contextMenu })
+  sites.startSites({ window: () => win, ask: fromWindow, isCrm, tell, outside, menu: contextMenu })
   Menu.setApplicationMenu(menu())
   openWindow()
   await inside?.start({ data: setup.data!, notes: setup.notes, window: () => win, show, news, close: () => { quitting = true; win?.hide(); return stopServer(setup) }, open: async () => { quitting = false; show(); await boot() } })
@@ -136,7 +139,15 @@ function openWindow() {
   win.on('closed', () => { win = null })
 
   // Only the CRM is ever shown here. A sign-in page, such as Google's, goes to the normal browser and the CRM hears about it from its server.
-  const stay = (event: { preventDefault(): void; url: string }) => { if (isCrm(event.url) || isStart(event.url)) return; event.preventDefault(); outside(event.url); tell({ on: 'outside', host: URL.parse(event.url)?.hostname ?? '' }) }
+  const stay = (event: { preventDefault(): void; url: string }) => {
+    const { url } = event
+    if (isCrm(url) || isStart(url)) return
+    event.preventDefault()
+    // It may have moved online just now, and that is where the page goes on.
+    void whereIsIt().then(() => { if (isCrm(url)) return void win?.loadURL(url).catch(() => {}); outside(url); tell({ on: 'outside', host: URL.parse(url)?.hostname ?? '' }) })
+  }
+  // The online CRM cannot be reached. This computer says so, and knows the ways on.
+  page.on('did-fail-load', (_event, code, _text, url, main) => { if (main && code !== -3 && isCrm(url) && !isHome(url)) void win?.loadURL(`${ORIGIN}/?stay`).catch(() => {}) })
   // The page opens in the size it had last.
   page.on('dom-ready', lineUp)
   page.on('will-navigate', stay)
@@ -206,6 +217,7 @@ const boot = () => (booting ??= (async () => {
   if (quitting) return
   if (problem) return void await startScreen(problem)
   trouble = null
+  await whereIsIt()
   if (win && !isCrm(win.webContents.getURL())) {
     const known = await ask<LeadSite[]>('/leads/sites')
     if (known) sites.sweep(known.map(s => s.id))
@@ -230,6 +242,8 @@ function gone(ranFor: number, code: number | null) {
 
 // ---- What the CRM knows ----
 
+/** To the CRM that is in the window. Online it wants to know who it is, and the window is signed in there. */
+const fromWindow = (at: string, init: RequestInit) => (isHome(win!.webContents.getURL()) ? fetch(`${addressOf(setup.port)}/api${at}`, init) : session.defaultSession.fetch(`${online}/api${at}`, { ...init, credentials: 'include' }))
 async function ask<T>(at: string): Promise<T | null> { try { const res = await fetch(`${addressOf(setup.port)}/api${at}`, { signal: AbortSignal.timeout(5_000) }); return res.ok ? await res.json() as T : null } catch { return null } }
 let awake: number | null = null, missed = 0
 async function look() {
@@ -268,8 +282,11 @@ ipcMain.handle('start', async (event, what: unknown) => {
 })
 ipcMain.handle('crm', (event, command: unknown) => {
   if (!from(event, isCrm)) throw new Error('Only the CRM can ask that')
+  // What is about the data on this computer is only for the CRM that runs on it.
+  if (!isHome(event.senderFrame!.url) && !ANYWHERE.includes((command as { do?: string })?.do ?? '')) throw new Error('That only works while the CRM runs on this computer')
   return obey(command as Record<string, unknown>)
 })
+const ANYWHERE = ['outside', 'about', 'check', 'update', 'with-computer', 'look', 'home', 'open', 'place', 'picture', 'back', 'forward', 'reload', 'stop', 'go', 'zoom', 'find', 'keep', 'reveal']
 const word = (v: unknown, max = 4000) => { if (typeof v !== 'string' || v.length > max) throw new Error('That is not text'); return v }
 const idOf = (v: unknown) => { if (!/^[\w-]{1,64}$/.test(word(v))) throw new Error('That is not a platform'); return v as string }
 const web = (v: unknown) => { const url = word(v); if (!['http:', 'https:'].includes(URL.parse(url)?.protocol ?? '') || isCrm(url)) throw new Error('That is not a web address'); return url }
@@ -297,6 +314,7 @@ function obey(c: Record<string, unknown>): unknown {
     case 'with-computer': return inside?.openWithComputer(c.on === true)
     case 'look': { const theme = THEMES.find(t => t === c.theme); if (!theme) throw new Error('That is not a look'); return dress({ glass: c.glass === true, theme, opening: c.opening === true }) }
     case 'bring': return void ask<{ pending: boolean }>('/setup').then(setup => inside?.bring(!setup?.pending))
+    case 'home': return void win?.loadURL(`${ORIGIN}/?stay`).catch(() => {})
     case 'reveal': { const file = sites.savedFile(word(c.key)); if (file) shell.showItemInFolder(file); return }
     default: throw new Error('That is not something the app does')
   }

@@ -1,3 +1,5 @@
+import type { Began } from './google-auth.ts'
+
 /** Something that happened on the public page. `n` is its own number there. */
 export type Pulled<T = any> = { n: number; kind: string; token: string; at: number; data: T }
 
@@ -14,4 +16,4 @@ export const onPush = (key: string, make: () => unknown) => { sources.set(key, m
 export const onPulled = <T>(kind: string, handler: (item: Pulled<T>) => unknown) => { receivers.set(kind, handler) }
 
 /** Filled in by booking: whether the page looks at Google Calendar by itself, and the Google sign-in that lets it. */
-export const liveCalendar: { on: () => boolean; signIn?: () => string | Promise<string> } = { on: () => false }
+export const liveCalendar: { on: () => boolean; signIn?: (began: Began) => string | Promise<string> } = { on: () => false }

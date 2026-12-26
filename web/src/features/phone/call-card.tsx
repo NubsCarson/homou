@@ -1,12 +1,12 @@
 import { addDays, nextMonday, set } from 'date-fns'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, CalendarPlus, Check, CircleCheckBig, Grid3x3, MessageSquare, Mic, MicOff, Phone, PhoneOff } from 'lucide-react'
+import { ArrowRight, CalendarPlus, Check, CircleCheckBig, Grid3x3, MessageSquare, Mic, MicOff, Phone, PhoneForwarded, PhoneOff } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import type { CallResult, Resulted } from '@shared/calls'
 import type { AppointmentView, Call, Conversation } from '@shared/types'
-import type { PhoneStatus } from '@shared/views'
 import { ContactAvatar, ContactLink } from '@/components/app/contact'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Kbd } from '@/components/ui/kbd'
@@ -17,36 +17,44 @@ import { patchDraft } from '@/features/conversations/drafts'
 import { api, qs, showError } from '@/lib/api'
 import { duration } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { Asking, Given, HandOver, useTitle } from './handover'
 import { Keypad } from './keypad'
-import { useWhichNumber } from './numbers'
+import { useIsRecorded, useWhichNumber } from './numbers'
 import { phoneName, type Live, type PhoneControls } from './phone-provider'
 import { AskWhen, ChangeDay, ResultButtons, useResults } from './results'
-import { Timer, TITLES } from './timer'
+import { Timer } from './timer'
 
 /** What a list of calls does once it is said how one went. */
 export type Docked = { onResult: (r: CallResult, saved: Promise<Resulted | null>) => void; onSkip: () => void }
+/** Who is at the other end. In a team it says whose contact it is, and only that when you do not see them. */
+function useWho({ name, contactId, of, waits }: Live) {
+  const { me, callIt } = usePeople(), whose = of && of !== me?.id ? callIt(of) : '', hidden = of !== undefined && !contactId && !name
+  return { hidden: hidden && (whose ? `A contact of ${whose}'s` : 'A contact nobody has yet'), aside: !whose ? '' : waits ? `${whose} is asked first` : hidden ? '' : `${whose}'s contact` }
+}
 /** The same card from ringing to the wrap-up, so notes typed during the call are still there afterwards. `docked`: it is part of a list of calls, which says who it is itself and goes on by itself. */
 export function CallCard({ live, controls, docked }: { live: Live; controls: PhoneControls; docked?: Docked }) {
   const { phase } = live
   const notes = live.notes ?? '', setNotes = (notes: string) => controls.patch(live.id, { notes })
-  const [keypad, setKeypad] = useState(false)
+  const [open, setOpen] = useState<'keypad' | 'hand'>(), keypad = open === 'keypad', title = useTitle(live), toggle = (what: 'keypad' | 'hand') => setOpen(open === what ? undefined : what)
   const [sent, setSent] = useState('')
-  const recording = useQuery({ queryKey: ['connections', 'phone'], queryFn: () => api.get<PhoneStatus>('/phone/status'), enabled: phase === 'active' && !live.practice }).data?.record
+  const recording = useIsRecorded(live.line) && !live.practice
   useSaveNotes(live, controls)
-  const mine = useWhichNumber()(live.line)
+  const mine = useWhichNumber()(live.line), { hidden, aside } = useWho(live)
   const number = phoneName(live.phone), first = live.name?.split(' ')[0] ?? number
-  const wrapUp = phase === 'ended' || phase === 'log'
-  const how = [live.practice && 'Practice, nobody is called', phase === 'ended' && !live.manual && (live.answeredAt ? `Talked for ${duration((live.endedAt! - live.answeredAt) / 1000)}` : 'Not answered'), phase === 'active' && recording && 'Recording']
+  const wrapUp = phase === 'ended' || phase === 'log', asking = live.hand?.how === 'asking' && phase === 'active', back = live.hand?.how === 'back' && phase === 'connecting', asked = live.hand?.how === 'asked'
+  // A teammate has it now, and says how it went.
+  const theirs = wrapUp && live.hand?.how === 'given' && !!live.hand.who.memberId
+  const how = [live.practice && 'Practice, nobody is called', phase === 'ended' && !live.manual && (live.answeredAt ? `Talked for ${duration((live.endedAt! - live.answeredAt) / 1000)}` : 'Not answered'), phase === 'active' && recording && !asking && !asked && 'Recording']
   return (
     <div className={cn('space-y-4', !docked && 'p-4')}>
       {docked ? (
-        <div className="flex items-center gap-2 text-[13px] text-muted-foreground"><span role="status" className="font-medium text-foreground">{live.manual && phase === 'ended' ? 'Call saved' : TITLES[phase]}</span>{phase === 'active' && <Timer since={live.answeredAt!} />}{[...how, mine && `from ${mine}`].filter(Boolean).map(x => <span key={String(x)}>· {x}</span>)}</div>
+        <div className="flex items-center gap-2 text-[13px] text-muted-foreground"><span role="status" className="font-medium text-foreground">{title}</span>{phase === 'active' && <Timer since={live.answeredAt!} />}{[...how, mine && `from ${mine}`].filter(Boolean).map(x => <span key={String(x)}>· {x}</span>)}</div>
       ) : (
         <div className="flex items-center gap-3">
           {live.name ? <ContactAvatar name={live.name} className="size-10" /> : <span className="grid size-10 shrink-0 place-items-center rounded-full bg-muted"><Phone className="size-4 text-muted-foreground" /></span>}
           <div className="min-w-0 flex-1">
-            <p className="flex font-medium"><ContactLink id={live.contactId} name={live.name ?? number} /></p>
-            <p className="truncate text-[13px] text-muted-foreground">{[...how, live.name && number, mine && `${live.direction === 'in' ? 'to' : 'from'} ${mine}`].filter(Boolean).join(' · ')}</p>
+            <p className="flex font-medium"><ContactLink id={live.contactId} name={hidden || live.name || number} /></p>
+            <p className="truncate text-[13px] text-muted-foreground">{[...how, aside, (live.name || hidden) && number, mine && `${live.direction === 'in' ? 'to' : 'from'} ${mine}`].filter(Boolean).join(' · ')}</p>
           </div>
         </div>
       )}
@@ -65,19 +73,24 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
           {docked && <Button variant="ghost" onClick={docked.onSkip}>Skip<ArrowRight /><Kbd className="max-md:hidden">S</Kbd></Button>}
         </div>
       )}
-      {(phase === 'connecting' || phase === 'ringing' || phase === 'active') && (
-        <div className="grid grid-cols-3 gap-2">
+      {asking && <Asking live={live} first={first} controls={controls} />}
+      {(phase === 'connecting' || phase === 'ringing' || phase === 'active') && !asking && !back && (
+        <div className={cn('grid grid-cols-2 gap-2', docked && 'sm:grid-cols-4')}>
           <Button variant={live.muted ? 'secondary' : 'outline'} size="sm" aria-pressed={!!live.muted} disabled={phase !== 'active'} onClick={controls.mute}>{live.muted ? <MicOff /> : <Mic />}{live.muted ? 'Muted' : 'Mute'}{docked && <Kbd className="max-md:hidden">M</Kbd>}</Button>
-          <Button variant={keypad ? 'secondary' : 'outline'} size="sm" aria-expanded={keypad} disabled={phase !== 'active' || live.practice} onClick={() => setKeypad(!keypad)}><Grid3x3 />Keypad</Button>
+          {!asked && <Button variant={keypad ? 'secondary' : 'outline'} size="sm" aria-expanded={keypad} disabled={phase !== 'active' || live.practice} onClick={() => toggle('keypad')}><Grid3x3 />Keypad</Button>}
+          {!asked && <Button variant={open === 'hand' ? 'secondary' : 'outline'} size="sm" aria-expanded={open === 'hand'} disabled={phase !== 'active' || live.practice || live.unlisted || !live.sid} onClick={() => toggle('hand')}><PhoneForwarded />Hand over</Button>}
           <Button variant="destructive" size="sm" onClick={controls.hangUp}><PhoneOff />Hang up{docked && <Kbd className="bg-white/20 text-white max-md:hidden">H</Kbd>}</Button>
         </div>
       )}
-      {phase === 'active' && keypad && <div className="space-y-2">{sent && <p aria-label="Keys pressed" className="truncate text-center font-medium tabular-nums" dir="rtl">{sent}</p>}<Keypad onPress={d => { controls.press(d); setSent(s => s + d) }} /></div>}
-      {wrapUp && !docked && <HowItWent live={live} controls={controls} />}
-      {(phase === 'ringing' || phase === 'active' || wrapUp) && <Textarea aria-label="Notes" data-call-notes placeholder={`Notes, saved to ${live.name ?? 'this contact'}`} className="max-h-40 min-h-20 resize-none text-sm" value={notes} onChange={e => setNotes(e.target.value)} />}
+      {phase === 'active' && open === 'hand' && !live.hand?.talking && !asking && <HandOver live={live} first={first} controls={controls} />}
+      {phase === 'active' && !asking && keypad && <div className="space-y-2">{sent && <p aria-label="Keys pressed" className="truncate text-center font-medium tabular-nums" dir="rtl">{sent}</p>}<Keypad onPress={d => { controls.press(d); setSent(s => s + d) }} /></div>}
+      {wrapUp && live.unlisted && <p className="text-[13px] text-muted-foreground">This is a teammate's own phone, so nothing is kept of the call.</p>}
+      {wrapUp && live.hand?.how === 'given' && <Given live={live} first={first} controls={controls} />}
+      {wrapUp && !docked && !live.unlisted && (!theirs || live.taskId) && <HowItWent live={live} controls={controls} />}
+      {!theirs && (phase === 'ringing' || phase === 'active' || wrapUp) && !live.unlisted && <Textarea aria-label="Notes" data-call-notes placeholder={`Notes, saved to ${live.name ?? 'this contact'}`} className="max-h-40 min-h-20 resize-none text-sm" value={notes} onChange={e => setNotes(e.target.value)} />}
       {wrapUp && docked && <HowItWent live={live} controls={controls} docked={docked} />}
       {phase === 'log' && <LogActions live={live} controls={controls} />}
-      {phase === 'ended' && !docked && <NextSteps live={live} first={first} onDone={controls.close} />}
+      {phase === 'ended' && !docked && (live.unlisted || theirs ? <div className="flex justify-end"><Button size="sm" onClick={controls.close}>Done</Button></div> : <NextSteps live={live} first={first} onDone={controls.close} />)}
     </div>
   )
 }
@@ -87,7 +100,8 @@ function useSaveNotes(live: Live, controls: PhoneControls) {
   const saved = useRef({ text: live.notes ?? '', onContact: false })
   const over = live.phase === 'ended', notes = live.notes ?? ''
   const save = useEffectEvent((onContact: boolean) => {
-    if (live.phase === 'log' || !notes.trim() || (notes === saved.current.text && (saved.current.onContact || !onContact))) return
+    // What stood there went along when it was handed over.
+    if (live.phase === 'log' || (live.hand?.how === 'given' && live.hand.who.memberId) || !notes.trim() || (notes === saved.current.text && (saved.current.onContact || !onContact))) return
     saved.current = { text: notes, onContact }
     controls.keepNotes(live, onContact)
   })
@@ -131,8 +145,8 @@ function LogActions({ live, controls }: { live: Live; controls: PhoneControls })
   const save = async () => {
     setSaving(true)
     try {
-      const call = await api.post<Call>('/phone/calls', { phone: live.phone, contactId: live.contactId, direction: 'out', notes: live.notes?.trim() || undefined })
-      controls.patch(live.id, { phase: 'ended', callId: call.id, contactId: call.contactId })
+      const call = await api.post<Call | null>('/phone/calls', { phone: live.phone, contactId: live.contactId, direction: 'out', notes: live.notes?.trim() || undefined })
+      controls.patch(live.id, { phase: 'ended', ...(call ? { callId: call.id, contactId: call.contactId } : { unlisted: true }) })
     } catch (err) { showError(err); setSaving(false) }
   }
   return (

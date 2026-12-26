@@ -4,11 +4,14 @@ import { ChevronDown, FileText as FileIcon, Lock, Mail, MessageSquare, Paperclip
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import TextareaAutosize from 'react-textarea-autosize'
+import type { MailboxView } from '@shared/campaigns'
+import { MY_ACCOUNT } from '@shared/connections'
 import type { ContactView, ConversationView, Dnd, MessageView, Template } from '@shared/types'
 import { PRACTICE_LATER, SLEEP } from '@shared/needs'
 import type { GoogleStatus } from '@shared/views'
 import { DateTimePicker } from '@/components/app/date-time'
 import { MergeMenu } from '@/components/app/merge-field'
+import { usePeople } from '@/components/app/person'
 import { InsertBookingLink } from '@/features/calendar/booking-links'
 import { Button } from '@/components/ui/button'
 import { ButtonGroup } from '@/components/ui/button-group'
@@ -25,15 +28,19 @@ import { NeedNote, WaitingNotes } from '@/features/needs/line'
 import { needsOfTags, useNeed, useWaiting } from '@/features/needs/use-need'
 import { FromMenu, useFromNumber } from '@/features/phone/numbers'
 import { CarrierNotice } from '@/features/settings/registration/card'
+import { useIsOwner } from '@/features/settings/sections'
 import { api, showError } from '@/lib/api'
 import { fileSize, phoneText } from '@/lib/format'
-import { useAccount, useConnections, usePref } from '@/lib/queries'
+import { useOnline } from '@/features/needs/sleep'
+import { useAccount, useConnections, useMe, usePref } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { asHtml, fillMessage, fillTags, fillTemplate, notice, plainText, tagLabel, textParts, useAttach, useMessage, useMyAddress, useSend, useSender, withoutTags } from './data'
-import { getDraft, patchDraft, setDraft, useDraft, type Draft, type DraftFile } from './drafts'
+import { asHtml, fillMessage, fillTags, fillTemplate, notice, plainText, tagLabel, textParts, useAttach, useMessage, useMyAddress, useSend, useSender, useSpeaker, withoutTags } from './data'
+import { getDraft, hasContent, patchDraft, setDraft, useDraft, type Draft, type DraftFile } from './drafts'
 import { FormatButtons, insertText, useEmailEditor } from './email-editor'
 import { replyDefaults, wentElsewhere } from './email-html'
 import { LaterItems, PickTimeDialog } from './later'
+import { MailboxMenu } from './mailbox-menu'
+import { stillNamed, useMentions } from './mention'
 import { NoPracticeReply, PracticeReply } from './practice-reply'
 import { ScheduledStrip } from './scheduled'
 import { TemplateMenu } from './template-menu'
@@ -84,7 +91,7 @@ function Attachment({ file, onRemove }: { file: DraftFile; onRemove: () => void 
 }
 
 /** Why nothing can be sent on this channel, with the button that fixes it. */
-function Blocked({ contact, channel, reason }: { contact: ContactView; channel: 'sms' | 'email'; reason: 'dnd' | 'address' | 'connection' }) {
+function Blocked({ contact, channel, reason, choices }: { contact: ContactView; channel: 'sms' | 'email'; reason: 'dnd' | 'address' | 'connection' | 'own'; choices: MailboxView[] }) {
   const [value, setValue] = useState('')
   const sms = channel === 'sms'
   const first = contact.firstName || contact.name
@@ -104,12 +111,34 @@ function Blocked({ contact, channel, reason }: { contact: ContactView; channel: 
           <Button size="sm" variant="outline" disabled={!value.trim() || save.isPending}>Add</Button>
         </form>
       )}
+      {reason === 'own' && <OwnMissing sms={sms} choices={choices} onPick={from => patchDraft(contact.id, { from })} />}
       {reason === 'connection' && <NeedNote name={sms ? 'texts' : 'email'} className="w-full bg-transparent p-0"><Button size="sm" variant="ghost" disabled={practice.isPending} onClick={() => practice.mutate()}>Just practice</Button></NeedNote>}
     </div>
   )
 }
 
+/** Connected for the team, only nothing of it is theirs. The first thing a new teammate runs into. */
+function OwnMissing({ sms, choices, onPick }: { sms: boolean; choices: MailboxView[]; onPick: (id: string) => void }) {
+  return sms ? <p className="text-muted-foreground">You have no number to text from yet. Ask an admin for one.</p>
+    : <><p className="mr-auto text-muted-foreground">You have no mailbox yet.</p>{choices.length > 0 && <MailboxMenu choices={choices} onChange={onPick} />}<Button asChild size="sm" variant="outline"><Link to={MY_ACCOUNT}>Connect yours</Link></Button></>
+}
+/** It did not go out yet, and why. What was written is back in the box. */
+function Held({ held, contact, onAgain, onLook }: { held: NonNullable<Draft['held']>; contact: ContactView; onAgain: () => void; onLook: () => void }) {
+  const me = useMe(), { callIt } = usePeople(), names = held.ids.map(callIt).join(' and '), first = contact.firstName || contact.name
+  const letIn = useMutation({ mutationFn: () => api.post(`/contacts/${contact.id}/followers`, { ids: held.ids }), onSuccess: onAgain })
+  return (
+    <div role="alert" className="mx-3 mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-warning/10 px-3 py-2 text-[13px]">
+      <p className="min-w-44 flex-1 text-pretty">{held.why === 'answered' ? held.text : `${names} ${held.ids.length > 1 ? 'do' : 'does'} not see ${first}, and will not hear of this.`}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {held.why === 'answered' ? <><Button type="button" size="xs" variant="outline" onClick={onLook}>Look first</Button><Button type="button" size="xs" variant="ghost" onClick={onAgain}>Send anyway</Button></>
+          : <>{me?.rights.give && <Button type="button" size="xs" variant="outline" disabled={letIn.isPending} onClick={() => letIn.mutate()}>Let {names} see {first}</Button>}<Button type="button" size="xs" variant="ghost" disabled={letIn.isPending} onClick={onAgain}>Add it anyway</Button></>}
+      </div>
+    </div>
+  )
+}
+
 export function Composer({ contact, conversation, messages }: { contact: ContactView; conversation: ConversationView; messages: MessageView[] }) {
+  const online = useOnline()
   const contactId = contact.id
   const draft = useDraft(contactId)
   const { data: account } = useAccount()
@@ -126,7 +155,8 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
   const [noSubject, setNoSubject] = useState(false)
   const box = useRef<HTMLTextAreaElement>(null)
   const subjectBox = useRef<HTMLInputElement>(null)
-  const patch = (p: Partial<Draft>) => patchDraft(contactId, p)
+  const newest = messages.at(-1)?.id
+  const patch = (p: Partial<Draft>) => { const now = getDraft(contactId), next = { ...now, ...p }; setDraft(contactId, { ...next, since: !hasContent(next) ? undefined : hasContent(now) ? next.since : newest }) }
 
   const last = conversation.lastChannel
   const channel: Channel = draft.channel ?? (last === 'email' && contact.email ? 'email' : last === 'sms' && contact.phone ? 'sms' : contact.phone || !contact.email ? 'sms' : 'email')
@@ -142,8 +172,11 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
   const original = ref ? listed ?? fetched ?? null : null
   const forward = ref?.mode === 'forward'
   const myAddress = useMyAddress()
-  const { sender, choices } = useSender(contactId, draft.from, forward ? null : original?.threadId, isEmail && !editing && !contact.sample && !!connections?.google.connected)
-  const { number, choices: numbers } = useFromNumber(contactId, 'sms', draft.fromNumber, channel === 'sms' && !editing && !contact.sample && !!connections?.phone.connected)
+  const real = !editing && !contact.sample, { sender, choices, all: mailboxes, from: mail } = useSender(contactId, draft.from, forward ? null : original?.threadId, isEmail && real && !!connections?.google.connected)
+  const texts = useSpeaker({ contactId, channel: 'sms' }, channel === 'sms' && real && !!connections?.phone.connected)
+  const { number, choices: numbers } = useFromNumber(contactId, 'sms', draft.fromNumber ?? texts.speaker?.number, channel === 'sms' && real && !!connections?.phone.connected)
+  // In a team: whose mailbox or number it is, and whether there is one at all.
+  const owner = useIsOwner(), people = usePeople(), { me } = people, from = isEmail ? mail : texts, speaker = channel === 'comment' ? null : from.speaker
   const defaults = original && ref ? replyDefaults(original, ref.mode, contact, myAddress.of(original), myAddress.all) : { to: '', cc: '', subject: '' }
   // Texts carry on with the number used last.
   const lastText = messages.findLast(m => m.channel === 'sms' && m.status !== 'scheduled' && (m.direction === 'in' || m.source === 'me'))
@@ -156,10 +189,10 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
   const connection = isEmail ? connections?.google : connections?.phone
   const practice = contact.sample || (!connection?.connected && !!account?.practiceMode)
   const loaded = !!connections && !!account
-  const reason = channel === 'comment' || editing || !loaded ? null : !forward && (contact.dnd.all || contact.dnd[channel]) ? 'dnd' : !forward && !(isEmail ? contact.email : phone) ? 'address' : !practice && !connection?.connected ? 'connection' : null
+  const reason = channel === 'comment' || editing || !loaded ? null : !forward && (contact.dnd.all || contact.dnd[channel]) ? 'dnd' : !forward && !(isEmail ? contact.email : phone) ? 'address' : !practice && !connection?.connected ? 'connection' : !practice && from.nothing && !draft.from ? 'own' : null
   const badFiles = channel === 'sms' && draft.files.some(f => !PICTURE.test(f.mime))
   const hasBody = isEmail ? !!draft.html || draft.files.length > 0 || forward : !!draft.text.trim() || (channel === 'sms' && draft.files.length > 0)
-  const ready = loaded && !reason && hasBody && !uploading && !badFiles && !number?.problem && (!isEmail || !!to.trim())
+  const ready = loaded && !reason && (channel === 'comment' || from.known) && hasBody && !uploading && !badFiles && !number?.problem && (!isEmail || !!to.trim())
   const parts = channel === 'sms' ? textParts(draft.text) : 1
   const connect = useNeed(isEmail ? 'email' : 'texts')
   // A subject they wrote is never filled, so nothing in it can be missing.
@@ -167,7 +200,11 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
 
   const { data: google } = useQuery({ queryKey: ['connections', 'google'], queryFn: () => api.get<GoogleStatus>('/google/status'), enabled: isEmail })
   // A mailbox can have a signature of its own.
-  const signature = isEmail && (sender?.signature ?? (google?.signatureFromCrm ? account?.emailSignature : ''))?.trim()
+  const signature = isEmail && (mail.on ? mail.speaker?.signature : sender?.signature ?? (google?.signatureFromCrm ? account?.emailSignature : ''))?.trim()
+  // They know another one. Said until you wrote to them from this one.
+  const known = speaker?.theirs && !draft.from && !draft.fromNumber && !messages.some(m => m.channel === channel && m.direction === 'out' && m.memberId === me?.id && (isEmail ? (m.mailboxId ?? 'main') === speaker.mailboxId : m.fromAddress === speaker.number)) ? speaker.theirs : null
+  const knows = known && (isEmail ? choices.find(m => m.id === known)?.email ?? myAddress.at(known) : phoneText(known)), canUse = !!known && (isEmail ? choices.some(m => m.id === known) : numbers.some(n => n.number === known && !n.problem))
+  const mention = useMentions({ box, onPick: (id, text) => { const now = getDraft(contactId); patch({ text, mentions: [...new Set([...now.mentions ?? [], id])] }) } })
 
   const saveScheduled = useMutation({
     mutationFn: async () => {
@@ -176,7 +213,7 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
     },
     onSuccess: () => { setDraft(contactId, editing!.before); notice('Changes saved') },
   })
-  const submit = (scheduledAt?: number) => {
+  const submit = (scheduledAt?: number, again?: boolean) => {
     if (!ready || saveScheduled.isPending) return
     if (waiting.length) return askFor(waiting[0])
     if (isEmail && !subject.trim() && !noSubject) {
@@ -187,7 +224,8 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
     setNoSubject(false)
     if (editing) return saveScheduled.mutate()
     setCopies(false)
-    send({ draft, channel, to: channel === 'comment' ? undefined : to, cc, bcc, subject, reply: original, mode: ref?.mode, scheduledAt, from: choices.length && sender ? { id: sender.id, email: sender.email } : undefined, fromNumber: numbers.length ? number?.number : undefined })
+    const { held: _, ...own } = draft
+    send({ draft: own, channel, to: channel === 'comment' ? undefined : to, cc, bcc, subject, reply: original, mode: ref?.mode, scheduledAt, from: (choices.length || mail.on) && sender ? { id: sender.id, email: sender.email } : undefined, fromNumber: numbers.length ? number?.number : undefined, again, ...(me && (channel === 'comment' ? { mentionIds: stillNamed(draft.mentions, draft.text, people) } : { seenId: (draft.held ? undefined : draft.since) ?? newest ?? null })) })
   }
 
   const switchTo = (next: Channel) => {
@@ -237,19 +275,15 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
       <WaitingDraft contactId={contactId} className="border-t px-3 py-2 md:px-4" />
       {channel !== 'comment' && !reason && !editing && <SuggestedReply contactId={contactId} channel={channel} onUse={d => { const body = withoutTags(d.body); patch(isEmail ? { html: asHtml(body.replace(/\n{2,}/g, '\n')), ...(d.subject && !original ? { subject: withoutTags(d.subject) } : {}) } : { text: body }); focusComposer() }} />}
       <div className="px-3 pt-2 pb-3 md:px-4">
-        <div className={cn('rounded-xl border shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20', channel === 'comment' ? 'border-warning/40 bg-warning/8' : 'bg-card')}>
+        <div className={cn('relative rounded-xl border shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20', channel === 'comment' ? 'border-warning/40 bg-warning/8' : 'bg-card')}>
+          {channel === 'comment' && mention.menu}
           <div className="@container flex items-center justify-between gap-2 px-2 pt-2 pb-1">
             <ChannelSwitch value={channel} onChange={switchTo} disabled={!!editing} />
-            {channel === 'comment' && <span className="truncate pr-2 text-xs text-muted-foreground">Only you see this</span>}
+            {channel === 'comment' && <span className="truncate pr-2 text-xs text-muted-foreground">{me ? <><span className="@md:hidden">Team only</span><span className="hidden @md:inline">Only your team sees this</span></> : 'Only you see this'}</span>}
             {channel === 'sms' && !reason && <span className="flex min-w-0 items-center justify-end">{numbers.length > 1 && <FromMenu prefix="From" number={number} choices={numbers} onChange={fromNumber => patch({ fromNumber })} onClosed={() => focusComposer(contactId)} />}{contact.additionalPhones.length > 0
               ? <DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="xs" className="font-normal text-muted-foreground tabular-nums">To {phoneText(to)}<ChevronDown /></Button></DropdownMenuTrigger><DropdownMenuContent align="end">{[contact.phone, ...contact.additionalPhones].filter(p => p != null).map(p => <DropdownMenuItem key={p} onSelect={() => patch({ to: p })}>{phoneText(p)}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>
               : <span className={cn('hidden shrink-0 pr-2 text-xs text-muted-foreground tabular-nums', numbers.length > 1 ? '@lg:block' : '@sm:block')}>To {phoneText(to)}</span>}</span>}
-            {isEmail && !reason && sender && choices.length > 1 && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="xs" aria-label={`From ${sender.email}`} title={`Goes out from ${sender.email}`} className="min-w-0 shrink font-normal text-muted-foreground"><span className="truncate"><span className="max-sm:hidden">From </span>{sender.email}</span><ChevronDown /></Button></DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="max-h-80 max-w-80">{choices.map(m => <DropdownMenuCheckboxItem key={m.id} checked={m.id === sender.id} onCheckedChange={() => patch({ from: m.id })}><span className="truncate">{m.email}</span></DropdownMenuCheckboxItem>)}</DropdownMenuContent>
-              </DropdownMenu>
-            )}
+            {isEmail && !reason && sender && choices.length > 1 && <MailboxMenu value={sender} choices={choices} onChange={id => patch({ from: id })} />}
           </div>
           {editing && (
             <div className="flex flex-wrap items-center gap-2 border-b px-4 pb-2 text-[13px]">
@@ -258,7 +292,7 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
               <Button type="button" variant="ghost" size="sm" className="ml-auto" onClick={() => setDraft(contactId, editing.before)}>Discard</Button>
             </div>
           )}
-          {reason ? <Blocked contact={contact} channel={channel as 'sms' | 'email'} reason={reason} /> : (
+          {reason ? <Blocked contact={contact} channel={channel as 'sms' | 'email'} reason={reason} choices={mailboxes} /> : (
             <>
               {isEmail && (
                 // A suggested reply needs the room on a phone. These come back once it is used or put away.
@@ -277,13 +311,15 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
               )}
               {isEmail
                 ? <EmailInput key={contactId} value={draft.html} placeholder={forward ? 'Add a note' : `Write to ${original?.writer?.name ?? (contact.firstName || contact.name)}`} onEditor={setEditor} onChange={html => patch({ html, channel })} onKeyDown={onKey} />
-                : <TextareaAutosize ref={box} minRows={2} maxRows={12} aria-label={channel === 'comment' ? 'Private comment' : 'Text message'} placeholder={channel === 'comment' ? `Write a private comment about ${contact.firstName || contact.name}` : `Text ${contact.firstName || contact.name}`} value={draft.text} onChange={e => patch({ text: e.target.value, channel })} onKeyDown={e => onKey(e, (draft.text.slice(0, e.currentTarget.selectionStart).split('\n').at(-1) ?? '') === '' && e.currentTarget.selectionStart === e.currentTarget.selectionEnd)} onPaste={e => { if (channel === 'sms' && e.clipboardData.files.length) { e.preventDefault(); attach.mutate([...e.clipboardData.files]) } }} className="block w-full resize-none bg-transparent px-4 py-1.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground" />}
+                : <TextareaAutosize ref={box} minRows={2} maxRows={12} aria-label={channel === 'comment' ? 'Private comment' : 'Text message'} placeholder={channel === 'comment' ? `Write a private comment about ${contact.firstName || contact.name}${me ? '. @ names a teammate' : ''}` : `Text ${contact.firstName || contact.name}`} value={draft.text} onChange={e => { patch({ text: e.target.value, channel }); if (channel === 'comment') mention.look() }} onSelect={() => { if (channel === 'comment') mention.look() }} onBlur={mention.close} onKeyDown={e => (channel === 'comment' && mention.onKeyDown(e)) || onKey(e, (draft.text.slice(0, e.currentTarget.selectionStart).split('\n').at(-1) ?? '') === '' && e.currentTarget.selectionStart === e.currentTarget.selectionEnd)} onPaste={e => { if (channel === 'sms' && e.clipboardData.files.length) { e.preventDefault(); attach.mutate([...e.clipboardData.files]) } }} className="block w-full resize-none bg-transparent px-4 py-1.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground" />}
+              {(knows || speaker?.note) && <p className="px-4 pb-1.5 text-xs text-pretty text-muted-foreground">{knows ? <>{contact.firstName || contact.name} {isEmail || messages.some(m => m.channel === channel && m.direction === 'in') ? 'wrote to' : 'heard from'} {knows}. {canUse && <button type="button" className="rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={() => patch(isEmail ? { from: known! } : { fromNumber: known! })}>Answer from that one</button>}</> : speaker!.note}</p>}
               {isEmail && (original || signature || editing?.quote) && (
-                <p className="truncate px-4 pb-1.5 text-xs text-muted-foreground" title={signature || undefined}>{[(original || editing?.quote) && (forward ? 'The original email goes below' : 'The earlier email goes below'), signature && 'your signature is added'].filter(Boolean).join(', ').replace(/^y/, 'Y')}</p>
+                <p className="truncate px-4 pb-1.5 text-xs text-muted-foreground" title={signature ? plainText(signature) : undefined}>{[(original || editing?.quote) && (forward ? 'The original email goes below' : 'The earlier email goes below'), signature && 'your signature is added'].filter(Boolean).join(', ').replace(/^y/, 'Y')}</p>
               )}
+              {draft.held && <Held held={draft.held} contact={contact} onAgain={() => submit(draft.held!.at, true)} onLook={() => { patch({ held: undefined, since: newest }); focusComposer(contactId) }} />}
               <WaitingNotes names={waiting} className="mx-3 mb-2" />
               {channel !== 'comment' && (draft.files.length > 0 || uploading) && <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2">{draft.files.map(f => <Attachment key={f.id} file={f} onRemove={() => removeFile(f)} />)}{uploading && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><Spinner className="size-3.5" />Adding file</span>}</div>}
-              {number?.problem && <p role="alert" className="px-4 pb-2 text-xs text-pretty text-destructive">{number.problem}. {numbers.some(n => !n.problem) ? 'Choose another one to send from.' : <Link to="/settings/phone" className="underline underline-offset-2">Get another one</Link>}</p>}
+              {number?.problem && <p role="alert" className="px-4 pb-2 text-xs text-pretty text-destructive">{number.problem}. {numbers.some(n => !n.problem) ? 'Choose another one to send from.' : !owner ? 'Ask an admin for another one.' : <Link to="/settings/phone" className="underline underline-offset-2">Get another one</Link>}</p>}
               {badFiles && <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-xs text-destructive">Texts can only carry JPG, PNG or GIF pictures.{contact.email && <Button type="button" variant="outline" size="xs" className="text-foreground" onClick={() => switchTo('email')}>Send as an email</Button>}</div>}
               <div className="flex flex-wrap items-center gap-x-0.5 gap-y-1.5 px-2 pb-2">
                 {channel !== 'comment' && (
@@ -320,7 +356,7 @@ export function Composer({ contact, conversation, messages }: { contact: Contact
         {channel !== 'comment' && !reason && loaded && practice && <div className="flex flex-wrap gap-x-3 px-1 pt-1.5 text-xs text-muted-foreground"><p>{contact.sample ? `${contact.firstName} is a sample person, so nothing really goes out.` : <>Practice mode: nothing really goes out. <button type="button" className="rounded-sm text-brand outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={connect.ask}>{connect.action}</button></>}</p><PracticeReply contactId={contactId} channel={isEmail ? 'email' : 'sms'} name={contact.firstName || contact.name} /></div>}
       </div>
       <FilePicker open={picking} onOpenChange={setPicking} onPick={files => { patch({ files: [...draft.files, ...files.filter(f => !draft.files.some(d => d.id === f.id))] }); focusComposer() }} />
-      <PickTimeDialog open={pickTime} onOpenChange={setPickTime} onPick={submit} title="Send later" description={practice ? PRACTICE_LATER : SLEEP.message} action="Send" />
+      <PickTimeDialog open={pickTime} onOpenChange={setPickTime} onPick={submit} title="Send later" description={practice ? PRACTICE_LATER : online ? SLEEP.online : SLEEP.message} action="Send" />
     </div>
   )
 }

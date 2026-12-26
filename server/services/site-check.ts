@@ -20,7 +20,7 @@ const PRIVACY = /privacy/i, TERMS = /\bterms\b|terms[-_]?(of|and|&)|conditions|\
 const ASKS = /contact|quote|estimate|book|appointment|demo|sign.?up|get.?started|enquir|inquir|request|consult/i
 /** Forms of other services sit in a frame or come with a script, and nobody can look into them from outside. */
 const FOREIGN = /(?:^|\.)(hsforms\.(?:net|com)|hubspot\.com|jotform\.com|typeform\.com|calendly\.com|acuityscheduling\.com|leadconnectorhq\.com|msgsndr\.com|google\.com|formstack\.com|wufoo\.com|cognitoforms\.com|tally\.so|fillout\.com|klaviyo\.com|mailchimp\.com|list-manage\.com)$/
-const isForm = (address: string) => { const { hostname, pathname } = new URL(address); return FOREIGN.test(hostname) && (!hostname.endsWith('google.com') || pathname.startsWith('/forms')) }
+export const isForm = (address: string) => { const { hostname, pathname } = new URL(address); return FOREIGN.test(hostname) && (!hostname.endsWith('google.com') || pathname.startsWith('/forms')) }
 
 const pathOf = (url: string) => { const { pathname } = new URL(url); return pathname === '/' ? 'your home page' : decodeURI(pathname) }
 const read = (reply: WebReply) => takeApart({ what: 'site', data: reply.body, type: reply.type, url: reply.url.href })

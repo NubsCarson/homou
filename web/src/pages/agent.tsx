@@ -40,9 +40,9 @@ export default function AgentPage() {
           <TabButton active={!setup} onClick={() => go({ tab: null })}>Overview</TabButton>
           <TabButton active={setup} onClick={() => go({ tab: 'setup' })}>Setup</TabButton>
         </TabBar>
-        {!agent ? <div className="mx-auto max-w-4xl space-y-6 p-6"><Skeleton className="h-9 w-1/3" /><Skeleton className="h-40" /><Skeleton className="h-60" /></div>
+        {!agent ? <div className="space-y-6 p-6"><Skeleton className="h-9 w-1/3" /><Skeleton className="h-40" /><Skeleton className="h-60" /></div>
           : !setup ? <AgentOverview key={agent.id} agent={agent} days={days} onDays={d => go({ days: d === 30 ? null : String(d) })} onRun={run => go({ run })} /> : (
-            <div className={beside ? 'grid grid-cols-[minmax(0,1fr)_23rem]' : undefined}>
+            <div className={beside ? 'grid grid-cols-[minmax(0,1fr)_23rem] @[100rem]:grid-cols-[2fr_1fr]' : undefined}>
               <AgentSetup key={agent.id} agent={agent} onChange={patch => save(id, patch)} section={params.get('section')} onSection={section => { go({ section, source: null, page: null }); frame.current?.scrollTo({ top: 0 }) }} />
               {beside && <aside aria-label="Try it" className="sticky top-10 h-[calc(100svh-6rem)] self-start overflow-y-auto border-l p-5"><AgentTry key={agent.id} agent={agent} /></aside>}
             </div>

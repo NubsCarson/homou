@@ -1,24 +1,38 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
-import type { PhoneChoice, PhoneUse, PhoneUses } from '../../shared/views.ts'
-import { agents, aiRuns, calls, db, messages, workflowVersions, workflows } from '../db/index.ts'
-import { currentActor } from '../lib/bus.ts'
-import { AppError, notConnected } from '../lib/errors.ts'
-import { formatPhone } from '../lib/phone.ts'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { FIRST_ID, type Give, type Ring } from '../../shared/team.ts'
+import type { PhoneChoice, PhoneTexting, PhoneUse, PhoneUses } from '../../shared/views.ts'
+import { agents, aiRuns, calls, db, messages, numbers, workflowVersions, workflows } from '../db/index.ts'
+import { changed, currentActor } from '../lib/bus.ts'
+import { AppError, notConnected, notFound } from '../lib/errors.ts'
+import { formatPhone, normalizePhone } from '../lib/phone.ts'
+import { getSetting } from '../lib/settings.ts'
 import { myNumbers } from '../providers/index.ts'
+import { readyLines } from '../providers/twilio-api.ts'
 import { nextDefault } from '../providers/twilio-setup.ts'
+import { lineCalls } from './call-list.ts'
+import { alone, can, firstPerson, giveTo, inHours, isAdmin, isAway, isHere, memberOf, savePerson, team, type Person } from './members.ts'
 
 /** Which of your numbers a text or a call goes out from. */
 type By = 'sms' | 'voice'
 
+/** Whoever texts or calls with their own hands, also by telling Ask AI, for the last argument of the two below. Null: an automation or an agent, which go by the rule from before there was a team, and whoever works alone. */
+export function byHand(): Person | null {
+  const { actor, runId, by } = currentActor()
+  if (!by || alone()) return null
+  const agent = actor === 'agent' && !!runId && !!db.select({ id: aiRuns.agentId }).from(aiRuns).where(eq(aiRuns.id, runId)).get()?.id
+  return actor === 'me' || (actor === 'agent' && !agent) ? memberOf(by) : null
+}
 /** Why nothing can go out from it, in plain words. */
-function trouble(number: string, by: By, all: PhoneChoice[]): string | null {
+function trouble(number: string, by: By, all: PhoneChoice[], me: Person | null = null): string | null {
   const own = all.find(n => n.number === number)
   if (!own) return `${formatPhone(number)} is not one of your numbers any more. Choose another one to ${by === 'sms' ? 'send' : 'call'} from.`
   if (own.problem) return `${own.problem}. Choose another one to ${by === 'sms' ? 'send' : 'call'} from, or take it off your list under Settings, Phone numbers.`
+  // It is that person's face on the phone.
+  if (me && own.memberId && own.memberId !== me.id && !isAdmin(me)) return `${formatPhone(number)} belongs to ${memberOf(own.memberId)!.name}. Choose another one to ${by === 'sms' ? 'send' : 'call'} from.`
   return own[by] ? null : `${formatPhone(number)} is for ${by === 'sms' ? 'calls' : 'texts'} only. Choose another one to ${by === 'sms' ? 'send' : 'call'} from.`
 }
-function working(number: string, by: By, all: PhoneChoice[]) {
-  const why = trouble(number, by, all)
+function working(number: string, by: By, all: PhoneChoice[], me: Person | null) {
+  const why = trouble(number, by, all, me)
   if (why) throw new AppError(why, { status: 409, code: 'number', data: { number } })
   return number
 }
@@ -44,31 +58,123 @@ function nextInTurn(numbers: string[]) {
 
 /**
  * `wanted`: one number, or several that take turns, where one person always hears from the same one. Left out, it is the number they
- * know, and the default for somebody new. Says why instead of quietly taking another one.
+ * know, and the default for somebody new. Says why instead of quietly taking another one. `me`: who does it by hand, who has a number of their own and may not use a teammate's.
  */
-export function numberFor(contactId: string | null, by: By, wanted?: string[]): string {
+export function numberFor(contactId: string | null, by: By, wanted?: string[], me: Person | null = null): string {
   const all = myNumbers()
-  if (wanted?.length === 1) return working(wanted[0], by, all)
+  if (wanted?.length === 1) return working(wanted[0], by, all, me)
   if (wanted?.length) {
     const before = contactId && known(contactId, wanted)
-    if (before) return working(before, by, all)
-    const fine = wanted.filter(n => !trouble(n, by, all))
-    return fine.length ? nextInTurn(fine) : working(wanted[0], by, all)
+    if (before) return working(before, by, all, me)
+    const fine = wanted.filter(n => !trouble(n, by, all, me))
+    return fine.length ? nextInTurn(fine) : working(wanted[0], by, all, me)
   }
-  const { number, problem } = usualNumber(contactId, by)
-  if (!number) throw notConnected('phone')
-  if (problem) throw new AppError(problem, { status: 409, code: 'number', data: { number } })
+  const { number, problem } = usualNumber(contactId, by, me)
+  if (!number && !problem) throw notConnected('phone')
+  if (problem || !number) throw new AppError(problem!, { status: 409, code: 'number', data: { number } })
   return number
 }
-/** The number somebody is written to or called from when nobody picks another one, and why that would not work. */
-export function usualNumber(contactId: string | null, by: By): { number: string | null; problem: string | null } {
-  const all = myNumbers(), number = (contactId && known(contactId, all.filter(n => n[by]).map(n => n.number))) || all[0]?.number
-  return number ? { number, problem: trouble(number, by, all) } : { number: null, problem: null }
+/**
+ * The number somebody is written to or called from when nobody picks another one, and why that would not work. For `me`, who does it by hand,
+ * their own number comes first, whichever one the other person knows, and `note` says why it is not that one. After that, and without `me`, it is the one they know, and else
+ * the default.
+ */
+export function usualNumber(contactId: string | null, by: By, me: Person | null = null): { number: string | null; problem: string | null; note?: string } {
+  const all = myNumbers(), main = me && numberOf(me.id)
+  const own = me ? all.filter(n => n.memberId === me.id).sort((a, b) => Number(b.number === main) - Number(a.number === main)) : [], mine = own.find(n => !troubleWith(n, by))
+  if (mine) return { number: mine.number, problem: null }
+  // Only one that is better takes the place of somebody's own.
+  const rest = all.filter(n => !me || (!n.memberId && (!own.length || !troubleWith(n, by)))), number = (contactId && known(contactId, rest.filter(n => n[by]).map(n => n.number))) || rest[0]?.number || own[0]?.number
+  if (!number) return { number: null, problem: all.length ? `Every number belongs to a teammate. Ask an admin for one to ${by === 'sms' ? 'text' : 'call'} from.` : null }
+  const note = own.length && number !== own[0].number ? `${troubleWith(own[0], by)}, so this goes out from ${formatPhone(number)}.` : undefined
+  return { number, problem: trouble(number, by, all, me), ...(note && { note }) }
 }
+/** Why somebody's own number has to be passed over right now. */
+function troubleWith(n: PhoneChoice, by: By): string | null {
+  return n.problem ?? (!n[by] ? `Your number ${formatPhone(n.number)} is for ${by === 'sms' ? 'calls' : 'texts'} only` : by === 'sms' && !textsPass(n.number) ? `Your number ${formatPhone(n.number)} is not registered for texts yet` : null)
+}
+/** Whether US phone companies let its texts through, as far as this computer knows. */
+export function textsPass(number: string): boolean {
+  const line = readyLines().find(l => l.number === number), known = line && getSetting<Record<string, PhoneTexting>>('phone_texting')?.[line.sid]
+  return !known || known.state === 'registered' || known.state === 'not_needed'
+}
+
+// ---- Whose it is, and who rings ----
+const rowOf = (number: string) => db.select().from(numbers).where(eq(numbers.number, number)).get()
+/** Whose number it is. Null: everybody's. */
+export function personOf(number: string | null | undefined): string | null {
+  const id = number && rowOf(number)?.memberId
+  return id && !alone() ? memberOf(id)?.id ?? null : null
+}
+/** The same, also while you work alone, for what goes with that person. */
+export const holderOf = (number: string) => rowOf(number)?.memberId ?? undefined
+/** For the list of numbers. Nothing at all while you work alone. */
+export function whoseNumber(number: string): { memberId?: string; ring?: Ring | null } {
+  const memberId = personOf(number), ring = !alone() && rowOf(number)?.ring
+  return { ...(memberId && { memberId }), ...(ring && { ring }) }
+}
+/** The number of a teammate, the main one when there are several. Null: none of their own. */
+export function numberOf(memberId: string): string | null {
+  const theirs = db.select({ number: numbers.number }).from(numbers).where(eq(numbers.memberId, memberId)).orderBy(numbers.number).all().map(n => n.number), main = memberOf(memberId)?.number
+  return main && theirs.includes(main) ? main : theirs[0] ?? null
+}
+/** Gives a number to somebody or to everybody (null), and says who rings. The first one somebody gets is their main one and stays it. Answers with how it was. */
+export function setWhose(number: string, patch: { memberId?: string | null; ring?: Ring | null }): { memberId: string | null; ring: Ring | null } {
+  const { memberId: was = null, ring: rang = null } = rowOf(number) ?? {}, memberId = patch.memberId === undefined ? was : patch.memberId
+  for (const id of [memberId, ...(patch.ring ?? []).flatMap(g => (g === 'everyone' ? [] : g))]) if (id && id !== was && ['left', 'leaving', undefined].includes(memberOf(id)?.status)) throw notFound('Teammate')
+  // Who rang for the one before says nothing about the next one.
+  const ring = patch.ring !== undefined ? patch.ring : memberId === was ? rang : null
+  if (memberId && !numberOf(memberId)) savePerson(memberId, { number })
+  db.insert(numbers).values({ number, memberId, ring }).onConflictDoUpdate({ target: numbers.number, set: { memberId, ring, updatedAt: Date.now() } }).run()
+  changed('connections', 'team', 'me')
+  return { memberId: was, ring: rang }
+}
+/** It is not used here any more. */
+export function forgetNumber(number: string) { if (db.delete(numbers).where(eq(numbers.number, number)).run().changes) changed('team', 'me') }
+
+/** Why the CRM cannot ring this phone, or null. */
+export function cannotRing(phone: string | null | undefined): string | null {
+  const number = normalizePhone(phone)
+  return !number || !lineCalls(number) ? 'The CRM can only ring phones in the US and Canada' : readyLines().some(l => l.number === number) ? 'That is a number of the CRM itself. Add the one of your own phone' : null
+}
+/** Their own phone, when it rings as well. */
+export const ownPhoneOf = (p: Person): string | null => (p.ringPhone && !cannotRing(p.phone) ? normalizePhone(p.phone) : null)
+/** Where somebody rings, as the script at Twilio reads it: in the CRM, and on their own phone if they want that. */
+export const placesOf = (p: Person): string[] => { const own = ownPhoneOf(p); return [p.short, ...(own ? [`p${own.slice(1)}`] : [])] }
+
+/** Twilio rings ten browsers and phones at once at most, and a caller does not wait for ever. */
+const AT_ONCE = 10, GROUPS = 5
+/** In the address: nobody is there right now. */
+const NOBODY = 'none'
+/**
+ * Who rings right now when somebody calls this number, one group after the other: what `numbers.ring` says, without who left, is paused, is away or does not ring at
+ * this hour. `address`: the same for the script at Twilio, what comes after "?ring=", or null for the way it rings without a team. Somebody whose own phone rings too takes two places.
+ */
+export function ringPlan(number: string, now = Date.now()): { groups: string[][]; address: string | null } {
+  const said = (address: string) => (address === '0' ? null : address)
+  if (alone()) return { groups: [[FIRST_ID]], address: said(placesOf(firstPerson()).join('_')) }
+  const all = new Map(team().filter(p => p.status === 'active' && can(p, 'calls')).map(p => [p.id, p])), rings = new Set<string>()
+  const groups = (rowOf(number)?.ring ?? [[personOf(number) ?? FIRST_ID]]).map(g => (g === 'everyone' ? [...all.keys()] : g).filter(id => all.has(id) && !rings.has(id) && rings.add(id)))
+  // None of them has joined yet or takes calls any more. Then it rings where it always did, so nobody calls in vain.
+  const wanted = rings.size ? groups : [[FIRST_ID]], there = (id: string) => { const p = all.get(id); return !p || (!isAway(p, now) && (!p.ringInHours || inHours(p, now))) }
+  const at = (g: string[]) => g.flatMap(id => { const p = all.get(id); return p ? placesOf(p) : ['0'] }), plan: string[][] = []
+  for (const g of wanted) for (const [i, id] of g.filter(there).entries()) if (i && at([...plan.at(-1)!, id]).length <= AT_ONCE) plan.at(-1)!.push(id); else plan.push([id])
+  plan.splice(GROUPS)
+  return { groups: plan, address: said(plan.map(g => at(g).join('_')).join('-') || NOBODY) }
+}
+/** Whether this person's browser rings right away, or gives the contact's own teammate a few seconds first. Only on everybody's number, and only when both ring together. */
+export function ringsFirst(line: string | undefined, assignedId: string | null, by: string | null, ringSeconds: number): boolean {
+  if (!line || !by || !assignedId || assignedId === by || personOf(line) || ringSeconds < 15) return true
+  return !ringPlan(line).groups.find(g => g.includes(by))?.includes(assignedId)
+}
+/** Somebody of the team calls or texts from their own phone. That is never a new contact. */
+export const teammatesPhone = (phone: string | null) => !!phone && !alone() && team().some(p => p.status !== 'left' && normalizePhone(p.phone) === phone)
+/** Whom news about the phone itself is for. */
+export const owners = () => (alone() ? undefined : team().filter(p => isHere(p) && p.role === 'owner').map(p => p.id))
 /** For a step that has numbers of its own: says early when none of them can send. */
 export function checkNumbers(wanted: string[] | undefined) {
   const all = myNumbers()
-  if (wanted?.length && all.length && wanted.every(n => trouble(n, 'sms', all))) working(wanted[0], 'sms', all)
+  if (wanted?.length && all.length && wanted.every(n => trouble(n, 'sms', all))) working(wanted[0], 'sms', all, null)
 }
 /** What an agent was told to send from. */
 export function agentNumbers(): string[] | undefined {

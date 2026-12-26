@@ -6,7 +6,7 @@ import { ContactSearch } from '@/components/app/contact'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { SelectionBar } from '@/features/contacts/bulk-bar'
+import { AssignButton, SelectionBar } from '@/features/contacts/bulk-bar'
 import { plural } from '@/lib/format'
 import { DayPicker, toDay } from './due-picker'
 import { dueLabel } from './parse'
@@ -25,6 +25,7 @@ export function TaskBulkBar({ tasks, total, onSelectAll, onClear }: { tasks: Tas
   const complete = () => { const list = finished ? tasks : tasks.filter(t => !t.completedAt), at = Date.now(); change(`${plural(list.length, 'task')} ${finished ? 'open again' : 'done'}`, () => ({ completedAt: finished ? null : at }), list); onClear() }
   return (
     <SelectionBar label="Actions for the selected tasks" count={tasks.length} total={total} onSelectAll={onSelectAll} onClear={onClear}>
+      <AssignButton things={{ what: 'tasks', ids: tasks.map(t => t.id), name: tasks[0].title, about: tasks.length === 1 ? tasks[0].contactName : undefined }} onDone={onClear} />
       <Button variant="ghost" size="sm" onClick={complete}>{finished ? <><Undo2 />Not done</> : <><CircleCheckBig />Done</>}</Button>
       <DayPicker onChange={ms => change(ms ? `${many} moved to ${dueLabel(ms).replace(/^(Today|Tomorrow)/, w => w.toLowerCase())}` : `No date on ${many}`, t => ({ dueAt: ms && toDay(new Date(ms), t.dueAt) }))}><Button variant="ghost" size="sm"><CalendarDays />Due</Button></DayPicker>
       <DropdownMenu>

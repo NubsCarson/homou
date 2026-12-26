@@ -26,7 +26,7 @@ export function AppearanceSettings() {
   }
   return (
     <div className="space-y-10">
-      <Radio.Root value={theme} onValueChange={theme => void pick(theme)} aria-label="Light or dark" className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+      <Radio.Root value={theme} onValueChange={theme => void pick(theme)} aria-label="Light or dark" className="grid max-w-3xl grid-cols-2 gap-4 sm:grid-cols-3">
         {THEMES.map(([value, label]) => (
           <Radio.Item key={value} value={value} className={CHOICE}>
             <span className={`${FRAME} aspect-[8/5]`}>
@@ -47,7 +47,7 @@ export function AppearanceSettings() {
               Clear
             </div>
             {shown.desktop ? <p className="flex items-center gap-2 text-[13px] text-muted-foreground"><Monitor className="size-4 shrink-0" />Your desktop shines through. In full screen, where nothing is behind the window, a picture takes its place.</p> : (
-              <Radio.Root value={look.behind} onValueChange={behind => (behind === 'own' && !own ? picker.current?.click() : void fade(() => setLook({ behind: behind as Look['behind'] })))} aria-label="What lies behind the glass" className="grid grid-cols-3 gap-3 sm:grid-cols-5">
+              <Radio.Root value={look.behind} onValueChange={behind => (behind === 'own' && !own ? picker.current?.click() : void fade(() => setLook({ behind: behind as Look['behind'] })))} aria-label="What lies behind the glass" className="cols-32 gap-3 max-sm:grid-cols-3">
                 {(Object.keys(SCENES) as SceneKey[]).map(key => <Behind key={key} value={key} label={SCENES[key].label}><Scene scene={key} dark={shown.dark} /></Behind>)}
                 <Behind value="own" label="Your picture" onClick={() => { if (look.behind === 'own') picker.current?.click() }}>
                   {own ? <img src={own} alt="" className="size-full object-cover" /> : <span className="grid size-full place-items-center bg-muted text-muted-foreground"><ImagePlus className="size-5" /></span>}

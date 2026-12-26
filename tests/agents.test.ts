@@ -20,7 +20,7 @@ import { createPipeline } from '../server/services/opportunities.ts'
 import { deleteFile, saveFile } from '../server/services/files.ts'
 import { receiveMessage, sendMessage } from '../server/services/messages.ts'
 
-const req = async (method: string, url: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/ai${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, data: await res.json() } }
+const req = async (method: string, url: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/ai${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: res.status, data: await res.json() } }
 let n = 0, seen: ModelRequest[] = []
 type Use = (name: string, args?: object) => Promise<string>
 const claude = (script: (use: Use, r: ModelRequest) => Promise<void> = async () => {}) => { seen = []; useFakeModel(async r => { seen.push(r); await script(async (name, args = {}) => { const t = r.tools?.find(x => x.name === name); return t ? (await t.run(args)).text : 'NOT OFFERED' }, r); return { text: 'ok' } }) }

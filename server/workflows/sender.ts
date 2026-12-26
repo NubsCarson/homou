@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { sql, type SQL } from 'drizzle-orm'
-import { boxesOf, DEFAULT_EMAIL, type MailboxView } from '../../shared/campaigns.ts'
+import { boxesOf, DEFAULT_EMAIL, openTo, sendsAs, type MailboxView } from '../../shared/campaigns.ts'
 import type { Workflow } from '../../shared/types.ts'
 import { emailSteps, wordingLetter, wordingsOf } from '../../shared/workflows.ts'
 import { db } from '../db/index.ts'
@@ -20,6 +20,7 @@ import { addNote, startPeople } from './people.ts'
 import { DAY, HOUR, isOpen, MINUTE, opening, PRACTICE_DAY, sendingDays, startOfDay, usable } from './plan.ts'
 import { findWorkflow, getWorkflow, liveGraph, setWorkflow } from './runs.ts'
 import { pauseWorkflow } from './store.ts'
+import { keepers, makerOf } from './team.ts'
 
 /** Decides whose turn it is for an email, and from which mailbox. Sending it is up to the engine, as with every other step. */
 
@@ -43,8 +44,8 @@ async function takeTurn(w: Workflow, from: Box, all: MailboxView[] = []): Promis
   const inLine = (which: SQL) => db.all<{ id: string }>(sql`select r.id from workflow_runs r join workflow_people p on p.workflow_id = r.workflow_id and p.contact_id = r.contact_id
     where r.workflow_id = ${w.id} and r.status = 'waiting' and r.turn_at <= ${Date.now()} and r.test = 0 and p.paused_at is null and ${which} order by r.turn_at, r.created_at, r.rowid limit 50`).map(r => r.id)
   // A mailbox that was taken out still finishes the people it wrote to.
-  const takes = boxesOf(w.settings.email, all).includes(from.id) && !w.settings.email?.shares
-  const next = () => inLine(sql`p.last_email_at >= r.created_at ${w.practice ? sql`` : sql`and p.mailbox_id = ${from.id}`}`)
+  const takes = boxesOf(w.settings.email, all).includes(from.id) && !w.settings.email?.shares && !sendsAs(w.settings.email)
+  const next = () => inLine(sql`p.last_email_at >= r.created_at ${w.practice ? (sendsAs(w.settings.email) ? sql`and coalesce(p.mailbox_id, ${from.id}) = ${from.id}` : sql``) : sql`and p.mailbox_id = ${from.id}`}`)
   const fresh = () => (w.practice || s.newPerDay == null || today.first < s.newPerDay ? inLine(sql`(p.last_email_at is null or p.last_email_at < r.created_at) and (${w.practice || takes ? sql`p.mailbox_id is null or` : sql``} p.mailbox_id = ${from.id})`) : [])
   // Whoever just answered must not get another one, so their answers are read first, wherever they go.
   const read = async () => {
@@ -114,7 +115,7 @@ function closeFinished(now = Date.now()) {
     if (db.get<{ n: number }>(sql`select exists (select 1 from workflow_people p left join workflow_runs r on r.id = p.run_id where p.workflow_id = ${id} and ((p.run_id is null and p.left_out is null) or r.status in ('active', 'waiting'))) n`).n) continue
     setWorkflow(id, { finishedAt: now })
     const n = db.get<{ got: number; answered: number }>(sql`select count(first_email_at) got, count(first_answer_at) answered from workflow_people where workflow_id = ${id}`)
-    if (n.got && s) notify(`"${w.name}" is finished`, { body: `${n.got.toLocaleString('en-US')} ${n.got === 1 ? 'person' : 'people'} got it and ${n.answered.toLocaleString('en-US')} answered so far.`, link: `/workflows/${id}` })
+    if (n.got && s) notify(`"${w.name}" is finished`, { body: `${n.got.toLocaleString('en-US')} ${n.got === 1 ? 'person' : 'people'} got it and ${n.answered.toLocaleString('en-US')} answered so far.`, link: `/workflows/${id}`, to: keepers(w) })
   }
 }
 
@@ -166,13 +167,14 @@ const KNOWN = 'campaign_mailboxes_known'
  * or that uses all there were, gets the new ones too, as a new list does. Once somebody has made a choice it stays that way.
  */
 function welcomeMailboxes(all: MailboxView[]) {
-  const known = getSetting<string[]>(KNOWN) ?? [], can = all.filter(m => m.connected), fresh = can.filter(m => !known.includes(m.id)).map(m => m.id), before = can.filter(m => known.includes(m.id) && !m.paused).map(m => m.id)
-  if (!fresh.length) return
+  const known = getSetting<string[]>(KNOWN) ?? [], can = all.filter(m => m.connected), news = can.filter(m => !known.includes(m.id))
+  if (!news.length) return
   for (const { id } of db.all<{ id: string }>(sql`select id from workflows where status = 'draft' and json_type(settings, '$.sending') = 'object'`)) {
-    const w = getWorkflow(id), email = { ...DEFAULT_EMAIL, ...w.settings.email }, uses = boxesOf(email, all)
+    const w = getWorkflow(id), email = { ...DEFAULT_EMAIL, ...w.settings.email }, uses = boxesOf(email, all), ours = can.filter(m => openTo(m, makerOf(w))), fresh = ours.filter(m => news.includes(m)).map(m => m.id), before = ours.filter(m => known.includes(m.id) && !m.paused).map(m => m.id)
+    if (sendsAs(email) || !fresh.length) continue
     if (!uses.length || (before.length && !email.mailboxTags.length && !email.shares && before.every(b => uses.includes(b)))) setWorkflow(id, { settings: { ...w.settings, email: { ...email, mailboxes: [...uses, ...fresh.filter(f => !uses.includes(f))] } } })
   }
-  setSetting(KNOWN, [...known, ...fresh])
+  setSetting(KNOWN, [...known, ...news.map(m => m.id)])
 }
 
 let lastTick = 0, quietUntil = 0, lastLook = 0, busy = false

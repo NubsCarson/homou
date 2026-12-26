@@ -1,18 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
 import { Component, lazy, Suspense, useLayoutEffect, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
+import { FIRST_ID } from '@shared/team'
 import { Button } from '@/components/ui/button'
 import { playOpening, useFilm } from '@/features/opening/play'
-import { SETUP, useBasics } from '@/lib/queries'
+import { SETUP, useBasics, useMe } from '@/lib/queries'
 
 export const useSetup = () => useQuery(SETUP)
+/** Setting up a new copy is for whoever started it. A teammate who joins meanwhile sees the CRM. */
+export function usePending() { const { data } = useSetup(), me = useMe(); return !!data?.pending && (!me || me.id === FIRST_ID) }
 const Opening = lazy(() => import('@/features/opening/opening'))
 
 /** A brand new copy starts with the opening, which lies over Home and turns into it. Any other one opens as always. */
 export function FirstRun({ children }: { children: ReactNode }) {
-  const { data } = useSetup(), { pathname } = useLocation(), ready = useBasics(), navigate = useNavigate()
+  const pending = usePending(), { pathname } = useLocation(), ready = useBasics(), navigate = useNavigate()
   // It ends by itself, a while after there is nothing left to set up.
-  const playing = useFilm(), film = playing ?? (pathname === '/' && data?.pending ? 'first' : null)
+  const playing = useFilm(), film = playing ?? (pathname === '/' && pending ? 'first' : null)
   useLayoutEffect(() => {
     if (film && !playing) playOpening(film)
     // The server saw a new copy, and in the meantime somebody was added to it.
@@ -23,7 +26,7 @@ export function FirstRun({ children }: { children: ReactNode }) {
   return (
     <>
       <div className="contents" inert={!!film && film !== 'lights'}>{children}</div>
-      {film && <Unless onError={() => { playOpening(null); if (data?.pending) void navigate('/setup') }}><Suspense fallback={film === 'first' && <div className="fixed inset-0 z-45 bg-black" />}><Opening /></Suspense></Unless>}
+      {film && <Unless onError={() => { playOpening(null); if (pending) void navigate('/setup') }}><Suspense fallback={film === 'first' && <div className="fixed inset-0 z-45 bg-black" />}><Opening /></Suspense></Unless>}
     </>
   )
 }
@@ -38,7 +41,7 @@ class Unless extends Component<{ onError: () => void; children: ReactNode }, { f
 /** The way back while you are off connecting something. */
 export function SetupBar() {
   const film = useFilm()
-  if (!useSetup().data?.pending || film) return null
+  if (!usePending() || film) return null
   return (
     <div className="top-row flex min-h-(--room-top) shrink-0 items-center gap-3 border-b bg-brand-soft py-2 pr-[calc(1rem+var(--room-right))] pl-(--top-start)">
       <p className="min-w-0 flex-1 text-[13px]">You are setting up your CRM. Go back when you are done here.</p>

@@ -1,10 +1,10 @@
 import type { WorkflowBranch, WorkflowGraph, WorkflowStep, WorkflowTrigger } from '@shared/types'
-import { branchId, eachStep, emailSteps, findProblems, newStepId, stepDef, triggerDef, type Problem } from '@shared/workflows'
+import { branchId, eachStep, emailSteps, fieldsOf, findProblems, newStepId, stepDef, teamTitle, triggerDef, type Problem } from '@shared/workflows'
 
 /** A place a step can go: before the step at `index` in the main list, or in a branch of `parent`. */
 export type Spot = { parent: string | null; branch: string | null; index: number }
 
-export const stepName = (s: WorkflowStep) => s.name || stepDef(s.type)?.label || s.type
+export const stepName = (s: WorkflowStep) => s.name || teamTitle(s) || stepDef(s.type)?.label || s.type
 /** Nothing below one of these ever runs. */
 export const endsHere = (list: WorkflowStep[]): boolean => {
   const last = list.at(-1)
@@ -102,7 +102,7 @@ export function lastEmails(graph: WorkflowGraph, stepId: string): string[] {
   return emailSteps(graph).map(e => e.step.id).filter(id => found?.has(id))
 }
 /** Settings in catalog order, with blanks and defaults evened out, so only a real difference counts as one. */
-const settled = (type: string, config: Record<string, any>) => (stepDef(type) ?? triggerDef(type))?.config.map(f => { const v = config[f.key] ?? f.default; return v === '' || (Array.isArray(v) && !v.length) ? null : v ?? null })
+const settled = (type: string, config: Record<string, any>) => [stepDef(type) ?? triggerDef(type)].flatMap(d => (d ? fieldsOf(d, true) : [])).map(f => { const v = config[f.key] ?? f.default; return v === '' || (Array.isArray(v) && !v.length) ? null : v ?? null })
 const ownParts = (s: WorkflowStep) => JSON.stringify([s.type, s.name ?? '', !!s.disabled, s.config, s.branches?.map(({ steps: _steps, ...b }) => b)])
 
 /** Everything that stops an automation from being turned on, plus what would quietly never work: results of steps that are gone. */

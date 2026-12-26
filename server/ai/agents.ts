@@ -6,11 +6,12 @@ import { POSITIVE } from '../../shared/campaigns.ts'
 import { AGENT_EVENTS, LOOKS, type AgentHandOver, type AgentLook, type AgentReport, type AgentTemplate, type AgentView } from '../../shared/ai.ts'
 import { matches } from '../../shared/conditions.ts'
 import { needText } from '../../shared/needs.ts'
-import { conditionGroup, day } from '../../shared/inputs.ts'
+import { FIRST_ID } from '../../shared/team.ts'
+import { conditionGroup, day, sendAsInput, whoInput } from '../../shared/inputs.ts'
 import type { ModelErrorData } from '../../shared/models.ts'
 import type { Agent, AiRun, AiStep, Schedule } from '../../shared/types.ts'
-import { agents, aiRuns, approvals, conversations, db, messages, workflowPeople, workflows } from '../db/index.ts'
-import { changed, currentActor, type CrmEvent, type EventType } from '../lib/bus.ts'
+import { agents, aiRuns, approvals, conversations, db, messages, workflowPeople, workflows, withDeleted } from '../db/index.ts'
+import { asSeen, changed, currentActor, type CrmEvent, type EventType } from '../lib/bus.ts'
 import { ai } from '../lib/ai-hooks.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { doneBefore } from '../lib/hold.ts'
@@ -21,13 +22,14 @@ import { buildContext } from '../services/context.ts'
 import { agentKnowledge, companyKnowledge, forgetAgent } from '../services/knowledge.ts'
 import { listOpportunities, listPipelines } from '../services/opportunities.ts'
 import { meantFor } from '../services/strangers.ts'
-import { askJson, assertReady, assertWithinCap, claudeReady, monthStart, openRun, type AgentRunOptions } from './client.ts'
+import { askJson, assertReady, assertWithinCap, monthStart, openRun, type AgentRunOptions } from './client.ts'
 import { describeContact } from './context.ts'
 import { busy, runSession, stopLive, workKey } from './loop.ts'
-import { modelChoice, pin, runName } from './companies.ts'
+import { anyConnected, modelChoice, pin, runName, whyNot, whyOff } from './companies.ts'
 import { findTool, TOOLS } from './all-tools.ts'
 import { sharesText } from './tools-knowledge.ts'
-import { basePrompt, nowLine } from './voice.ts'
+import { basePrompt, nowLine, whoAsks } from './voice.ts'
+import { asking, inTheirName, payerOf, toMaker } from './whose.ts'
 
 // ---- Agents ----
 
@@ -45,7 +47,9 @@ export const agentInput = z.object({
   tone: z.enum(['friendly', 'neutral', 'direct', 'professional', 'playful']).nullable(), length: z.enum(['short', 'normal', 'thorough']),
   shares: z.array(z.object({ id, title: z.string().trim().min(1).max(300), when: z.string().max(500), fileId: id.optional(), url: z.url({ protocol: /^https?$/, error: 'That is not a web address' }).max(2000).optional() }).refine(s => !!s.fileId !== !!s.url, 'Choose a file or a link')).max(50),
   look: z.object({ color: z.number().int().min(0).max(LOOKS.colors - 1), face: z.number().int().min(0).max(LOOKS.faces - 1) }),
-  scope: z.object({ channels: z.array(z.enum(['sms', 'email'])).max(2), workflowIds: z.array(id).max(200), skipCampaigns: z.boolean(), automatic: z.boolean(), fromNumbers: z.array(z.string().max(20)).max(100) }).partial(),
+  scope: z.object({ channels: z.array(z.enum(['sms', 'email'])).max(2), workflowIds: z.array(id).max(200), skipCampaigns: z.boolean(), automatic: z.boolean(), fromNumbers: z.array(z.string().max(20)).max(100), sendAs: sendAsInput }).partial(),
+  /** Who gets what it passes on. Null: whoever has the contact. */
+  handTo: whoInput.nullable(),
 }).partial()
 
 export function getAgent(id: string): Agent {
@@ -54,11 +58,13 @@ export function getAgent(id: string): Agent {
   return row
 }
 export function listAgents(): AgentView[] {
-  const used = new Map(db.select({ id: aiRuns.agentId, runs: sql<number>`sum(${aiRuns.status} <> 'skipped')`, usd: sum(aiRuns.valueUsd) }).from(aiRuns).where(gte(aiRuns.createdAt, monthStart())).groupBy(aiRuns.agentId).all().map(r => [r.id, r]))
+  const used = new Map(withDeleted(() => db.select({ id: aiRuns.agentId, runs: sql<number>`sum(${aiRuns.status} <> 'skipped')`, usd: sum(aiRuns.valueUsd) }).from(aiRuns).where(gte(aiRuns.createdAt, monthStart())).groupBy(aiRuns.agentId).all()).map(r => [r.id, r]))
   const waiting = new Map(db.select({ id: approvals.agentId, n: count() }).from(approvals).where(eq(approvals.status, 'pending')).groupBy(approvals.agentId).all().map(r => [r.id, r.n]))
   const all = db.select().from(agents).orderBy(asc(agents.createdAt)).all(), last30 = lastDays(), looks = looksOf(all.map(a => a.id)), latest = lastRuns(), late = Map.groupBy(missed(), r => r.agentId)
   const working = new Set(db.selectDistinct({ id: aiRuns.agentId }).from(aiRuns).where(eq(aiRuns.status, 'running')).all().map(r => r.id))
-  return all.map(a => ({ ...a, look: looks[a.id], working: working.has(a.id), missed: a.enabled ? late.get(a.id)?.map(r => ({ id: r.contactId, name: r.name })) ?? [] : [], latest: latest.get(a.id) ?? null, runsThisMonth: used.get(a.id)?.runs ?? 0, spentThisMonthUsd: Number(used.get(a.id)?.usd ?? 0), pendingApprovals: waiting.get(a.id) ?? 0, last30: last30(a.id) }))
+  // The model of a teammate's agent can be one that only the first person's plan has.
+  const noAi = (a: Agent) => { const who = payerOf(a); return whyOff(who) ?? (who === FIRST_ID ? null : whyNot(a.model, who)) }
+  return all.map(a => ({ ...a, waits: !anyConnected(payerOf(a)) || !!noAi(a), why: noAi(a), look: looks[a.id], working: working.has(a.id), missed: a.enabled ? late.get(a.id)?.map(r => ({ id: r.contactId, name: r.name })) ?? [] : [], latest: latest.get(a.id) ?? null, runsThisMonth: used.get(a.id)?.runs ?? 0, spentThisMonthUsd: Number(used.get(a.id)?.usd ?? 0), pendingApprovals: waiting.get(a.id) ?? 0, last30: last30(a.id) }))
 }
 export const agentView = (id: string) => { const a = listAgents().find(x => x.id === id); if (!a) throw notFound('Agent'); return a }
 /** Deleting never runs without a yes, whatever is asked for. */
@@ -81,11 +87,12 @@ function looksOf(ids: string[]): Record<string, AgentLook> {
 export function saveAgent(id: string | null, { look, ...input }: z.infer<typeof agentInput>): AgentView {
   const values = { ...input, ...(input.tools ? { tools: safeTools(input.tools) } : {}) }
   if (!id && !input.name) throw new AppError('The agent needs a name')
-  const row = id ? (Object.keys(values).length ? db.update(agents).set(values).where(eq(agents.id, getAgent(id).id)).returning().get() : getAgent(id)) : db.insert(agents).values({ ...values, name: input.name! }).returning().get()
+  const row = id ? (Object.keys(values).length ? db.update(agents).set(values).where(eq(agents.id, getAgent(id).id)).returning().get() : getAgent(id)) : db.insert(agents).values({ memberId: currentActor().by, ...values, name: input.name! }).returning().get()
   if (look) setSetting(LOOK, { ...getSetting<Record<string, AgentLook>>(LOOK), [row.id]: look })
   if (input.enabled === false) stopLive(s => s.agentId === id && !!s.wasOn && !s.byHand)
   changed('agents')
-  return agentView(row.id)
+  // What it did last can be about somebody they do not see.
+  return asSeen(() => agentView(row.id))
 }
 export function deleteAgent(id: string) {
   stopLive(s => s.agentId === id)
@@ -104,14 +111,14 @@ function dayStarts(days: number) {
   const { timezone } = getAccount(), now = new TZDate(Date.now(), timezone)
   return Array.from({ length: days }, (_, i) => new TZDate(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1 - i), timezone).getTime())
 }
-/** The numbers on the cards, for all agents in one go. */
-function lastDays() {
+/** The numbers on the cards, for all agents in one go. What went to somebody who was deleted since still went out. */
+const lastDays = () => withDeleted(() => {
   const starts = dayStarts(30), slot = (at: number) => starts.findLastIndex(s => s <= at)
   const sent = Map.groupBy(db.select({ agentId: aiRuns.agentId, contactId: messages.contactId, at: messages.createdAt }).from(messages).innerJoin(aiRuns, eq(aiRuns.id, messages.runId)).where(and(SENT, isNotNull(aiRuns.agentId), gte(messages.createdAt, starts[0]))).all(), m => m.agentId)
   const ran = Map.groupBy(db.select({ agentId: aiRuns.agentId, at: aiRuns.createdAt }).from(aiRuns).where(and(REAL, isNotNull(aiRuns.agentId), gte(aiRuns.createdAt, starts[0]))).all(), r => r.agentId)
   const perDay = (rows: { at: number }[]) => { const days = starts.map(() => 0); for (const r of rows) days[slot(r.at)]++; return days }
   return (id: string): AgentView['last30'] => { const m = sent.get(id) ?? [], r = ran.get(id) ?? []; return { replies: m.length, conversations: new Set(m.map(x => x.contactId)).size, runs: r.length, repliesByDay: perDay(m), runsByDay: perDay(r) } }
-}
+})
 
 /** What each agent did last, in its own words. */
 function lastRuns() {
@@ -146,7 +153,8 @@ function handOvers(agentId: string): AgentHandOver[] {
   })
 }
 const middle = (list: number[]) => (list.length ? list.toSorted((a, b) => a - b)[Math.floor((list.length - 1) / 2)] : null)
-export function agentReport(id: string, days = 30): AgentReport {
+export const agentReport = (id: string, days = 30): AgentReport => ({ ...withDeleted(() => numbersOf(id, days)), needsYou: handOvers(id) })
+function numbersOf(id: string, days: number): Omit<AgentReport, 'needsYou'> {
   getAgent(id)
   const starts = dayStarts(days), slot = (at: number) => starts.findLastIndex(s => s <= at)
   const sent = db.select({ id: messages.id, contactId: messages.contactId, at: messages.createdAt }).from(messages).innerJoin(aiRuns, eq(aiRuns.id, messages.runId)).where(and(SENT, eq(aiRuns.agentId, id), gte(messages.createdAt, starts[0]))).orderBy(asc(messages.createdAt)).all()
@@ -165,7 +173,7 @@ export function agentReport(id: string, days = 30): AgentReport {
       replies: sent.length, approved: sent.filter(m => yes.has(m.id)).length, conversations: people.size, answered: [...people].filter(([c, mine]) => (theirs.get(c)?.at(-1)?.at ?? 0) > mine[0].at).length,
       runs: runs.length, finished: about.length, alone: about.filter(r => !handedTo(r.steps) && !r.steps.some(s => s.type === 'tool' && s.approvalId)).length, handedOver: handedOver.length, answerMs: middle(waits),
     },
-    byDay, needsYou: handOvers(id),
+    byDay,
   }
 }
 
@@ -179,9 +187,11 @@ const queued = new Set<string>()
 export function startAgent(agent: Agent, o: Start): { run: AiRun; finished: Promise<AiRun> } {
   const key = workKey(agent.id, o.contactId)
   if (busy.has(key)) throw new AppError(`${agent.name} is already working on this`, { status: 409, code: 'busy' })
-  const values = { kind: 'agent' as const, agentId: agent.id, contactId: o.contactId, title: `${o.test ? 'Test: ' : ''}${o.task?.slice(0, 200) || agent.name}`, prompt: o.task ?? o.why, model: runName(agent.model) }
+  // Started by hand it is somebody's, and sees and may do what they do. By itself it works for the CRM.
+  const { actor, by: me } = currentActor(), by = o.byHand ? me : null, who = payerOf(agent, by ?? (actor === 'workflow' ? asking() : null))
+  const values = { kind: 'agent' as const, agentId: agent.id, contactId: o.contactId, memberId: by, title: `${o.test ? 'Test: ' : ''}${o.task?.slice(0, 200) || agent.name}`, prompt: o.task ?? o.why, model: runName(agent.model, who) }
   try {
-    assertReady({ background: !o.byHand, model: agent.model })
+    assertReady({ background: !o.byHand, model: agent.model, who })
     assertWithinCap(agent)
   } catch (err) {
     if (o.byHand) throw err
@@ -193,11 +203,11 @@ export function startAgent(agent: Agent, o: Start): { run: AiRun; finished: Prom
   db.update(agents).set({ lastRunAt: Date.now() }).where(eq(agents.id, agent.id)).run()
   changed('agents')
   const finished = runSession({
-    runId: run.id, agentId: agent.id, contactId: o.contactId ?? null, outside: o.outside, byHand: o.byHand, wasOn: agent.enabled, depth: o.depth ?? currentActor().depth, test: !!o.test, tools: o.tools ?? agent.tools, ownerAsked: false, model: pin(agent.model), maxSteps: agent.maxSteps,
+    runId: run.id, agentId: agent.id, contactId: o.contactId ?? null, by, who, outside: o.outside, byHand: o.byHand, wasOn: agent.enabled, depth: o.depth ?? currentActor().depth, test: !!o.test, tools: o.tools ?? agent.tools, ownerAsked: false, model: pin(agent.model, who), maxSteps: agent.maxSteps,
     system: [basePrompt(), companyKnowledge(), agentKnowledge(agent.id), `You are "${agent.name}", an AI agent that does one job for the owner.\n\nYour job:\n${agent.instructions}`, styleText(agent), sharesText(agent), RULES].filter(Boolean).join('\n\n'),
-    prompt: [nowLine(), o.why, describeContact(o, { conversation: true, notes: true }), o.task && `The task for this run: ${o.task}`, 'Do your job now.'].filter(Boolean).join('\n\n'),
+    prompt: inTheirName(by, true, () => [nowLine(), whoAsks(), o.why, describeContact(o, { conversation: true, notes: true }), o.task && `The task for this run: ${o.task}`, 'Do your job now.'].filter(Boolean).join('\n\n')),
   }).catch((err: Error) => {
-    if (!o.byHand && !['stopped', 'ai_limit', 'ai_paused', 'not_connected', 'offline', 'ai_busy'].includes((err as AppError).code)) notify(`${agent.name} could not finish`, { body: err.message, link: `/agents/${agent.id}` })
+    if (!o.byHand && !['stopped', 'ai_limit', 'ai_paused', 'not_connected', 'offline', 'ai_busy'].includes((err as AppError).code)) notify(`${agent.name} could not finish`, { body: err.message, link: `/agents/${agent.id}`, ...toMaker(agent.memberId) })
     const now = db.select().from(aiRuns).where(eq(aiRuns.id, run.id)).get()
     if (now && !now.steps.length) noteOut(now, err)
     return now ?? { ...run, status: 'failed' as const, error: err.message }
@@ -241,7 +251,7 @@ async function startWhenFree(agent: Agent, o: Start): Promise<AiRun | null> {
   return startAgent(agent, o).finished
 }
 /** Whether an agent that starts by itself would get anywhere right now. */
-const canStart = (agent: Agent) => { try { assertReady({ background: true, model: agent.model }); assertWithinCap(agent); return true } catch { return false } }
+const canStart = (agent: Agent) => { try { assertReady({ background: true, model: agent.model, who: payerOf(agent) }); assertWithinCap(agent); return true } catch { return false } }
 
 /**
  * Runs an agent to the end (or until it needs a yes). `test` keeps every write and send from happening.
@@ -296,13 +306,14 @@ async function startFor(event: (typeof AGENT_EVENTS)[number], why: string, { con
   const listening = startingOn.all({ event }).filter(allowed)
   if (!listening.length) return
   const contact = findContact(contactId)
-  if (contact?.aiMode === 'off') return
+  // Deleted, but an email they still have was opened.
+  if ((contactId && !contact) || contact?.aiMode === 'off') return
   // Someone who just texted STOP has nothing more to hear.
   if (event === 'customer_replied' && contact && (contact.dnd.all || contact.dnd[data.channel as 'sms' | 'email'])) return
   const ids = { contactId, opportunityId, appointmentId, messageId }
   const context = buildContext(ids), due = listening.filter(a => a.trigger.type === 'event' && matches(context, a.trigger.filters))
   // Said once. After that the agent itself shows who came.
-  if (contact && !claudeReady()) for (const a of due) if (!missed(a.id).length) notify(`${a.name} is waiting for AI`, { body: `It could not look at ${contact.name}, because no AI is connected. Connect one, and it can catch up.`, link: `/agents/${a.id}` })
+  if (contact) for (const a of due) if (!anyConnected(payerOf(a)) && !missed(a.id).length) notify(`${a.name} is waiting for AI`, { body: whyOff(payerOf(a), false) ?? `It could not look at ${contact.name}, because no AI is connected. Connect one, and it can catch up.`, link: `/agents/${a.id}`, ...toMaker(a.memberId) })
   await Promise.all(due.map(a => startWhenFree(a, { ...ids, depth, why, outside: true })))
 }
 
@@ -332,7 +343,7 @@ function missed(agentId?: string) {
 export function catchUp(agentId: string, look: boolean) {
   const agent = getAgent(agentId)
   if (!look) { setSetting(LET_GO, { ...getSetting<Record<string, number>>(LET_GO), [agentId]: Date.now() }); return changed('agents') }
-  assertReady({ background: true, model: agent.model })
+  assertReady({ background: true, model: agent.model, who: payerOf(agent) })
   assertWithinCap(agent)
   if (CATCHING_UP.has(agentId)) return
   CATCHING_UP.add(agentId)

@@ -16,10 +16,10 @@ import { shareSetting } from '../server/sync/tables.ts'
 import { FakeModels, GOOD_KEYS } from './fake-models.ts'
 
 // Whoever runs these tests may be signed in to Claude Code. That is not looked at.
-vi.mock('../server/ai/models.ts', async original => ({ ...await original<typeof import('../server/ai/models.ts')>(), signedIn: async () => false }))
+vi.mock('../server/ai/models.ts', async original => ({ ...await original<typeof import('../server/ai/models.ts')>(), signedIn: async () => 'missing' }))
 
 const fakes = new FakeModels(), { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-const req = (method: string, url: string, body?: unknown, headers = {}) => app.request(`http://localhost:4747${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, url: string, body?: unknown, headers = {}) => app.request(`http://localhost:4747${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url')
 const idToken = (claims: object) => { const body = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ iss: 'https://auth.openai.com', aud: 'oaiapp_1', exp: Date.now() / 1000 + 600, email: 'name@example.com', sub: 'u1', ...claims })}`; return `${body}.${sign('RSA-SHA256', Buffer.from(body), privateKey).toString('base64url')}` }
 
@@ -41,7 +41,7 @@ async function signIn(more: { claims?: object; token?: object; back?: Record<str
     const t = tokens(q.get('nonce'), more.token)
     return { body: more.claims ? { ...t, id_token: idToken({ nonce: q.get('nonce'), ...more.claims }) } : t }
   }
-  const back = await app.request(`http://127.0.0.1:4747/auth/callback?${new URLSearchParams({ code: 'c1', state: q.get('state')!, client_id: 'oaiapp_1', ...more.back })}`, { headers: { host: '127.0.0.1:4747', 'sec-fetch-site': 'cross-site' } })
+  const back = await app.request(`http://127.0.0.1:4747/auth/callback?${new URLSearchParams({ code: 'c1', state: q.get('state')!, client_id: 'oaiapp_1', ...more.back })}`, { headers: { host: '127.0.0.1:4747', 'sec-fetch-site': 'cross-site' } }, { door: 'home' })
   return { to, page: await back.text() }
 }
 beforeAll(async () => {

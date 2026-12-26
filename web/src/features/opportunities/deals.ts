@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo, useRef, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { ConditionGroup, OpportunityView, PipelineView } from '@shared/types'
+import { deleteNow } from '@/features/deleted/data'
 import { optimistic } from '@/features/tasks/optimistic'
 import { api, qs } from '@/lib/api'
 import { money, moneyShort } from '@/lib/format'
@@ -18,9 +19,10 @@ export const STATUSES: { value: Status; label: string; className: string }[] = [
 export const statusOf = (value: Status) => STATUSES.find(s => s.value === value)!
 
 const deals = optimistic<OpportunityView>('opportunities')
-export const { patch: patchDeal, remove: removeDeal } = deals
+export const { patch: patchDeal } = deals
+export const deleteDeal = (o: OpportunityView) => deleteNow([o.id], o.name, () => api.del(`/opportunities/${o.id}`))
 
-export function useDeals(q: { pipelineId?: string; status?: Status; filters?: ConditionGroup }) {
+export function useDeals(q: { pipelineId?: string; status?: Status; filters?: ConditionGroup; who?: string }) {
   const query = useQuery({ queryKey: ['opportunities', 'list', q], queryFn: () => api.post<OpportunityView[]>('/opportunities/query', q), enabled: !!q.pipelineId, placeholderData: (prev, before) => ((before?.queryKey[2] as typeof q)?.pipelineId === q.pipelineId ? prev : undefined) })
   // An edit can take a deal out of the list before the server says so, for example marking it won.
   const rows = deals.useRows(query.data)

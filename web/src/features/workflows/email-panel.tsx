@@ -8,7 +8,7 @@ import { DEFAULT_EMAIL, type Wording } from '@shared/campaigns'
 import type { ModelChoice } from '@shared/models'
 import { needOfTag } from '@shared/needs'
 import type { WorkflowStep } from '@shared/types'
-import { emailsBefore, emailSteps, outputsBefore, startsWithEmail, stepDef, threadOf, wordingLetter, wordingsOf, withWordings } from '@shared/workflows'
+import { emailsBefore, emailSteps, fieldsOf, outputsBefore, startsWithEmail, stepDef, threadOf, visible, wordingLetter, wordingsOf, withWordings } from '@shared/workflows'
 import { MergeMenu, useMergeFields } from '@/components/app/merge-field'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -31,7 +31,7 @@ import { useSearchParams } from '@/hooks/use-search-params'
 import { useWide } from '@/hooks/use-wide'
 import { api, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { useAccount } from '@/lib/queries'
+import { useAccount, useTeam } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { StepMenu } from './cards'
 import { useBuilder } from './context'
@@ -178,9 +178,9 @@ function Answers({ stepId }: { stepId: string }) {
   return <p title={text} className="flex min-h-10 items-center border-b px-3.5 py-1.5 text-[13px] text-muted-foreground"><span className="line-clamp-2">{text}</span></p>
 }
 const PlainNote = () => <p className="min-w-0 px-1.5 text-xs text-pretty text-muted-foreground">Goes out as plain text. <Link to="?tab=settings#look" title="Plain text lands in the inbox more often" className="rounded underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">Change</Link></p>
-const FIELDS = ['cc', 'fileIds', 'approve']
+const FIELDS = ['cc', 'fileIds', 'approve', 'askWho']
 function Options({ step, onEdit }: { step: WorkflowStep; onEdit: (change: (s: WorkflowStep) => WorkflowStep, key?: string) => void }) {
-  const fields = stepDef('send_email')!.config.filter(f => FIELDS.includes(f.key)), set = (patch: Record<string, unknown>, key?: string) => onEdit(s => ({ ...s, config: { ...s.config, ...patch } }), key)
+  const team = useTeam().length > 0, fields = fieldsOf(stepDef('send_email')!, team).filter(f => FIELDS.includes(f.key) && visible(f, step.config)), set = (patch: Record<string, unknown>, key?: string) => onEdit(s => ({ ...s, config: { ...s.config, ...patch } }), key)
   return <More startOpen={fields.some(f => { const v = step.config[f.key]; return Array.isArray(v) ? v.length > 0 : !!v })}>{fields.map(f => <ConfigInput key={f.key} field={f} config={step.config} set={set} at={{ stepId: step.id }} />)}</More>
 }
 

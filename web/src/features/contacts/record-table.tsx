@@ -32,6 +32,8 @@ type Props<T> = {
   onSort: (sort: ListSort) => void
   onOpen: (id: string) => void
   onPeek?: (id: string) => void
+  /** The key A, with the row that has the focus. */
+  onAssign?: (id: string) => void
   /** The one that is open in the sheet. It is marked, and scrolled into view when it changes. */
   openId?: string | null
   selected?: Set<string>
@@ -45,7 +47,7 @@ type Props<T> = {
   rowProps?: (id: string) => ComponentProps<'tr'> | undefined
 }
 /** Draws only the rows on screen, so 10,000 of them scroll like 10. J/K or arrows move, Enter opens, X selects, Space previews. */
-export function RecordTable<T extends { id: string } & ({ name: string } | { title: string })>({ place, name, columns, ids, rowAt, onRange, sort, onSort, onOpen, onPeek, openId, selected, onSelect, rowHeight = 44, loading = false, empty, band, rowProps }: Props<T>) {
+export function RecordTable<T extends { id: string } & ({ name: string } | { title: string })>({ place, name, columns, ids, rowAt, onRange, sort, onSort, onOpen, onPeek, onAssign, openId, selected, onSelect, rowHeight = 44, loading = false, empty, band, rowProps }: Props<T>) {
   const box = useRef<HTMLDivElement>(null)
   const total = ids.length, records = useMemo(() => (band ? ids.filter(id => band(id) === undefined) : ids), [ids, band])
   const [view, setView] = useState({ first: 0, count: 30 })
@@ -54,8 +56,9 @@ export function RecordTable<T extends { id: string } & ({ name: string } | { tit
   const first = Math.max(0, Math.min(view.first, total - view.count) - EXTRA), last = Math.min(total, view.first + view.count + EXTRA)
   useEffect(() => { onRange?.(first, last) }, [first, last, onRange])
 
+  // Without the 4px that the handle of the last column reaches past it, or the table scrolls sideways by a hair.
   const [width, setWidth] = useState(0)
-  const measure = () => { const el = box.current; if (el) setWidth(el.clientWidth); if (el) setView(v => { const next = { first: Math.floor(el.scrollTop / rowHeight), count: Math.ceil(el.clientHeight / rowHeight) }; return next.first === v.first && next.count === v.count ? v : next }) }
+  const measure = () => { const el = box.current; if (el) setWidth(el.clientWidth - 4); if (el) setView(v => { const next = { first: Math.floor(el.scrollTop / rowHeight), count: Math.ceil(el.clientHeight / rowHeight) }; return next.first === v.first && next.count === v.count ? v : next }) }
   const blank = !loading && !total && !!empty
   useLayoutEffect(() => {
     const el = box.current
@@ -74,9 +77,9 @@ export function RecordTable<T extends { id: string } & ({ name: string } | { tit
   const [dragWidths, setDragWidths] = useState<ColumnSizingState | null>(null)
   const columnSizing = dragWidths ?? savedWidths
   const pad = onSelect ? 44 : 12
-  // Room to spare goes to the columns, so less text is cut off. Never more than half as wide again.
+  // Room to spare goes to the columns, so less text is cut off.
   const full = columns.reduce((n, c) => n + c.width, 0), slack = columns.reduce((n, c) => n + c.width - (c.min ?? c.width), 0)
-  const grow = Math.min(1.5, Math.max(1, (width - pad) / full)), tight = slack ? Math.min(1, Math.max(0, (full + pad - width) / slack)) : 0
+  const grow = Math.max(1, (width - pad) / full), tight = slack ? Math.min(1, Math.max(0, (full + pad - width) / slack)) : 0
   const defs = useMemo(() => columns.map((c): ColumnDef<typeof features, T> => ({ id: c.id, header: c.label, size: Math.floor(c.width * grow - (c.width - (c.min ?? c.width)) * tight), minSize: 72, maxSize: 640, cell: ({ row }) => c.cell(row.original) })), [columns, grow, tight])
   const slots = useMemo(() => Array.from({ length: Math.max(0, last - first) }, (_, i) => rowAt(first + i)), [first, last, rowAt])
   const data = useMemo(() => slots.filter(r => r !== undefined), [slots])
@@ -124,6 +127,7 @@ export function RecordTable<T extends { id: string } & ({ name: string } | { tit
       const act: Record<string, () => void> = {
         j: () => move(1), ArrowDown: () => move(1), k: () => move(-1), ArrowUp: () => move(-1),
         ...(cursor >= 0 && !(e.target instanceof HTMLElement && e.target.closest('a,button')) ? { Enter: () => open(cursor), ...(onPeek ? { ' ': () => onPeek(ids[cursor]) } : {}) } : {}),
+        ...(cursor >= 0 && onAssign && !selected?.size ? { a: () => onAssign(ids[cursor]) } : {}),
         ...(cursor >= 0 && onSelect ? { x: () => toggle(cursor, false) } : {}),
         ...(selected?.size && onSelect ? { Escape: () => onSelect(new Set()) } : {}),
       }

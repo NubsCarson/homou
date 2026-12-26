@@ -19,6 +19,7 @@ import { retry } from '../workflows/engine.ts'
 import { addPeople, listActivity, listPeople, personsOf, removePeople, updatePeople } from '../workflows/people.ts'
 import { nudge } from '../workflows/sender.ts'
 import { finish, getRun, listRuns, runWithLogs } from '../workflows/runs.ts'
+import { doer } from '../workflows/team.ts'
 import { counts, createWorkflow, deleteWorkflow, duplicateWorkflow, listSummaries, pauseWorkflow, publish, saveWorkflow, summaryOf, testWorkflow, unpublish, workflowInput, type WorkflowInput } from '../workflows/store.ts'
 
 const ok = { ok: true }, id = z.string().min(1).max(64)
@@ -48,7 +49,7 @@ r.get('/runs/:runId', c => c.json(runWithLogs(c.req.param('runId'))))
 r.post('/runs/:runId/stop', c => {
   const run = getRun(c.req.param('runId'))
   if (!run) throw notFound('Run')
-  finish(run, 'removed', 'You stopped it')
+  finish(run, 'removed', `${doer()} stopped it`)
   return c.json(ok)
 })
 r.post('/runs/:runId/retry', async c => {

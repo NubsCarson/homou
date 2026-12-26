@@ -1,0 +1,1 @@
+CREATE INDEX `calls_started` ON `calls` (`started_at`,`id`);

@@ -26,15 +26,15 @@ const VALUE: Record<string, (t: TaskView) => string | number | null> = {
   title: t => t.title, contact: t => t.contactName ?? t.opportunityName ?? t.companyName, dueAt: t => t.dueAt, type: t => TYPES.indexOf(t.type), priority: t => PRIORITIES.indexOf(t.priority), notes: t => t.description,
 }
 /** Blank ones are last, whichever way it goes. Where two are the same, the order they came in stays. */
-export function sortTasks(tasks: TaskView[], { by, dir }: ListSort) {
-  const value = VALUE[by] ?? VALUE.dueAt, turn = dir === 'desc' ? -1 : 1
+export function sortTasks(tasks: TaskView[], { by, dir }: ListSort, nameOf: (id: string | null) => string = () => '') {
+  const value = by === 'assigned' ? (t: TaskView) => nameOf(t.assignedId) || null : VALUE[by] ?? VALUE.dueAt, turn = dir === 'desc' ? -1 : 1
   return tasks.toSorted((a, b) => {
     const x = value(a), y = value(b)
     if (x === null || y === null) return Number(x === null) - Number(y === null)
     return turn * (typeof x === 'string' ? x.localeCompare(String(y), undefined, { sensitivity: 'base', numeric: true }) : x - Number(y))
   })
 }
-export function groupByDue(tasks: TaskView[], now: number, sort: ListSort) {
+export function groupByDue(tasks: TaskView[], now: number, sort: ListSort, nameOf?: (id: string | null) => string) {
   const by = Map.groupBy(tasks, t => groupOf(t.dueAt, now))
-  return (Object.keys(GROUPS) as GroupKey[]).map(key => ({ key, label: GROUPS[key], tasks: sortTasks(by.get(key) ?? [], sort) }))
+  return (Object.keys(GROUPS) as GroupKey[]).map(key => ({ key, label: GROUPS[key], tasks: sortTasks(by.get(key) ?? [], sort, nameOf) }))
 }

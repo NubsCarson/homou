@@ -429,11 +429,11 @@ describe('the database on this computer', () => {
   })
 
   it('does not take along what belongs to a table that is made anew, the way drizzle-kit writes it', async () => {
-    const { dir, db } = folderAt(last), create = (db.prepare(`select sql from sqlite_master where name = 'contacts'`).pluck().get() as string).replace('`contacts`', '`__new_contacts`'), cols = (db.pragma('table_info(contacts)') as { name: string }[]).map(c => c.name).join(', '), notes = db.prepare('select id from notes').all()
+    const { dir, db } = folderAt(last), create = (db.prepare(`select sql from sqlite_master where name = 'contacts'`).pluck().get() as string).replace('`contacts`', '`__new_contacts`'), cols = (db.pragma('table_info(contacts)') as { name: string }[]).map(c => c.name).join(', '), notes = db.prepare('select id from notes order by id').all()
     db.close()
     const folder = folderWith(`PRAGMA foreign_keys=OFF;--> statement-breakpoint\n${create};--> statement-breakpoint\nINSERT INTO __new_contacts (${cols}) SELECT ${cols} FROM contacts;--> statement-breakpoint\nDROP TABLE contacts;--> statement-breakpoint\nALTER TABLE __new_contacts RENAME TO contacts;--> statement-breakpoint\nPRAGMA foreign_keys=ON;`)
     const c = await start({ folder }, dir)
-    expect(c.all('select id from notes')).toEqual(notes)
+    expect(c.all('select id from notes order by id')).toEqual(notes)
     expect(c.sqlite.pragma('foreign_key_check')).toEqual([])
     expect(c.sqlite.pragma('foreign_keys', { simple: true })).toBe(1)
     // And one that would leave something without what it belongs to does not go through.

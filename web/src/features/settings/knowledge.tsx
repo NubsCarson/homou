@@ -33,7 +33,7 @@ export function KnowledgeSettings() {
   const [fresh, setFresh] = useState<string | null>(null)
   const add = useMutation({ mutationFn: (title: string) => addSource({ kind: 'note', title, agentIds: null }), onSuccess: k => { setFresh(k.id); setTimeout(() => document.getElementById(`note-${k.id}`)?.focus(), 50) } })
   if (error && !company) return <EmptyState icon={BookOpen} title="Your knowledge did not load" description={error.message}><Button variant="outline" onClick={() => void refetch()}>Try again</Button></EmptyState>
-  if (!company) return <div className="space-y-3">{[0, 1].map(i => <Skeleton key={i} className="h-32" />)}</div>
+  if (!company) return <div className="cols-104 gap-3">{[0, 1].map(i => <Skeleton key={i} className="h-32" />)}</div>
   const notes = company.filter(k => k.kind === 'note'), others = company.filter(k => k.kind !== 'note')
   const ideas = STARTERS.filter(s => !notes.some(n => n.title.toLowerCase() === s.title.toLowerCase()))
   const starters = (
@@ -49,7 +49,7 @@ export function KnowledgeSettings() {
       <Group title="Notes" description="Facts in your own words. AI has the short ones in mind all the time.">
         {!notes.length ? <div className="space-y-3 rounded-lg border border-dashed p-4"><p className="text-pretty text-muted-foreground">Nothing yet. A few lines on each of these is enough to get useful answers. Pick one to begin.</p>{starters}</div> : (
           <>
-            <ul className="space-y-3">
+            <ul className="cols-104 gap-3">
               {notes.map(k => (
                 <li key={k.id} className="rounded-lg border p-2">
                   <div className="flex items-center gap-1.5">

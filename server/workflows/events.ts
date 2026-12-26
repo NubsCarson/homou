@@ -1,21 +1,24 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { POSITIVE } from '../../shared/campaigns.ts'
-import { matches } from '../../shared/conditions.ts'
+import { FIRST_ID } from '../../shared/team.ts'
 import type { Workflow, WorkflowRun, WorkflowTrigger } from '../../shared/types.ts'
 import { ANY_VALUE, onlyEmailsAhead, triggerDef } from '../../shared/workflows.ts'
-import { approvals, appointments, calls, db, emailEvents, emailSends, messages, workflowRuns, workflows } from '../db/index.ts'
+import { approvals, appointments, calls, contacts, db, emailEvents, emailSends, messages, tasks, withDeleted, workflowRuns, workflows } from '../db/index.ts'
 import { runAs, type CrmEvent, type EventType } from '../lib/bus.ts'
 import { findContact } from '../services/contacts.ts'
 import { buildContext } from '../services/context.ts'
 import { findOpportunity } from '../services/opportunities.ts'
 import { meantFor } from '../services/strangers.ts'
+import { isDeleted } from '../services/trash.ts'
+import { newPerson } from './boxes.ts'
 import { endRun, enrollAs, goingRuns, isReady, jumpTo, wake } from './engine.ts'
 import { ahead, locate } from './graph.ts'
 import { endPerson, stillIn } from './people.ts'
 import { dealOf, findWorkflow, finish, getRun, getVersion, getWorkflow, GOING, varsOf } from './runs.ts'
+import { handWritten, holds } from './team.ts'
 
 const TRIGGER_FOR: Partial<Record<EventType, string | string[]>> = {
-  'contact.created': 'contact_created', 'contact.updated': 'contact_changed', 'contact.tag_added': 'tag_added', 'contact.tag_removed': 'tag_removed', 'contact.dnd_changed': 'dnd_changed',
+  'contact.created': 'contact_created', 'contact.updated': ['contact_changed', 'assigned_changed'], 'message.sent': 'teammate_answered', 'contact.tag_added': 'tag_added', 'contact.tag_removed': 'tag_removed', 'contact.dnd_changed': 'dnd_changed',
   'note.created': 'note_added', 'task.completed': 'task_completed', 'file.added': 'file_added', 'message.received': 'customer_replied', 'message.failed': 'message_failed', 'call.completed': 'call_ended', 'call.result': 'call_ended',
   'opportunity.created': 'opportunity_created', 'opportunity.stage_changed': 'stage_changed', 'opportunity.status_changed': 'status_changed',
   'appointment.booked': 'appointment_booked', 'appointment.status_changed': 'appointment_status', 'appointment.updated': 'appointment_moved',
@@ -44,6 +47,13 @@ const any = (value: unknown) => value == null || value === '' || value === ANY_V
 const picked = (wanted: unknown, actual: unknown) => any(wanted) || wanted === actual
 const pickedFrom = (wanted: string[] | undefined, actual: string[]) => !wanted?.length || actual.some(a => wanted.includes(a))
 
+/** Whom the meeting is with, and who did it. The guest is nobody of the team. */
+function teammates(config: Record<string, any>, e: CrmEvent) {
+  if (!config.whose?.length && !config.by?.length) return true
+  const a = db.select({ id: appointments.assignedId, more: appointments.withIds }).from(appointments).where(eq(appointments.id, e.appointmentId ?? '')).get(), record = e.data.record
+  return pickedFrom(config.whose, [a?.id ?? record?.assigned_id ?? FIRST_ID, ...a?.more ?? []]) && pickedFrom(config.by, e.actor === 'contact' ? [] : [e.by ?? FIRST_ID])
+}
+
 /** Whole words, so "price" does not match "priceless". */
 function mentions(phrases: string, said: string) {
   const wanted = phrases.split(',').map(p => p.trim()).filter(Boolean)
@@ -56,6 +66,13 @@ function fits(t: WorkflowTrigger, e: CrmEvent, since: number): boolean {
   if (!meantFor(e, t.filters)) return false
   switch (t.type) {
     case 'contact_changed': return pickedFrom(config.fields, data.fields)
+    case 'assigned_changed': {
+      if (!data.fields?.includes('contact.assigned_id')) return false
+      const to: string | null = data.to !== undefined ? data.to : db.select({ id: contacts.assignedId }).from(contacts).where(eq(contacts.id, e.contactId ?? '')).get()?.id ?? null
+      return any(config.to) || (config.to === 'nobody' ? !to : !!to && pickedFrom(config.people, [to]))
+    }
+    case 'teammate_answered': { const m = handWritten(e.messageId); return !!m && pickedFrom(config.people, [m.memberId ?? FIRST_ID]) && picked(config.channel, m.channel) && mentions(config.contains ?? '', `${m.subject ?? ''}\n${m.body}`) }
+    case 'task_completed': return pickedFrom(config.by, [e.by ?? FIRST_ID]) && pickedFrom(config.whose, [db.select({ id: tasks.assignedId }).from(tasks).where(eq(tasks.id, data.taskId ?? '')).get()?.id ?? FIRST_ID])
     case 'tag_added': case 'tag_removed': return pickedFrom(config.tagIds, [data.tagId])
     // Messages can come in late too. One from days ago is history, and answering it now would look odd.
     case 'customer_replied': return wroteAt(e.messageId) > Date.now() - DAY && picked(config.channel, data.channel) && mentions(config.contains ?? '', `${data.subject ?? ''}\n${data.body ?? ''}`)
@@ -81,9 +98,9 @@ function fits(t: WorkflowTrigger, e: CrmEvent, since: number): boolean {
     case 'opportunity_created': return picked(config.pipelineId, data.pipelineId) && picked(config.stageId, data.stageId)
     case 'stage_changed': return picked(config.pipelineId, data.pipelineId) && picked(config.stageId, data.to) && picked(config.fromStageId, data.from)
     case 'status_changed': return picked(config.status, data.to) && (any(config.pipelineId) || findOpportunity(e.opportunityId)?.pipelineId === config.pipelineId)
-    case 'appointment_booked': return picked(config.calendarId, data.calendarId)
-    case 'appointment_status': return picked(config.status, data.to) && picked(config.calendarId, data.calendarId)
-    case 'appointment_moved': return data.moved && picked(config.calendarId, data.calendarId)
+    case 'appointment_booked': return picked(config.calendarId, data.calendarId) && teammates(config, e)
+    case 'appointment_status': return picked(config.status, data.to) && picked(config.calendarId, data.calendarId) && teammates(config, e)
+    case 'appointment_moved': return data.moved && picked(config.calendarId, data.calendarId) && teammates(config, e)
     default: return true
   }
 }
@@ -93,7 +110,8 @@ export function onCrmEvent(e: CrmEvent) {
   if (e.type === 'approval.decided') return approvalDecided(e.data.approvalId)
   const news = e.depth < QUIET && (e.actor !== 'sync' || ALWAYS_NEWS.includes(e.type))
   const restarted = e.contactId ? toldRuns(e, news) : new Set<string>()
-  if (e.contactId) toldWaiting(e)
+  if (e.contactId) { toldWaiting(e); toldAway(e) }
+  if (e.type === 'contact.updated' && e.data.fields?.includes('contact.assigned_id')) newPerson(e.contactId!)
   if (news && TRIGGER_FOR[e.type]) startRuns(e, restarted)
 }
 
@@ -142,6 +160,17 @@ function toldWaiting(e: CrmEvent) {
   }
 }
 
+/** A deal that was deleted can come back, and its automation goes on with it. It must not follow up on somebody who has answered since. A step that waits for an answer finds it by itself. */
+function toldAway(e: CrmEvent) {
+  if (isAnswer(e)) withDeleted(() => {
+    for (const run of goingRuns(eq(workflowRuns.contactId, e.contactId!))) {
+      if (!run.opportunityId || !isDeleted(run.opportunityId) || run.waitFor?.type === 'reply' || (e.data.quiet && wroteAt(e.messageId) < run.createdAt)) continue
+      const ends = endsWith(e, getWorkflow(run.workflowId), !!varsOf(run).sentAt)
+      if (ends) endRun(run, ends.outcome, ends.reason)
+    }
+  })
+}
+
 const runsOf = db.select().from(workflowRuns).where(and(eq(workflowRuns.contactId, sql.placeholder('contactId')), inArray(workflowRuns.status, [...GOING]), eq(workflowRuns.test, false))).orderBy(asc(workflowRuns.createdAt), sql`rowid`).prepare()
 /** Passes the event to this person's runs. Returns the workflows that start over because of it. */
 function toldRuns(e: CrmEvent, news: boolean) {
@@ -168,6 +197,8 @@ function toldRuns(e: CrmEvent, news: boolean) {
     // The call itself says little. How it went does, or that the task was ticked off without any.
     if (run.status === 'waiting' && run.waitFor?.type === 'call' && (e.type === 'call.result' || e.type === 'task.completed')) { void wake(run.id); continue }
     if (run.status === 'waiting' && (answered || (run.waitFor?.type === 'conditions' && ready(run, e)))) { void wake(run.id); continue }
+    // A teammate got back to them.
+    if (run.status === 'waiting' && state?.teammate && teammateDid(e)) { void wake(run.id); continue }
     // What a step of its own did is never a reason to stop, nor is an answer that a step was waiting for.
     const used = e.type === 'campaign.labelled' && !!e.messageId && wroteAt(e.messageId) <= (seen ?? 0), onlyEmails = onlyEmailsAhead(graph, run.stepId) && !['send_sms', 'create_task', 'ai_agent'].includes(locate(graph, run.stepId)?.step.type ?? '')
     const ends = replied ? endsWith(e, w, !!sentAt) : e.runId !== run.id && !used ? ruledOut(e, w, !!sentAt, onlyEmails) : null
@@ -184,8 +215,9 @@ function toldRuns(e: CrmEvent, news: boolean) {
   }
   return again
 }
+const teammateDid = (e: CrmEvent) => (e.type === 'message.sent' ? !!handWritten(e.messageId) : e.type === 'call.completed' && e.data.direction === 'out')
 /** Conditions about the message look at the one that just came in. */
-const ready = (run: WorkflowRun, e: CrmEvent) => isReady(run) || (e.type === 'message.received' && run.waitFor?.type === 'conditions' && matches(buildContext({ ...run, messageId: e.messageId }), run.waitFor.filters))
+const ready = (run: WorkflowRun, e: CrmEvent) => isReady(run) || (e.type === 'message.received' && run.waitFor?.type === 'conditions' && holds(getWorkflow(run.workflowId), buildContext({ ...run, messageId: e.messageId }), run.waitFor.filters))
 
 /** Goals inside a split further on do not count: which way this person goes there is not decided yet. */
 function goalAhead(run: WorkflowRun, e: CrmEvent): string | null {
@@ -194,7 +226,7 @@ function goalAhead(run: WorkflowRun, e: CrmEvent): string | null {
   return ahead(getVersion(run.versionId)!.graph, run.stepId!).find(s => {
     if (s.type !== 'goal' || s.disabled) return false
     const { event, tagIds, stageId } = s.config
-    return event === 'replied' ? e.type === 'message.received' : event === 'booked' ? e.type === 'appointment.booked' : event === 'tag' ? e.type === 'contact.tag_added' && tagIds?.includes(e.data.tagId)
+    return event === 'answered' ? teammateDid(e) : event === 'replied' ? e.type === 'message.received' : event === 'booked' ? e.type === 'appointment.booked' : event === 'tag' ? e.type === 'contact.tag_added' && tagIds?.includes(e.data.tagId)
       : event === 'won' ? e.type === 'opportunity.status_changed' && e.data.to === 'won' : event === 'stage' && ((e.type === 'opportunity.stage_changed' && e.data.to === stageId) || (e.type === 'opportunity.created' && e.data.stageId === stageId))
   })?.id ?? null
 }
@@ -205,7 +237,7 @@ function triggered(wf: Workflow, e: CrmEvent): WorkflowTrigger | undefined {
   // Most triggers need someone to start for. An opportunity may stand on its own.
   if (!types.length || (!e.contactId && !e.opportunityId)) return
   const version = getVersion(wf.versionId!)!
-  return version.graph.triggers.find(t => types.includes(t.type) && fits(t, e, version.createdAt) && matches({ ...buildContext(e), ...e.data.snapshot }, t.filters))
+  return version.graph.triggers.find(t => types.includes(t.type) && fits(t, e, version.createdAt) && holds(wf, { ...buildContext(e), ...e.data.snapshot }, t.filters))
 }
 /** An answer nobody has said yes to yet makes way for one that also covers what they wrote since. */
 function dropDraft(wf: Workflow, e: CrmEvent) {

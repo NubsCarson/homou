@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, CircleAlert, Copy, ExternalLink } from 'lucide-react'
+import { Check, CircleAlert, ExternalLink } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -10,13 +10,15 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { useOnline } from '@/features/needs/sleep'
 import { ApiError, api } from '@/lib/api'
 import { ago } from '@/lib/format'
-import { useConnections } from '@/lib/queries'
+import { useConnections, useTeam } from '@/lib/queries'
+import { Address, host } from './address'
+import { HostPanel } from './online'
 
 const STATUS = ['cloud', 'status'], SIGN_UP = 'https://dash.cloudflare.com/sign-up'
 export const useCloud = () => useQuery({ queryKey: STATUS, queryFn: () => api.get<CloudStatus>('/cloud/status') })
-const host = (url: string) => url.replace(/^https?:\/\//, '')
 const textLink = 'font-medium text-foreground underline-offset-4 hover:underline'
 
 /** Why Google did not let the page look at the calendar. */
@@ -37,6 +39,7 @@ export function CloudSettings() {
   if (!cloud) return <Skeleton className="h-40" />
   return cloud.connected ? <Connected cloud={cloud} /> : (
     <div className="space-y-5">
+      <HostPanel host="cloudflare" />
       {cloud.url && <p className="text-pretty text-muted-foreground">The page at <a href={cloud.url} target="_blank" rel="noreferrer" className={textLink}>{host(cloud.url)}</a> is still up, so links in emails you already sent keep working. Connect again to use it for new ones.</p>}
       <Setup cloud={cloud} />
     </div>
@@ -89,12 +92,14 @@ function Step({ n, title, children }: { n: number; title: ReactNode; children: R
 // ---- Once connected ----
 
 function Connected({ cloud }: { cloud: CloudStatus }) {
-  const qc = useQueryClient(), { data: connections } = useConnections()
+  const online = useOnline()
+  const qc = useQueryClient(), { data: connections } = useConnections(), team = useTeam()
   const [replacing, setReplacing] = useState(false)
   const check = useMutation({ mutationFn: () => api.post<CloudStatus>('/cloud/sync'), onSuccess: s => { qc.setQueryData(STATUS, s) } })
   const allow = useMutation({ mutationFn: () => api.post<{ url: string }>('/cloud/calendar'), onSuccess: ({ url }) => { location.href = url } })
   return (
     <div className="space-y-5">
+      <HostPanel host="cloudflare" />
       {cloud.problem && (
         <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md bg-destructive/10 px-3 py-2.5">
           <CircleAlert className="size-4 shrink-0 text-destructive" /><p className="min-w-48 flex-1 text-pretty">{cloud.problem}</p>
@@ -103,15 +108,15 @@ function Connected({ cloud }: { cloud: CloudStatus }) {
       )}
       {cloud.starting && !cloud.problem && <p role="status" className="flex items-start gap-3 rounded-md bg-muted px-3 py-2.5 text-pretty"><Spinner className="mt-0.5 shrink-0 text-muted-foreground" />Almost there. A new address takes a few minutes until it works everywhere. The CRM keeps checking, so you can go on.</p>}
       {replacing && <div className="rounded-lg bg-muted/50 p-4"><Setup cloud={cloud} onDone={() => setReplacing(false)} /></div>}
-      <Address url={cloud.url!} />
+      <div className="space-y-1.5"><p className="font-medium">Your page for customers</p><Address url={cloud.url!} /></div>
       <dl className="space-y-4">
         <Use title="Booking links">People pick a time that suits you both. Switch them on under <Link to="/settings/calendars" className={textLink}>Calendars</Link>.</Use>
-        <div className="flex items-start gap-4">
-          <Use title="Right times while this computer is off">{cloud.calendarLive ? 'Your booking page looks at Google Calendar by itself.' : 'Your booking page can look at Google Calendar by itself. Without that it goes by what the CRM told it last.'}</Use>
+        {!online && <div className="flex items-start gap-4">
+          <Use title="Right times while this computer is off">{cloud.calendarLive ? 'Your booking page looks at Google Calendar by itself.' : 'Your booking page can look at Google Calendar by itself. Without that it goes by what the CRM told it last.'}{team.length > 0 && ' That is only for your calendar: while this computer sleeps, new private appointments of teammates are missing.'}</Use>
           {cloud.calendarLive ? <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[13px] text-muted-foreground"><Check className="size-3.5 text-success" />On</span>
             : connections?.google.calendar ? <Button size="sm" variant="outline" className="shrink-0" disabled={allow.isPending} onClick={() => allow.mutate()}>{allow.isPending && <Spinner />}Allow</Button>
             : <span className="mt-0.5 shrink-0 text-[13px] text-muted-foreground">Needs Google</span>}
-        </div>
+        </div>}
         <Use title="Opens and clicks">Some mail apps open pictures by themselves. Those are left out, so opens are a careful estimate. Replies and bounces are exact.</Use>
         <Use title="Unsubscribe">One click, and they get no more emails from you.</Use>
       </dl>
@@ -125,20 +130,8 @@ function Connected({ cloud }: { cloud: CloudStatus }) {
 }
 const Use = ({ title, children }: { title: string; children: ReactNode }) => <div className="min-w-0 flex-1"><dt className="font-medium">{title}</dt><dd className="text-[13px] text-pretty text-muted-foreground">{children}</dd></div>
 
-function Address({ url }: { url: string }) {
-  const [copied, setCopied] = useState(false)
-  useEffect(() => { if (!copied) return; const t = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(t) }, [copied])
-  return (
-    <div className="flex items-center gap-1 rounded-md border py-1 pr-1 pl-3">
-      <span className="min-w-0 flex-1 truncate" title={url}>{host(url)}</span>
-      <Button variant="ghost" size="icon-sm" aria-label={copied ? 'Copied' : 'Copy address'} onClick={() => void navigator.clipboard.writeText(url).then(() => setCopied(true))}>{copied ? <Check className="text-success" /> : <Copy />}</Button>
-      <Button asChild variant="ghost" size="icon-sm"><a href={url} target="_blank" rel="noreferrer" aria-label="Open the page"><ExternalLink /></a></Button>
-    </div>
-  )
-}
-
 function Disconnect() {
-  const qc = useQueryClient()
+  const qc = useQueryClient(), online = useOnline()
   const [remove, setRemove] = useState(false)
   const disconnect = useMutation({ mutationFn: () => api.post<CloudStatus>('/cloud/disconnect', { remove }), onSuccess: s => { qc.setQueryData(STATUS, s); toast.success(remove ? 'Taken offline, and Cloudflare is disconnected' : 'Cloudflare is disconnected') } })
   return (
@@ -147,11 +140,11 @@ function Disconnect() {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Disconnect Cloudflare?</AlertDialogTitle>
-          <AlertDialogDescription>New emails are not counted any more, and you get no new booking links. Your booking links stay up for what you already sent, so people can still book and unsubscribe.</AlertDialogDescription>
+          <AlertDialogDescription>New emails are not counted any more, and you get no new booking links. Your booking links stay up for what you already sent, so people can still book and unsubscribe.{online && ' Your CRM itself stays online.'}</AlertDialogDescription>
         </AlertDialogHeader>
         <label className="flex gap-3 rounded-md border p-3 text-sm">
           <Checkbox className="mt-0.5" checked={remove} onCheckedChange={v => setRemove(v === true)} />
-          <span>Also take everything offline<span className="block text-[13px] text-muted-foreground">Links in emails you already sent stop working, also the ones to unsubscribe or to move a booking.</span></span>
+          <span>Also take your page for customers offline<span className="block text-[13px] text-muted-foreground">Links in emails you already sent stop working, also the ones to unsubscribe or to move a booking.</span></span>
         </label>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>

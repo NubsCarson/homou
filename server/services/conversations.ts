@@ -1,12 +1,16 @@
-import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, lte, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, getTableColumns, inArray, isNotNull, isNull, lte, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { FIRST_ID } from '../../shared/team.ts'
 import type { Channel, Conversation, ConversationView, MessageView } from '../../shared/types.ts'
-import { agents, aiRuns, calls, conversations, db, files, messages, workflowPeople, workflowRuns, workflows } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { agents, aiRuns, calls, contacts, conversationMarks, conversations, db, files, mailboxes, messages, workflowPeople, workflowRuns, workflows } from '../db/index.ts'
+import { changed, currentActor } from '../lib/bus.ts'
 import { notFound } from '../lib/errors.ts'
 import { markSeen, notify } from './activity.ts'
 import { inAccount, isConnected, MAIN, patchState, state } from '../providers/google-auth.ts'
+import { writings } from '../providers/twilio-transcripts.ts'
 import { contactsById, findByAddress, getContact } from './contacts.ts'
+import { alone, isHere, memberOf, whoseOnly } from './members.ts'
 import { foundIn } from './search.ts'
+import { writing } from './speaker.ts'
 import { isStranger, leavingIds } from './strangers.ts'
 
 export function ensureConversation(contactId: string): Conversation {
@@ -16,19 +20,58 @@ export function ensureConversation(contactId: string): Conversation {
   return db.insert(conversations).values({ contactId }).returning().get()
 }
 
+// ---- Read and put aside, for each person ----
+
+/** What the first person has read and put aside stands in the conversation itself. The others have marks of their own. Null: the first person. */
+const markOwner = (memberId: string | null | undefined) => (memberId && memberId !== FIRST_ID ? memberId : null)
+/** `readAt` 0: marked as unread by hand. Whoever has no mark yet starts on the day they joined. */
+const BY_HAND = 0
+const since = (memberId: string) => { const p = memberOf(memberId); return p?.joinedAt ?? p?.createdAt ?? 0 }
+/** `unread` and `snoozed_until` of a conversation, the way this person has them. */
+function mine(memberId = currentActor().by): { unread: SQL<number>; snoozedUntil: SQL<number | null> } {
+  const id = markOwner(memberId)
+  if (!id) return { unread: sql<number>`${conversations.unread}`, snoozedUntil: sql<number | null>`${conversations.snoozedUntil}` }
+  // Asked for once and not twice: this is counted for every conversation, each time something comes in.
+  const mark = (column: SQL) => sql`(select ${column} from conversation_marks k where k.conversation_id = conversations.id and k.member_id = ${id})`, newer = (than: SQL) => sql`(conversations.status = 'open' and coalesce(conversations.last_inbound_at, 0) > ${than})`
+  // Closed is for everybody, so nothing in there waits to be read.
+  return { unread: sql<number>`coalesce(${mark(sql`k.read_at = ${BY_HAND} or ${newer(sql`k.read_at`)}`)}, ${newer(sql`${since(id)}`)})`, snoozedUntil: sql<number | null>`${mark(sql`k.snoozed_until`)}` }
+}
+function setMark(conversationId: string, memberId: string, patch: { readAt?: number; snoozedUntil?: number | null }) {
+  db.insert(conversationMarks).values({ conversationId, memberId, readAt: Date.now(), ...patch }).onConflictDoUpdate({ target: [conversationMarks.memberId, conversationMarks.conversationId], set: patch }).run()
+}
+/** Somebody has read it, here or in their mail app. `upTo`: only what came until then. */
+export function readBy(conversationId: string, memberId: string | null, upTo = Date.now()) {
+  const id = markOwner(memberId)
+  if (!id) db.update(conversations).set({ unread: 0 }).where(eq(conversations.id, conversationId)).run()
+  else setMark(conversationId, id, { readAt: Math.max(upTo, db.select({ at: conversationMarks.readAt }).from(conversationMarks).where(and(eq(conversationMarks.conversationId, conversationId), eq(conversationMarks.memberId, id))).get()?.at ?? 0) })
+}
+/** These contacts are somebody else's from now on. What the one before has read or put aside is so for them too, and what still waits is new for them. */
+export function readLike(from: string, to: string, contactIds: string[]) {
+  const these = sql`contact_id in (select value from json_each(${JSON.stringify(contactIds)}))`, read = sql`coalesce((select k.read_at from conversation_marks k where k.conversation_id = conversations.id and k.member_id = ${from}), ${since(from)})`, aside = sql`(select k.snoozed_until from conversation_marks k where k.conversation_id = conversations.id and k.member_id = ${from})`
+  if (!markOwner(to)) return void db.run(sql`update conversations set unread = iif(status <> 'open' or ${read} <> ${BY_HAND} and ${read} >= coalesce(last_inbound_at, 0), 0, max(unread, 1)), snoozed_until = coalesce(snoozed_until, ${aside}) where ${these} and last_inbound_at is not null`)
+  db.run(sql`insert into conversation_marks (conversation_id, member_id, read_at, snoozed_until) select id, ${to}, ${read}, ${aside} from conversations where ${these}
+    on conflict (member_id, conversation_id) do update set read_at = iif(min(conversation_marks.read_at, excluded.read_at) = ${BY_HAND}, ${BY_HAND}, max(conversation_marks.read_at, excluded.read_at)), snoozed_until = coalesce(conversation_marks.snoozed_until, excluded.snoozed_until)`)
+}
+export const unreadFor = (conversationId: string, memberId: string) => setMark(conversationId, memberId, { readAt: BY_HAND })
+/** They wrote again: new for everybody, and back for whoever put it aside. An email can come in long after it was written. */
+export const newsFor = (conversationId: string, at: number) => { db.update(conversationMarks).set({ readAt: sql`min(${conversationMarks.readAt}, ${at - 1})`, snoozedUntil: null }).where(eq(conversationMarks.conversationId, conversationId)).run() }
+
 /** When you or an AI agent last answered. A workflow's automatic reply does not count unless you said yes to it, and neither does a call nobody picked up or what went to many at once. */
 const answeredAt = sql`coalesce((select max(m.created_at) from messages m left join calls c on c.message_id = m.id where m.conversation_id = conversations.id
   and (c.status = 'completed' or (m.direction = 'out' and m.channel in ('sms', 'email') and (m.source <> 'workflow' or m.id in (select id from approvals)) and coalesce(m.run_id, '') not like 'many:%' and m.status in ('sending', 'sent', 'delivered')))), 0)`
 /** They wrote last. Asking not to be emailed again waits for no answer, just as STOP by text does not. */
 const waits = sql`(${conversations.lastInboundAt} > ${answeredAt} and not exists (select 1 from messages m join email_events e on e.ref = 'unsubscribe:' || m.id where m.conversation_id = conversations.id and m.created_at = ${conversations.lastInboundAt}))`
+/** The first thing nobody has answered yet. */
+const waitingSince = sql<number>`(select min(m.created_at) from messages m where m.conversation_id = conversations.id and m.direction = 'in' and m.channel <> 'comment' and m.created_at > ${answeredAt})`
 const VIEWS = ['open', 'unread', 'needs_reply', 'starred', 'snoozed', 'closed', 'all'] as const
 export type ConversationViewName = (typeof VIEWS)[number]
 function inView(view: ConversationViewName) {
-  const now = Date.now()
-  const open = and(eq(conversations.status, 'open'), or(isNull(conversations.snoozedUntil), lte(conversations.snoozedUntil, now)))
+  // The same for ten seconds, so that several open tabs ask the same question. What was snoozed comes back by itself in any case (wakeSnoozed).
+  const now = Math.ceil(Date.now() / 10_000) * 10_000, { unread, snoozedUntil } = mine()
+  const open = and(eq(conversations.status, 'open'), sql`coalesce(${snoozedUntil}, 0) <= ${now}`)
   return {
-    open, unread: and(sql`${conversations.unread} > 0`, open), needs_reply: and(open, waits), starred: eq(conversations.starred, true),
-    snoozed: and(eq(conversations.status, 'open'), sql`${conversations.snoozedUntil} > ${now}`), closed: eq(conversations.status, 'closed'), all: sql`1 = 1`,
+    open, unread: and(sql`${unread} > 0`, open), needs_reply: and(open, waits), starred: eq(conversations.starred, true),
+    snoozed: and(eq(conversations.status, 'open'), sql`${snoozedUntil} > ${now}`), closed: eq(conversations.status, 'closed'), all: sql`1 = 1`,
   }[view]
 }
 /** People of an automation that emails a list. */
@@ -39,7 +82,14 @@ function answeredCampaigns(contactIds: string[]) {
   return new Map(rows.map(({ contactId, ...campaign }) => [contactId, campaign]))
 }
 /** The channel `campaign` is everyone who answered an email campaign. */
-export type ConversationQuery = { view?: ConversationViewName; channel?: Channel | 'campaign'; /** Only people who texted or called with this one of your phone numbers. */ number?: string; /** The connected mailbox its emails came in to or went out from. */ mailbox?: string; search?: string; limit?: number }
+export type ConversationQuery = { view?: ConversationViewName; channel?: Channel | 'campaign'; /** Only people who texted or called with this one of your phone numbers. */ number?: string; /** The connected mailbox its emails came in to or went out from. */ mailbox?: string; search?: string; limit?: number; /** Whose contacts. */ who?: string; /** Id of a tag they have. */ tag?: string; /** Where I am named with @, or whom I follow. Whosever contacts they are, because that is what following is for. */ about?: 'mentions' | 'following' }
+const whoseContacts = (who?: string) => { const only = whoseOnly(contacts.assignedId, who); return only && sql`exists (select 1 from ${contacts} where ${contacts.id} = ${conversations.contactId} and ${only})` }
+function aboutMe(about: ConversationQuery['about']) {
+  const me = currentActor().by ?? FIRST_ID
+  return about === 'following' ? sql`${conversations.contactId} in (select contact_id from contact_followers where member_id = ${me})`
+    : about === 'mentions' ? sql`(${conversations.id} in (select conversation_id from messages where instr(mention_ids, ${me})) or ${conversations.contactId} in (select contact_id from notes where instr(mention_ids, ${me})))` : undefined
+}
+const withTag = (tag?: string) => (tag ? sql`${conversations.contactId} in (select contact_id from contact_tags where tag_id = ${tag})` : undefined)
 /** People the owner just said are not contacts are only here until Undo is over. */
 const staying = () => { const ids = leavingIds(); return ids.length ? notInArray(conversations.contactId, ids) : undefined }
 const through = (mailbox: string) => exists(db.select({ one: sql`1` }).from(messages).where(and(eq(messages.conversationId, conversations.id), eq(messages.provider, 'gmail'), eq(sql`coalesce(${messages.mailboxId}, ${MAIN})`, mailbox))))
@@ -53,49 +103,65 @@ function mentions(typed: string) {
 }
 export function listConversations(q: ConversationQuery = {}): ConversationView[] {
   const lastFailed = sql<number>`coalesce((select m.status = 'failed' from messages m where m.conversation_id = conversations.id and m.channel <> 'comment' and m.status <> 'scheduled' order by m.created_at desc, m.rowid desc limit 1), 0)`
+  // Whose words the last ones were. What an automation or an agent sent is nobody's.
+  const lastMemberId = sql<string | null>`iif(last_direction = 'out', (select iif(m.source in ('me', 'sync'), coalesce(m.member_id, ${FIRST_ID}), null) from messages m where m.conversation_id = conversations.id and m.direction = 'out' and m.channel <> 'comment' and m.status <> 'scheduled' order by m.created_at desc, m.rowid desc limit 1), null)`
   const typed = q.search?.trim()
-  const rows = db.select({ conversation: conversations, lastFailed }).from(conversations).where(and(inView(q.view ?? 'open'), isNotNull(conversations.lastMessageAt), q.channel === 'campaign' ? inArray(conversations.contactId, db.select({ id: workflowPeople.contactId }).from(workflowPeople).innerJoin(workflows, eq(workflows.id, workflowPeople.workflowId)).where(and(isNotNull(workflowPeople.lastAnswerAt), ofLists))) : q.channel ? eq(conversations.lastChannel, q.channel) : undefined, q.number ? withNumber(q.number) : undefined, q.mailbox ? through(q.mailbox) : undefined, typed ? mentions(typed) : undefined, staying())).orderBy(desc(conversations.lastMessageAt)).limit(q.limit ?? 200).all()
+  const rows = db.select({ conversation: { ...getTableColumns(conversations), ...mine() }, lastFailed, ...(q.view === 'needs_reply' && { waitingSince }), ...(!alone() && { lastMemberId }) }).from(conversations).where(and(inView(q.view ?? 'open'), isNotNull(conversations.lastMessageAt), q.channel === 'campaign' ? inArray(conversations.contactId, db.select({ id: workflowPeople.contactId }).from(workflowPeople).innerJoin(workflows, eq(workflows.id, workflowPeople.workflowId)).where(and(isNotNull(workflowPeople.lastAnswerAt), ofLists))) : q.channel ? eq(conversations.lastChannel, q.channel) : undefined, q.number ? withNumber(q.number) : undefined, q.mailbox ? through(q.mailbox) : undefined, typed ? mentions(typed) : undefined, withTag(q.tag), aboutMe(q.about), q.about ? undefined : whoseContacts(q.who), staying()))
+    // Whoever has waited longest comes first, as on Home.
+    .orderBy(q.view === 'needs_reply' ? asc(waitingSince) : desc(conversations.lastMessageAt)).limit(q.limit ?? 200).all()
   const people = contactsById(rows.map(r => r.conversation.contactId)), answered = answeredCampaigns([...people.keys()])
-  return rows.map(({ conversation: c, lastFailed }) => ({ ...c, lastFailed: !!lastFailed, contact: people.get(c.contactId)!, campaign: answered.get(c.contactId) }))
+  return rows.map(({ conversation: c, lastFailed, ...last }) => ({ ...c, ...last, lastFailed: !!lastFailed, contact: people.get(c.contactId)!, campaign: answered.get(c.contactId) }))
 }
 export function getConversation(id: string): ConversationView {
-  const row = db.select({ conversation: conversations, waiting: sql<number>`coalesce(${waits}, 0)` }).from(conversations).where(eq(conversations.id, id)).get()
+  const row = db.select({ conversation: { ...getTableColumns(conversations), ...mine() }, waiting: sql<number>`coalesce(${waits}, 0)` }).from(conversations).where(eq(conversations.id, id)).get()
   if (!row) throw notFound('Conversation')
   const contact = getContact(row.conversation.contactId)
   return { ...row.conversation, waiting: !!row.waiting, contact, campaign: answeredCampaigns([contact.id]).get(contact.id), stranger: isStranger(contact) }
 }
-/** How many conversations each inbox view holds. */
-export function countConversations(): Record<ConversationViewName, number> {
+/** How many conversations each inbox view holds. `mail`: some of it is email that came in from a connected mailbox, and not only made-up ones. */
+export function countConversations(who?: string): Record<ConversationViewName, number> & { mail: boolean } {
   const columns = Object.fromEntries(VIEWS.map(v => [v, sql<number>`coalesce(sum(${inView(v)}), 0)`])) as Record<ConversationViewName, ReturnType<typeof sql<number>>>
-  return db.select(columns).from(conversations).where(and(isNotNull(conversations.lastMessageAt), staying())).get()!
+  const mail = !!db.select({ id: messages.id }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(and(eq(messages.provider, 'gmail'), eq(messages.direction, 'in'), whoseContacts(who))).limit(1).get()
+  return { ...db.select(columns).from(conversations).where(and(isNotNull(conversations.lastMessageAt), whoseContacts(who), staying())).get()!, mail }
 }
-export const unreadCount = () => db.select({ n: sql<number>`count(*)` }).from(conversations).where(and(inView('unread'), staying())).get()!.n
+export const unreadCount = (who?: string) => db.select({ n: sql<number>`count(*)` }).from(conversations).where(and(inView('unread'), whoseContacts(who), staying())).get()!.n
 
 export function updateConversation(id: string, patch: Partial<Pick<Conversation, 'status' | 'starred' | 'snoozedUntil' | 'unread'>>) {
-  // Closing something means it is dealt with, and snoozing it means it is not.
   const before = db.select().from(conversations).where(eq(conversations.id, id)).get()
-  const extra = patch.status === 'closed' ? { unread: 0, snoozedUntil: null } : patch.snoozedUntil ? { status: 'open' as const } : {}
-  const row = db.update(conversations).set({ ...extra, ...patch }).where(eq(conversations.id, id)).returning().get()
-  if (!row) throw notFound('Conversation')
+  if (!before) throw notFound('Conversation')
+  // Closing something means it is dealt with, and snoozing it means it is not.
+  const { unread, snoozedUntil, ...forAll } = { ...(patch.status === 'closed' ? { unread: 0, snoozedUntil: null } : patch.snoozedUntil ? { status: 'open' as const } : {}), ...patch }
+  // An automation puts it in front of whoever the contact belongs to.
+  const person = alone() ? null : writing() ?? memberOf(getContact(before.contactId).assignedId), who = markOwner(person && isHere(person) ? person.id : null), was = asSeenBy(id, who)
+  const own = { ...(unread !== undefined && { unread }), ...(snoozedUntil !== undefined && { snoozedUntil }) }, all = who ? forAll : { ...forAll, ...own }
+  if (Object.keys(all).length) db.update(conversations).set(all).where(eq(conversations.id, id)).run()
+  if (who && Object.keys(own).length) setMark(id, who, { ...(unread !== undefined && { readAt: unread ? BY_HAND : Date.now() }), ...(snoozedUntil !== undefined && { snoozedUntil }) })
+  const row = asSeenBy(id, who)
   if (!row.unread) markSeen(`/conversations/${id}`)
-  else if (!before?.unread) unreadInGmail(id)
+  else if (!was.unread) unreadInGmail(id, who)
   changed('conversations')
   return row
 }
+const asSeenBy = (id: string, who: string | null) => db.select({ ...getTableColumns(conversations), ...mine(who) }).from(conversations).where(eq(conversations.id, id)).get()!
 
-/** Marked as unread here, so the last email they sent becomes unread in Gmail too, unless a text or a call came after it. */
-function unreadInGmail(id: string) {
+/** Marked as unread here, so the last email they sent becomes unread in Gmail too, unless a text or a call came after it. Only in one's own mailbox. */
+function unreadInGmail(id: string, who: string | null) {
   const last = db.select().from(messages).where(and(eq(messages.conversationId, id), eq(messages.direction, 'in'))).orderBy(desc(messages.createdAt), desc(sql`${messages}.rowid`)).limit(1).get()
-  if (last?.provider !== 'gmail' || !last.providerId) return
+  if (last?.provider !== 'gmail' || !last.providerId || readerOf(last.mailboxId) !== who) return
   const gmailId = last.providerId.split('/').at(-1)!
   inAccount(last.mailboxId ?? MAIN, () => { if (isConnected() && !state().unreadIds.includes(gmailId)) patchState({ toUnread: [...new Set([...state().toUnread, gmailId])].slice(-50) }) })
 }
+/** Whose reading counts for a mailbox: its person's, and for the team's the first one's. Null: the first person. */
+export const readerOf = (mailboxId: string | null) => markOwner(db.select({ id: mailboxes.memberId }).from(mailboxes).where(eq(mailboxes.id, mailboxId ?? MAIN)).get()?.id)
 
 /** Brings back conversations whose snooze is over, marked unread so they are noticed. */
 export function wakeSnoozed() {
-  const due = db.update(conversations).set({ snoozedUntil: null, unread: sql`max(${conversations.unread}, 1)` }).where(lte(conversations.snoozedUntil, Date.now())).returning().all()
-  for (const c of due) notify(`${getContact(c.contactId).name} is back in your inbox`, { body: c.lastPreview ?? undefined, link: `/conversations/${c.id}` })
-  if (due.length) changed('conversations')
+  const now = Date.now(), ids = db.select({ id: conversations.id }).from(conversations).where(lte(conversations.snoozedUntil, now)).all().map(c => c.id)
+  const due = ids.length ? db.update(conversations).set({ snoozedUntil: null, unread: sql`max(${conversations.unread}, 1)` }).where(inArray(conversations.id, ids)).returning().all() : []
+  const theirs = db.select({ who: conversationMarks.memberId, conversation: conversations }).from(conversationMarks).innerJoin(conversations, eq(conversations.id, conversationMarks.conversationId)).where(lte(conversationMarks.snoozedUntil, now)).all()
+  for (const { who, conversation } of theirs) setMark(conversation.id, who, { readAt: BY_HAND, snoozedUntil: null })
+  for (const { who, conversation: c } of [...due.map(conversation => ({ who: FIRST_ID, conversation })), ...theirs]) notify(`${getContact(c.contactId).name} is back in your inbox`, { body: c.lastPreview ?? undefined, link: `/conversations/${c.id}`, to: [who], kind: 'message', about: c.contactId })
+  if (due.length || theirs.length) changed('conversations')
 }
 
 /** The workflow or agent behind each run, by run id. */
@@ -112,7 +178,8 @@ function senders(runIds: string[]) {
 export function withDetails(rows: (typeof messages.$inferSelect)[], contactId?: string): MessageView[] {
   const ids = rows.map(r => r.id)
   if (!ids.length) return []
-  const callRows = new Map(db.select().from(calls).where(inArray(calls.messageId, ids)).all().map(c => [c.messageId, c]))
+  const writing = rows.some(r => r.channel === 'call') ? writings() : {}
+  const callRows = new Map(db.select().from(calls).where(inArray(calls.messageId, ids)).all().map(c => [c.messageId, { ...c, ...(writing[c.id] && { writing: writing[c.id] }) }]))
   const fileRows = db.select().from(files).where(inArray(files.messageId, ids)).all()
   const by = senders(rows.flatMap(r => r.runId ?? []))
   const about = contactId && rows.some(r => r.channel === 'email') ? getContact(contactId) : null, theirs = about && [about.email, ...about.additionalEmails], names = new Map<string, MessageView['writer']>()

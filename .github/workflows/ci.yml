@@ -29,10 +29,11 @@ jobs:
         run: npm run check:private
       - name: Types
         run: npm run typecheck
-      - name: Tests
-        run: npm test
+      # Before the tests: the screens go online too, and some tests take them there.
       - name: Build
         run: npm run build
+      - name: Tests
+        run: npm test
       - name: Starts with an empty data folder
         run: |
           CRM_DATA_DIR="$RUNNER_TEMP/data" npm start &

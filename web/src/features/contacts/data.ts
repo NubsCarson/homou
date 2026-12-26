@@ -3,12 +3,14 @@ import { format } from 'date-fns'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import type { FieldDef } from '@shared/fields'
+import type { Me } from '@shared/team'
 import type { ContactView, CustomField, Tag } from '@shared/types'
 import type { GoogleStatus, WorkflowSummary } from '@shared/views'
+import { deleteNow } from '@/features/deleted/data'
 import { api, showError, type ApiError } from '@/lib/api'
 import { dayLabel, money } from '@/lib/format'
 import { sendingChange, withChanges } from '@/lib/on-the-way'
-import { useConnections } from '@/lib/queries'
+import { queryClient, useConnections } from '@/lib/queries'
 import { useConfirm } from '@/components/app/confirm'
 import { plural } from '@/lib/format'
 
@@ -44,19 +46,8 @@ export function useUpdateContact(id: string) {
   })
 }
 
-export function useDeleteContacts() {
-  const confirm = useConfirm()
-  const { data: connections } = useConnections()
-  const { data: google } = useQuery({ queryKey: ['connections', 'google'], queryFn: () => api.get<GoogleStatus>('/google/status'), enabled: !!connections?.google.connected })
-  const inGoogle = google?.connected && google.syncCalendar ? ` Upcoming appointments are taken out of Google Calendar too${google.inviteGuests ? ', and Google emails the guests that they are cancelled' : ''}.` : ''
-  return async (people: { ids: string[]; name?: string }) => {
-    const n = people.ids.length, who = people.name ?? plural(n, 'person', 'people')
-    if (!(await confirm({ title: `Delete ${who}?`, description: `This also deletes ${n === 1 ? 'their' : 'all their'} messages, notes, tasks, opportunities, appointments and files.${inGoogle} It cannot be undone.`, action: n === 1 ? 'Delete' : `Delete ${n.toLocaleString()}`, destructive: true }))) return false
-    // Thousands of them take a few seconds.
-    const id = n > 500 ? toast.loading(`Deleting ${who}`) : undefined
-    try { await api.post('/contacts/delete', { ids: people.ids }); toast.success(`Deleted ${who}`, { id }); return true } catch (err) { toast.dismiss(id); showError(err); return false }
-  }
-}
+/** They can come back for 30 days, so this does it right away and offers Undo. */
+export const deleteContacts = ({ ids, name }: { ids: string[]; name?: string }) => deleteNow(ids, name ?? plural(ids.length, 'person', 'people'), () => api.post('/contacts/delete', { ids }))
 
 /** What was typed to find someone, as the start of a new contact. */
 export const typedPerson = (text: string): ContactPatch => (text.includes('@') ? { email: text } : /^[\d\s()+.-]{7,}$/.test(text) ? { phone: text } : { name: text })
@@ -86,6 +77,8 @@ export function valueText(kind: FieldDef['kind'], value: unknown): string {
   if (value == null || value === '') return ''
   if (Array.isArray(value)) return value.join(', ')
   if (kind === 'checkbox') return value ? 'Yes' : 'No'
+  // An own field with a teammate in it holds an id.
+  if (kind === 'member') return queryClient.getQueryData<Me>(['me'])?.team.find(p => p.id === value)?.name ?? ''
   if (kind === 'money') return money(Math.round(Number(value) * 100))
   if (kind === 'number') return Number(value).toLocaleString()
   if (kind === 'date') { const t = typeof value === 'number' ? value : new Date(`${value}T00:00`).getTime(); return Number.isNaN(t) ? String(value) : dayLabel(t) }

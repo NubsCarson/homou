@@ -1,12 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
-import { Building2, Ellipsis, KanbanSquare, Repeat, StickyNote, Trash2, UserRound } from 'lucide-react'
+import { Building2, Ellipsis, KanbanSquare, Repeat, StickyNote, Trash2, UserRound, UserRoundCheck } from 'lucide-react'
 import { useState } from 'react'
 import type { ContactView, OpportunityView, TaskView } from '@shared/types'
 import { ContactSearch } from '@/components/app/contact'
+import { PersonAvatar, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { usePhone } from '@/features/phone/phone-provider'
+import { useGive, useMay } from '@/features/records/assign'
 import type { useSheet } from '@/features/records/sheets'
 import { api, showError } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -55,7 +57,7 @@ export function TaskMenu({ task: t, within, sheet, className }: Props) {
   )
 }
 function Items({ task: t, within, sheet, show }: Props & { show: (what: 'contact' | 'notes') => void }) {
-  const act = useTaskAction(), deals = useContactDeals(t.contactId), type = TASK_TYPES.find(x => x.value === t.type)!
+  const act = useTaskAction(), deals = useContactDeals(t.contactId), type = TASK_TYPES.find(x => x.value === t.type)!, { team, me } = usePeople(), give = useGive(), may = useMay()('give')
   const records = sheet ? [
     t.contactId && t.contactId !== within?.contactId && { icon: UserRound, label: `Open ${t.contactName}`, go: () => sheet('contact', t.contactId!) },
     t.opportunityId && t.opportunityId !== within?.opportunityId && { icon: KanbanSquare, label: 'Open opportunity', go: () => sheet('deal', t.opportunityId!) },
@@ -69,6 +71,17 @@ function Items({ task: t, within, sheet, show }: Props & { show: (what: 'contact
       {(can || records.length > 0) && <DropdownMenuSeparator />}
       <DropdownMenuItem onSelect={() => show('contact')}><UserRound />{t.contactId ? 'Change contact' : 'Choose a contact'}</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => show('notes')}><StickyNote />{t.description ? 'Notes' : 'Add notes'}</DropdownMenuItem>
+      {team.length > 0 && may && (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger><UserRoundCheck />Assign to</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="max-h-80 overflow-y-auto" collisionPadding={8}>
+            <DropdownMenuRadioGroup value={t.assignedId ?? ''} onValueChange={id => void give({ what: 'tasks', ids: [t.id], name: t.title, about: t.contactName }, id ? { kind: 'member', id } : { kind: 'nobody' })}>
+              {team.filter(p => p.status === 'active' || p.status === 'invited').map(p => <DropdownMenuRadioItem key={p.id} value={p.id}><PersonAvatar id={p.id} />{p.id === me.id ? 'You' : p.name}</DropdownMenuRadioItem>)}
+              <DropdownMenuRadioItem value=""><PersonAvatar id={null} />Nobody</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      )}
       {deals.length > 0 && (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger><KanbanSquare />Opportunity</DropdownMenuSubTrigger>

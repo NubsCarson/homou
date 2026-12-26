@@ -3,26 +3,28 @@ import { format } from 'date-fns'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { INTEREST_LABELS, INTERESTS, POSITIVE, type Interest, type WorkflowPerson } from '../../shared/campaigns.ts'
+import type { Who } from '../../shared/team.ts'
 import type { ContactView, Message, Workflow } from '../../shared/types.ts'
 import { onlyEmailsAhead } from '../../shared/workflows.ts'
 import { askJson, claudeReady } from '../ai/client.ts'
 import { fence, inline } from '../ai/voice.ts'
-import { activities, contacts, db, emailSends, messages, workflowPeople, workflowRuns, workflows } from '../db/index.ts'
-import { changed, emit, type CrmEvent } from '../lib/bus.ts'
+import { activities, contacts, db, emailSends, messages, withDeleted, workflowPeople, workflowRuns, workflows } from '../db/index.ts'
+import { changed, currentActor, emit, runAs, type CrmEvent } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { getSetting } from '../lib/settings.ts'
 import { logActivity, notify, takeBack } from '../services/activity.ts'
 import { findContact, setDnd, updateContact } from '../services/contacts.ts'
 import { noteEvent } from '../services/email-log.ts'
-import { checkBounces } from '../services/mailboxes.ts'
-import { MANY } from '../services/messages.ts'
+import { checkBounces, listMailboxes } from '../services/mailboxes.ts'
+import { saysHowToStop } from '../services/messages.ts'
 import { block, domainOf } from '../services/never-email.ts'
 import { createOpportunity, listOpportunities } from '../services/opportunities.ts'
 import { tooManyBack } from '../services/protection.ts'
+import { isDeleted } from '../services/trash.ts'
 import { endRun } from './engine.ts'
 import { addNote, endPerson, resumeHoles, sameCompany } from './people.ts'
 import { DAY, PRACTICE_DAY } from './plan.ts'
-import { findPerson, findWorkflow, getRun, getVersion, getWorkflow, setPerson } from './runs.ts'
+import { engine, findPerson, findWorkflow, getRun, getVersion, getWorkflow, setPerson } from './runs.ts'
 import { BOUNCES, BOUNCES_FROM, pauseWorkflow } from './store.ts'
 
 // ---- What an answer says, by simple rules ----
@@ -41,6 +43,7 @@ export function asksToStop(text: string) {
   if (!head || head.split(/\s+/).length > 45) return false
   return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head)
 }
+engine.asksToStop = asksToStop
 const RULES: [Interest, RegExp, sure?: boolean][] = [
   ['wrong_person', /\b(wrong (person|contact|guy)|not the (right|best|correct) (person|contact)|no longer (with|at|works?|working)|(has|have) left the (company|firm|team|business)|doesn't work here|(you should|please|try to) (contact|reach out to|speak (to|with)|talk to|e-?mail) (?!me\b|us\b)|i('ve| have) (forwarded|passed) (this|your|it)|cc'?ing)/i],
   ['later', /\b(not (right )?now|not at (this|the) (time|moment)|maybe (later|next)|(next|early|later|end of|after the) (year|quarter|month|spring|summer|fall|autumn|winter|q[1-4]|new year|holidays)|in (a few|\d+|two|three|six|several|a couple of) (weeks|months)|(check|circle|come|touch|follow|reach) (back|base|up|out)( again)? (in|next|after|later)|too busy (right )?now|bad timing)\b/i],
@@ -74,7 +77,7 @@ function copyLabel(p: WorkflowPerson) {
 function addDeal(w: Workflow, contact: ContactView, p: WorkflowPerson): string | undefined {
   const to = w.settings.sending?.onInterested
   if (!to || labels(p.id).some(a => a.meta.opportunityId) || listOpportunities({ contactId: contact.id, pipelineId: to.pipelineId, status: 'open' }).length) return
-  try { return createOpportunity({ name: contact.companyName || contact.name, contactId: contact.id, companyId: contact.companyId, pipelineId: to.pipelineId, stageId: to.stageId, source: `Automation: ${w.name}` }).id } catch (err) {
+  try { return createOpportunity({ name: contact.companyName || contact.name, contactId: contact.id, companyId: contact.companyId, pipelineId: to.pipelineId, stageId: to.stageId, source: `Automation: ${w.name}`, ...(contact.assignedId && { assignedId: contact.assignedId }) }).id } catch (err) {
     if (!(err instanceof AppError)) throw err
     addNote(w.id, `No opportunity was added for ${contact.name}. ${err.message}`)
   }
@@ -99,12 +102,17 @@ export function labelPeople(workflowId: string, ids: string[], interest: Interes
 }
 
 const NEWS: Partial<Record<Interest, string>> = { interested: 'is interested', meeting: 'wants to meet', question: 'has a question' }
+/** Whoever has them, and whose mailbox they wrote to. With neither, everybody who sees them. */
+function theirs(contact: ContactView, reply: Message): Who | string[] {
+  const box = listMailboxes().find(m => m.id === (reply.mailboxId ?? 'main')), ids = [contact.assignedId, box?.memberId].filter(id => id != null)
+  return ids.length ? ids : { kind: 'everyone' }
+}
 /** They are already in the bell as "emailed you". Good news takes the place of that line instead of adding one. */
 function tell(contact: ContactView, w: Workflow, reply: Message, interest: Interest) {
   const title = NEWS[interest] && `${contact.name} ${NEWS[interest]}`, link = `/conversations/${reply.conversationId}`
   if (!title) return
   const line = takeBack('messages', link)
-  if (line || Date.now() - reply.createdAt < DAY) notify(title, { body: line?.body ?? `Answered "${w.name}"`, link, group: 'answers', who: contact.name })
+  if (line || Date.now() - reply.createdAt < DAY) notify(title, { body: line?.body ?? `Answered "${w.name}"`, link, group: 'answers', who: contact.name, kind: 'message', about: contact.id, to: theirs(contact, reply) })
 }
 
 const reading = (contact: ContactView, reply: Message, ours: Message | undefined) => [ours && `The business wrote: ${inline(ours.subject)}. ${inline(ours.body, 1000)}`, `The answer:\n${fence(contact.name, reply.body, 3000)}`].filter(Boolean).join('\n\n')
@@ -112,7 +120,8 @@ const reading = (contact: ContactView, reply: Message, ours: Message | undefined
 async function ask<T extends z.ZodType>(contact: ContactView, reply: Message, sendId: string, schema: T, system: string): Promise<z.infer<T> | null> {
   if (!claudeReady()) return null
   const ours = db.select().from(messages).where(eq(messages.id, sendId)).get()
-  try { return (await askJson({ kind: 'workflow', title: 'Read an answer to an email', contactId: contact.id, model: 'fast', schema, system, prompt: reading(contact, reply, ours) })).data } catch (err) {
+  // On the AI of whoever this automation belongs to.
+  try { return (await runAs({ ...currentActor(), actor: 'workflow', runId: ours?.runId ?? undefined }, () => askJson({ kind: 'workflow', title: 'Read an answer to an email', contactId: contact.id, model: 'fast', schema, system, prompt: reading(contact, reply, ours) }))).data } catch (err) {
     if (!(err instanceof AppError)) console.error('[answer]', err)
     return null
   }
@@ -124,19 +133,30 @@ async function ask<T extends z.ZodType>(contact: ContactView, reply: Message, se
 function stopColleagues(contact: ContactView, practice: boolean) {
   const domain = domainOf(contact.email)
   for (const { p, w, them } of db.select({ p: workflowPeople, w: workflows, them: { id: contacts.id, companyId: contacts.companyId, email: contacts.email } }).from(workflowPeople).innerJoin(workflows, eq(workflows.id, workflowPeople.workflowId)).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).leftJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId))
-    .where(and(eq(workflows.practice, practice), sql`${contacts.id} <> ${contact.id}`, sql`(${contacts.companyId} = ${contact.companyId} or ${contacts.email} like ${`%@${domain}`})`, sql`((${workflowPeople.runId} is null and ${workflowPeople.leftOut} is null) or ${workflowRuns.status} in ('active', 'waiting'))`)).all())
+    .where(and(eq(workflows.practice, practice), sql`${contacts.id} <> ${contact.id}`, sql`(${contacts.companyId} = ${contact.companyId} or substr(${contacts.email}, ${-domain.length - 1}) = ${`@${domain}`})`, sql`((${workflowPeople.runId} is null and ${workflowPeople.leftOut} is null) or ${workflowRuns.status} in ('active', 'waiting'))`)).all())
     if (w.settings.sending?.stopForCompany && sameCompany(contact, them)) endPerson(p, 'stopped', `${contact.name} at the same company answered`)
 }
 
 type Sent = { sendId: string; workflowId: string | null }
+/** They asked for no more emails in an answer. */
+function leaves(e: CrmEvent, reply: Message) {
+  const { sendId, workflowId } = e.data as Sent, p = findPerson(workflowId ?? '', e.contactId)
+  noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in an answer', ref: `unsubscribe:${reply.id}` })
+  if (p) setInterest(p, 'not_interested', reply.id)
+}
+/** All that counts of an answer from somebody who is deleted and did not come back for it. */
+function repliedGone(e: CrmEvent) {
+  const { sendId, workflowId, automatic } = e.data as Sent & { automatic: boolean }, reply = db.select().from(messages).where(eq(messages.id, e.messageId ?? '')).get()
+  if (reply && !automatic && asksToStop(reply.body) && saysHowToStop({ workflowId, messageId: sendId })) leaves(e, reply)
+}
 /** Stopping the run is up to the engine (events.ts), which knows whether a step was waiting for this very answer. Here it is about what the answer means. */
 async function replied(e: CrmEvent) {
   const { sendId, workflowId, automatic } = e.data as Sent & { automatic: boolean }
   const contact = findContact(e.contactId), reply = db.select().from(messages).where(eq(messages.id, e.messageId ?? '')).get(), w = workflowId ? findWorkflow(workflowId) : undefined, p = findPerson(workflowId ?? '', contact?.id), sending = w?.settings.sending
   if (!contact || !reply) return
-  const leave = () => { noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in an answer', ref: `unsubscribe:${reply.id}` }); const now = p && current(p); if (now) setInterest(now, 'not_interested', reply.id) }
+  const leave = () => leaves(e, reply)
   // What you write by hand is between you and them, unless it went to many at once: that one says to answer "stop".
-  if (!workflowId) return !automatic && asksToStop(reply.body) && db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, sendId), MANY)).get() ? leave() : undefined
+  if (!workflowId) return !automatic && asksToStop(reply.body) && saysHowToStop({ workflowId, messageId: sendId }) ? leave() : undefined
   if (automatic) return w && p && sending ? away(w, p, contact, reply, sendId) : undefined
 
   if (w && p) {
@@ -220,9 +240,10 @@ function unsubscribed(e: CrmEvent) {
 export async function onAnswer(e: CrmEvent): Promise<void> {
   if (!e.contactId) return
   switch (e.type) {
-    case 'email.replied': return replied(e)
-    case 'email.bounced': return bounced(e)
-    case 'email.unsubscribed': return unsubscribed(e)
+    case 'email.replied': return isDeleted(e.contactId) ? withDeleted(() => repliedGone(e)) : replied(e)
+    // Both also count for somebody who was deleted.
+    case 'email.bounced': return withDeleted(() => bounced(e))
+    case 'email.unsubscribed': return withDeleted(() => unsubscribed(e))
     // What was blank for them may be there now.
     case 'contact.updated': return resumeHoles(eq(workflowPeople.contactId, e.contactId))
   }

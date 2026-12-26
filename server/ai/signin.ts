@@ -1,8 +1,10 @@
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 import { COMPANY } from '../../shared/models.ts'
+import { currentActor } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { PORT } from '../lib/paths.ts'
 import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
+import { note } from '../services/audit.ts'
 import { keyName, plans, signIns, take, urls, type Other } from './companies.ts'
 import { ClaudeProblem as Problem } from './models.ts'
 import type { Access } from './providers/drive.ts'
@@ -17,7 +19,7 @@ export const signInUrls = { openai: 'https://auth.openai.com', openaiKeys: 'http
 signIns.push('openai', 'openrouter')
 
 const base64 = (b: Buffer) => b.toString('base64url'), fresh = () => base64(randomBytes(32))
-type Waiting = { company: 'openai' | 'openrouter'; verifier: string; nonce: string; clientId: string; back: string; at: number }
+type Waiting = { company: 'openai' | 'openrouter'; verifier: string; nonce: string; clientId: string; back: string; at: number; /** Whoever began it. */ by: string | null }
 const waiting = new Map<string, Waiting>()
 const PATIENCE = 15 * 60_000
 
@@ -40,7 +42,7 @@ export function startSignIn(company: Other): string {
   for (const [state, w] of waiting) if (Date.now() - w.at > PATIENCE) waiting.delete(state)
   const state = fresh(), nonce = fresh(), verifier = fresh(), code_challenge = base64(createHash('sha256').update(verifier).digest()), back = `http://127.0.0.1:${PORT}/auth/callback`
   const clientId = getSetting<string>(KNOWN_AS) ?? NEW_CLIENT, before = plan()
-  waiting.set(state, { company, verifier, nonce, clientId, back, at: Date.now() })
+  waiting.set(state, { company, verifier, nonce, clientId, back, at: Date.now(), by: currentActor().by })
   if (company === 'openrouter') return `${signInUrls.openrouter}?${new URLSearchParams({ callback_url: `http://localhost:${PORT}/auth/callback?state=${state}`, code_challenge, code_challenge_method: 'S256' })}`
   return `${signInUrls.openai}/api/accounts/authorize?${new URLSearchParams({
     client_id: clientId, ...(clientId === NEW_CLIENT && { agent_name_hint: 'Homou' }), ext_agent_host_id: thisHost(), ...(before && { id_token_hint: before.idToken, login_hint: before.email }),
@@ -58,6 +60,7 @@ export async function finishSignIn(q: Record<string, string | undefined>): Promi
   if (!q.code) return { title: FAILED, text: q.error === 'access_denied' ? `You did not say yes at ${name}, so nothing was connected. You can try again in the CRM.` : `${name} did not let the CRM in. Go back to the CRM and try again, or use a key.` }
   try {
     if (w.company === 'openrouter') await withOpenRouter(w, q.code); else await withChatGpt(w, q.code, q.client_id)
+    note('connected', { memberId: w.by, detail: { name } })
     return { title: `${name} is connected`, text: 'You can close this page and go back to the CRM.' }
   } catch (err) {
     if (err instanceof AppError) return { title: FAILED, text: err.message }

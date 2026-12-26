@@ -39,7 +39,7 @@ async function route(request: Request, env: Env, ctx: Ctx): Promise<Response> {
   if (what === 'o' && reading && token?.endsWith('.gif') && n === undefined) return open(request, env, ctx, token.slice(0, -4))
   if (what === 'c' && reading && signature && rest === undefined) return click(request, env, ctx, token, n, signature, url.searchParams.get('u'))
   if (what === 'u' && token && n === undefined && (reading || request.method === 'POST')) return unsubscribe(request, env, token)
-  if (/^\/(b|m)\/|^\/api\/book(\/|$)/.test(pathname)) {
+  if (/^\/b$|^\/(b|m)\/|^\/api\/book(\/|$)/.test(pathname)) {
     const answer = await booking(request, env, ctx)
     if (answer) return answer
   }

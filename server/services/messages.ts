@@ -1,10 +1,12 @@
-import { and, desc, eq, inArray, lte, ne, not, notInArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, lte, ne, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import type { EmailSend } from '../../shared/campaigns.ts'
+import { FIRST_ID, type SendAs, type Speaker } from '../../shared/team.ts'
 import type { Call, ContactView, FileRow, Message, MessageView } from '../../shared/types.ts'
 import { isConfirmation } from '../../shared/widget.ts'
-import { activities, approvals, calls, contacts, conversations, db, files, forgotten, messages, workflowRuns } from '../db/index.ts'
+import { activities, approvals, calls, contacts, conversations, db, files, forgotten, hiddenFrom, mailboxes, messages, numbers, withDeleted, workflowRuns } from '../db/index.ts'
 import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
-import { AppError } from '../lib/errors.ts'
+import { AppError, needs, notConnected, notFound } from '../lib/errors.ts'
 import { doneBefore, heldMessages } from '../lib/hold.ts'
 import { missingTags, render } from '../lib/merge.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
@@ -12,21 +14,25 @@ import { opensAt, zonesOf } from '../lib/their-time.ts'
 import { MAIN } from '../providers/google-auth.ts'
 import { TwilioError } from '../providers/twilio-api.ts'
 import { checkFirst, triedAt } from '../providers/twilio.ts'
-import { emailProvider, everyday, mailSender, providerFor, smsProvider, type MessageProvider, type SendResult } from '../providers/index.ts'
-import { logActivity, notify } from './activity.ts'
+import { emailProvider, providerFor, smsProvider, type MessageProvider, type SendResult } from '../providers/index.ts'
+import { logActivity, markSeen, notify } from './activity.ts'
 import { listAppointments } from './calendars.ts'
 import { wrongNumbers, wrongNumberText } from './call-list.ts'
-import { findByAddress, getContact, setDnd, touchContact } from './contacts.ts'
-import { heldBack, noteConsent, textNumberOf } from './consent.ts'
+import { everybodyAt, findContact, getContact, setDnd, touchContact } from './contacts.ts'
+import { heldBack, noteConsent, refreshConsent, textNumberOf } from './consent.ts'
 import { buildContext, inWords } from './context.ts'
-import { ensureConversation, getMessage, wakeSnoozed } from './conversations.ts'
+import { ensureConversation, getMessage, newsFor, readBy, wakeSnoozed } from './conversations.ts'
 import { dress, undress } from './email-dress.ts'
-import { forgetUnsent, noteAnswer, noteReply, noteSent, rememberOrigin, takeBackAnswer, type EmailOrigin } from './email-log.ts'
+import { answeredBy, forgetUnsent, noteAnswer, noteReply, noteSent, rememberOrigin, takeBackAnswer, type EmailOrigin } from './email-log.ts'
 import { attachFile, getFile, onItsWay, updateFile } from './files.ts'
+import { alone, eyesOf, isAdmin, memberOf, newContacts, noRight, who, standIns } from './members.ts'
 import { BLOCKED, neverEmail } from './never-email.ts'
 import { agentNumbers, numberFor } from './phone-numbers.ts'
 import { assertCarriersTake, confirmFirst } from './registration.ts'
+import { speakerFor, writing } from './speaker.ts'
 import { addStranger, letStrangersGo, staysOut } from './strangers.ts'
+import { anybody, comeBack, isDeleted } from './trash.ts'
+import { engine } from '../workflows/runs.ts'
 
 export type SendInput = {
   /** Made by the sender. Sending the same id again returns the first message instead of a second one. */
@@ -53,6 +59,14 @@ export type SendInput = {
   origin?: EmailOrigin
   /** Only an automation in practice sets this: keep it here, whatever is connected. */
   practice?: boolean
+  /** What an automation or an agent was told about who it goes out from. Handed on to `speakerFor`, which nobody else has to ask then. */
+  as?: SendAs
+  /** Whom a comment names with @. */
+  mentionIds?: string[]
+  /** The newest message that was on screen. When a teammate answered since, it says so instead of sending. Null: there was none. */
+  seenId?: string | null
+  /** Send it all the same, whoever answered since or does not see who it is about. */
+  again?: boolean
 }
 
 /** Outside email comes through here, so no pattern may take longer than one pass over it. */
@@ -73,18 +87,22 @@ function bumpConversation(m: Message, history = false, automatic = false, writte
   // Automated sends do not push a chat to the top of the inbox. A person still needs to see replies first.
   const automated = !inbound && (m.source === 'workflow' || m.source === 'agent' || m.source === 'campaign')
   const [conv] = db.select().from(conversations).where(eq(conversations.id, m.conversationId)).all()
-  const newest = m.createdAt >= (conv.lastMessageAt ?? 0)
-  db.update(conversations).set({
+  const newest = m.createdAt >= (conv.lastMessageAt ?? 0), yes = db.select({ at: approvals.createdAt, by: approvals.decidedId }).from(approvals).where(eq(approvals.id, m.id)).get()
+  // Answering from here or from a phone means it has been read. So does saying yes to an answer. Not when they wrote again after it was planned or drafted, and what goes to many answers nobody.
+  const answered = newest && !isMany(m) && (m.source === 'sync' || (conv.lastInboundAt ?? 0) <= (m.source === 'me' ? written : yes?.at ?? -1)) && m.channel !== 'comment', reader = yes ? yes.by ?? currentActor().by : m.memberId
+  const patch = {
     ...(newest && m.channel !== 'comment' ? { lastPreview: preview(m), lastChannel: m.channel, lastDirection: m.direction } : {}),
     // Thousands of people who never answered would bury the inbox, so an email from the sender alone puts nobody in it.
     ...(newest && (!automated || (!conv.lastMessageAt && m.source !== 'campaign')) ? { lastMessageAt: m.createdAt } : {}),
     // Nobody waits for an answer to STOP, and by then none may be sent.
     ...(inbound && !automatic && !(m.channel === 'sms' && STOP.test(m.body)) ? { lastInboundAt: Math.max(conv.lastInboundAt ?? 0, m.createdAt) } : {}),
     ...(inbound && !history ? { status: 'open' as const, snoozedUntil: null } : {}),
-    // Answering from here or from a phone means it has been read. So does saying yes to an answer. Not when they wrote again after it was planned or drafted, and what goes to many answers nobody.
-    ...(newest && !isMany(m) && (m.source === 'sync' || (conv.lastInboundAt ?? 0) <= (m.source === 'me' ? written : db.select({ at: approvals.createdAt }).from(approvals).where(eq(approvals.id, m.id)).get()?.at ?? -1)) && m.channel !== 'comment' ? { unread: 0 } : {}),
     ...(!inbound && m.channel !== 'comment' ? { lastOutboundAt: Math.max(conv.lastOutboundAt ?? 0, m.createdAt) } : {}),
-  }).where(eq(conversations.id, m.conversationId)).run()
+  }
+  // An old automatic email behind a newer one changes nothing here.
+  if (Object.keys(patch).length) db.update(conversations).set(patch).where(eq(conversations.id, m.conversationId)).run()
+  // Only for whoever answered. The news in the bell is over for all of them.
+  if (answered) { readBy(m.conversationId, reader); if (!alone()) markSeen(`/conversations/${m.conversationId}`, true) }
   touchContact(m.contactId, m.createdAt)
   // A draft that waits for a yes warns when something was said since.
   changed('conversations', 'messages', 'contacts', 'dashboard', 'approvals')
@@ -93,28 +111,26 @@ function bumpConversation(m: Message, history = false, automatic = false, writte
 /** One of the messages to many people at once. They share an id, and services/many.ts lets them out one after the other. */
 export const isMany = (m: Pick<Message, 'runId'>) => !!m.runId?.startsWith('many:')
 export const MANY = sql`(coalesce(${messages.runId}, '') like 'many:%')`
+/** An email of an automation, or one to many people. Whoever answers those with "stop" gets no more of them. */
+export const saysHowToStop = ({ workflowId, messageId }: Pick<EmailSend, 'workflowId' | 'messageId'>) => !!workflowId || !!db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, messageId), MANY)).get()
 /** One of them that was handed to Twilio, and nobody heard yet what became of it. */
 export const ON_ITS_WAY = sql`(${MANY} and ${messages.status} = 'sending' and ${messages.provider} = 'twilio' and ${messages.providerId} is null)`
 /** It did not go out, or the next try looks for a first copy, and the reason has nothing to do with this one person. The rest of a list would fail one by one for the same thing. */
 const comesBack = (err: unknown) => (err instanceof TwilioError && !err.unsure && ([0, 401, 429].includes(err.twilioStatus) || err.twilioStatus >= 500)) || (err instanceof AppError && ['not_connected', 'not_registered', 'unsure'].includes(err.code))
 
-export function assertCanContact(contactId: string, channel: 'sms' | 'email' | 'call') {
-  const { dnd, name } = getContact(contactId)
+export function assertCanContact({ dnd, name }: Pick<ContactView, 'dnd' | 'name'>, channel: 'sms' | 'email' | 'call') {
   if (dnd.all || dnd[channel]) throw new AppError(`${name} asked not to get ${{ sms: 'texts', email: 'emails', call: 'calls' }[channel]}`, { status: 409, code: 'dnd' })
 }
 
 const addresses = (list: string | null | undefined) => (list ?? '').split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(a => (/<([^<>]+)>/.exec(a)?.[1] ?? a).trim().toLowerCase()).filter(Boolean)
 const FORWARD = /^\s*fwd?\s*:/i
-/** Do not disturb belongs to whoever is at the address, so forwarding to a colleague checks the colleague. */
+/** Do not disturb belongs to whoever is at the address, so forwarding to a colleague checks the colleague. It counts after they were deleted, too. */
 function assertReachable(contact: ContactView, channel: 'sms' | 'email', to: string, m: { subject?: string | null; cc?: string | null; bcc?: string | null }) {
   for (const address of addresses(to)) {
-    const person = findByAddress({ [channel === 'sms' ? 'phone' : 'email']: address }) ?? (FORWARD.test(m.subject ?? '') ? null : contact)
-    if (person) assertCanContact(person.id, channel)
+    const there = everybodyAt({ [channel === 'sms' ? 'phone' : 'email']: address })
+    for (const person of there.length || FORWARD.test(m.subject ?? '') ? there : [contact]) assertCanContact(person, channel)
   }
-  if (channel === 'email') for (const email of addresses([m.cc, m.bcc].join(','))) {
-    const person = findByAddress({ email })
-    if (person) assertCanContact(person.id, channel)
-  }
+  if (channel === 'email') for (const email of addresses([m.cc, m.bcc].join(','))) for (const person of everybodyAt({ email })) assertCanContact(person, channel)
 }
 
 /** What the owner wrote or said yes to. */
@@ -137,20 +153,59 @@ const escapeHtml = (v: unknown): unknown => typeof v === 'string' ? v.replace(/&
 /** Fills merge tags for one person and lists the tags that came out blank. */
 export function fillTags(contactId: string | undefined, texts: string[], html = false) {
   // {{appointment...}} in a message to somebody is about their next one.
-  const ctx = inWords(buildContext({ contactId, appointmentId: contactId && listAppointments({ contactId, upcoming: true })[0]?.id }))
+  const ctx = inWords(buildContext({ contactId, appointmentId: contactId && listAppointments({ contactId, upcoming: true })[0]?.id }, writing()?.id))
   const safe = html ? escapeHtml(ctx) as Record<string, any> : ctx
   // Someone can have a tag for a name. A template is filled when it is picked and again when it is sent, so no value may look like one.
   return { texts: texts.map(t => render(t, safe).replace(/\{(?=\{)/g, '{ ')), missing: [...new Set(texts.flatMap(t => missingTags(t, ctx)))] }
 }
 
-/** An automation writes from many mailboxes. Whoever answers one of them must not hear back from another. Someone new gets it from the one for everyday email. */
-function mailboxFor(contact: ContactView, threadId?: string) {
-  if (contact.sample) return MAIN
-  const box = sql<string>`coalesce(${messages.mailboxId}, 'main')`
-  const last = (inThread?: string) => db.select({ box }).from(messages).where(and(eq(messages.contactId, contact.id), eq(messages.channel, 'email'), eq(messages.provider, 'gmail'), inThread ? eq(messages.threadId, inThread) : undefined))
-    .orderBy(sql`${messages.direction} = 'in' desc`, desc(messages.createdAt)).limit(1).get()?.box
-  const id = (threadId && last(threadId)) || last()
-  return id && mailSender(id).connected() ? id : everyday()
+/** Another teammate answered since, or has an answer waiting to go out. What an automation, an agent or you yourself sent does not count, so while you work alone nobody ever hears this. */
+function assertNobodyElse(conversationId: string, by: string, seenId: string | null) {
+  const seen = seenId ? db.select({ at: messages.createdAt, place: sql<number>`${messages}.rowid` }).from(messages).where(eq(messages.id, seenId)).get() : undefined
+  if (seenId && !seen) return
+  // What came in late, such as older email of theirs, is no answer.
+  const since = db.select({ at: messages.createdAt, by: messages.memberId, planned: messages.scheduledAt, status: messages.status }).from(messages).where(and(eq(messages.conversationId, conversationId), eq(messages.direction, 'out'), inArray(messages.channel, ['sms', 'email']), inArray(messages.source, ['me', 'sync']), ne(messages.status, 'failed'), not(MANY),
+    sql`coalesce(${messages.memberId}, iif(${messages.source} = 'me', ${FIRST_ID}, ${by})) <> ${by}`, seen ? and(sql`${messages}.rowid > ${seen.place}`, or(gt(messages.createdAt, seen.at), eq(messages.status, 'scheduled'))) : undefined)).orderBy(desc(sql`${messages}.rowid`)).limit(1).get()
+  if (!since) return
+  const name = memberOf(since.by ?? FIRST_ID)?.name || 'A teammate', planned = since.status === 'scheduled'
+  throw new AppError(planned ? `${name} has an answer waiting to go out.` : `${name} answered ${ago(since.at)}.`, { status: 409, code: 'answered', data: { by: since.by ?? FIRST_ID, at: since.at } })
+}
+const ago = (at: number) => { const sec = Math.max(1, Math.round((Date.now() - at) / 1000)), [n, unit] = sec < 60 ? [sec, 'second'] : sec < 3600 ? [Math.round(sec / 60), 'minute'] : sec < 86_400 ? [Math.round(sec / 3600), 'hour'] : [Math.round(sec / 86_400), 'day']; return `${n} ${unit}${n === 1 ? '' : 's'} ago` }
+/** A teammate who is named in a comment hears of it, if they see who it is about. Whoever does not is never let in quietly. */
+function checkMentions(contact: ContactView, ids: string[], again?: boolean) {
+  const named = [...new Set(ids)].map(id => memberOf(id)).filter(p => p && p.status !== 'left' && p.status !== 'leaving').map(p => p!), blind = named.filter(p => hiddenFrom([contact.id], eyesOf(p)))
+  if (blind.length && !again) throw new AppError(`${blind.map(p => p.name).join(' and ')} ${blind.length > 1 ? 'do' : 'does'} not see ${contact.name}.`, { status: 409, code: 'not_seen', data: { ids: blind.map(p => p.id) } })
+  return named.map(p => p.id)
+}
+function tellNamed(comment: Message, ids: string[], { name }: ContactView) {
+  if (ids.length) notify(`${writing()?.name ?? (currentActor().actor === 'workflow' ? 'An automation' : 'Somebody')} mentioned you: ${name}`, { to: ids, kind: 'mention', about: comment.contactId, body: preview(comment), link: `/conversations/${comment.conversationId}` })
+}
+function commentOr404(id: string) {
+  const row = db.select().from(messages).where(and(eq(messages.id, id), eq(messages.channel, 'comment'))).get()
+  if (!row) throw notFound('Comment')
+  return row
+}
+/** A comment stays in the team, so whoever wrote it can still put it right. Whoever is named in it for the first time hears of it. */
+export function updateComment(id: string, input: Pick<SendInput, 'body' | 'mentionIds' | 'again'>): MessageView {
+  const before = commentOr404(id), contact = getContact(before.contactId), body = input.body.trim(), had = before.mentionIds ?? []
+  if (!body) throw new AppError('Comment is empty')
+  const kept = (input.mentionIds ?? had).filter(m => had.includes(m)), added = alone() ? [] : checkMentions(contact, (input.mentionIds ?? []).filter(m => !had.includes(m)), input.again), all = [...kept, ...added]
+  // `error` is the remark next to the time. A comment is never sent, so there is no other one.
+  const row = db.update(messages).set({ body, mentionIds: all.length ? all : null, error: 'Edited' }).where(eq(messages.id, id)).returning().get()
+  tellNamed(row, added, contact)
+  changed('messages')
+  return getMessage(id)
+}
+export function deleteComment(id: string) {
+  db.delete(messages).where(eq(messages.id, commentOr404(id).id)).run()
+  changed('messages')
+}
+/** New contacts that go to whoever answers them first: the first answer by hand, while nobody has them. */
+async function takeFirst({ contactId, memberId, source }: Message) {
+  if (source !== 'me' || !memberId || alone() || newContacts().to.kind !== 'first' || isDeleted(contactId) || getContact(contactId).assignedId || !db.select({ at: conversations.lastInboundAt }).from(conversations).where(eq(conversations.contactId, contactId)).get()?.at) return
+  // Loaded only now: it asks the automations, and they need this file themselves.
+  const { assign } = await import('./assign.ts')
+  assign({ what: 'contacts', ids: [contactId], to: { kind: 'member', id: memberId } })
 }
 
 /** The one way anything leaves the CRM: you, workflows and AI agents all come through here. */
@@ -161,14 +216,16 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
   const body = (input.html && !input.body ? htmlToText(input.html) : input.body).trim()
   if (!body && !input.fileIds?.length) throw new AppError('Message is empty')
   for (const id of input.fileIds ?? []) getFile(id)
-  const actor = currentActor()
+  const actor = currentActor(), me = input.as ? null : writing()
   const conversation = ensureConversation(contact.id)
   // Everything a step sends is known by its automation and step, also what you said yes to first.
   const run = actor.runId && (actor.actor === 'workflow' || actor.actor === 'campaign') ? db.select().from(workflowRuns).where(eq(workflowRuns.id, actor.runId)).get() : undefined
   const common = { id: input.id, conversationId: conversation.id, contactId: contact.id, channel, direction: 'out' as const, body, source: actor.actor, runId: actor.runId, workflowId: run?.workflowId ?? input.origin?.workflowId, stepId: run?.stepId ?? input.origin?.stepId }
 
   if (channel === 'comment') {
-    const row = db.insert(messages).values({ ...common, status: 'sent' }).returning().get()
+    const mentionIds = alone() ? [] : checkMentions(contact, input.mentionIds ?? [], input.again)
+    const row = db.insert(messages).values({ ...common, status: 'sent', memberId: me?.id, ...(mentionIds.length && { mentionIds }) }).returning().get()
+    tellNamed(row, mentionIds, contact)
     changed('messages')
     return getMessage(row.id)
   }
@@ -178,17 +235,26 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
   if (channel === 'email') for (const a of addresses([to, input.cc, input.bcc].join(','))) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a)) throw new AppError(`"${a}" is not an email address`)
   assertReachable(contact, channel, to, input)
   assertWanted(contact.id, channel, to, input, actor.actor, input.id)
-  const from = channel === 'sms' ? MAIN : input.mailboxId ?? mailboxFor(contact, input.threadId), mailboxId = from === MAIN ? undefined : from
-  const whose = input.practice ? { sample: true } : contact, provider = channel === 'sms' ? smsProvider(whose) : emailProvider(whose, from)
+  const whose = input.practice ? { sample: true } : contact
+  // Nobody real gets these, so nothing has to be there or to work. What was chosen is written down all the same.
+  const said = contact.sample || (input.practice && channel === 'sms') ? { memberId: input.as?.kind === 'member' ? input.as.id : me?.id ?? null, mailboxId: input.mailboxId } : speakerFor({ contactId: contact.id, channel, as: input.as, picked: channel === 'sms' ? input.fromNumbers ?? agentNumbers() : input.mailboxId, threadId: input.threadId })
+  if ('skip' in said) throw new AppError(said.skip, { status: 409, code: 'skipped' })
+  // There is something to send from, only nothing of theirs.
+  if (me && 'nothing' in said) throw needs(channel === 'sms' ? 'texts' : 'email', { why: said.nothing })
+  const { memberId = null, mailboxId: from = MAIN, number: own } = said as Partial<Speaker>, mailboxId = from === MAIN ? undefined : from
+  const provider = channel === 'sms' ? smsProvider(whose) : emailProvider(whose, from)
   if (input.scheduledAt && input.scheduledAt < Date.now() - 60_000) throw new AppError('Pick a time in the future')
-  const number = provider.name === 'twilio' ? numberFor(contact.id, 'sms', input.fromNumbers ?? agentNumbers()) : provider.from()
+  if (provider.name === 'twilio' && !own) throw notConnected('phone')
+  const number = provider.name === 'twilio' ? numberFor(contact.id, 'sms', [own!]) : provider.from()
   // US carriers stop texts from numbers that are not registered, and Twilio charges for those too. One planned for later is looked at again when it is due.
   if (provider.name === 'twilio' && (input.scheduledAt ?? 0) < Date.now() + 3_600_000 && duty.mine()) {
     await assertCarriersTake(number, to)
     if (input.id && db.select({ id: messages.id }).from(messages).where(eq(messages.id, input.id)).get()) return getMessage(input.id)
+    getContact(contact.id)
   }
+  if (me && input.seenId !== undefined && !input.again) assertNobodyElse(conversation.id, me.id, input.seenId)
   const row = db.insert(messages).values({
-    ...common, status: input.scheduledAt ? 'scheduled' : 'queued', scheduledAt: input.scheduledAt, toAddress: to, fromAddress: number, provider: provider.name,
+    ...common, memberId, status: input.scheduledAt ? 'scheduled' : 'queued', scheduledAt: input.scheduledAt, toAddress: to, fromAddress: number, provider: provider.name,
     ...(channel === 'sms' ? { offer: input.offer } : { subject: input.subject?.trim() || '(no subject)', html: input.html, cc: input.cc?.trim() || undefined, bcc: input.bcc?.trim() || undefined, threadId: input.threadId, mailboxId }),
   }).returning().get()
   if (channel === 'email') rememberOrigin(row, input.origin)
@@ -208,11 +274,16 @@ function leaveIt(id: string) {
   if (m.status === 'queued') { db.update(messages).set({ status: 'scheduled', scheduledAt: Date.now() }).where(eq(messages.id, id)).run(); changed('messages', 'conversations') }
   return true
 }
+const GONE = 'They were deleted, so this was not sent'
+/** Whether the person it is for was deleted while it was on its way out. */
+export const goneWith = (id: string) => { const m = withDeleted(() => db.select({ contactId: messages.contactId }).from(messages).where(eq(messages.id, id)).get()); return !!m && isDeleted(m.contactId) }
 /** Claims the row before calling the provider, so a restart or a double click can never send it twice. */
 export async function deliver(id: string): Promise<MessageView> {
   if (leaveIt(id)) return getMessage(id)
   const next = db.select().from(messages).where(and(eq(messages.id, id), eq(messages.channel, 'sms'), eq(messages.provider, 'twilio'), inArray(messages.status, ['queued', 'scheduled']))).get()
   if (next && !byOwner(next.source, id)) await confirmFirst(next)
+  // Whoever is deleted gets nothing. It stays as it is, for when they are back.
+  if (goneWith(id)) throw new AppError(GONE, { status: 404, code: 'not_found' })
   const written = db.select({ at: messages.createdAt }).from(messages).where(eq(messages.id, id)).get()?.at
   const claimed = db.update(messages).set({ status: 'sending', createdAt: Date.now(), error: null }).where(and(eq(messages.id, id), inArray(messages.status, ['queued', 'scheduled']))).returning().get()
   if (!claimed) return getMessage(id)
@@ -228,13 +299,14 @@ export async function deliver(id: string): Promise<MessageView> {
     if (isMany(claimed) && wrongNumbers(contact.id).has(`${contact.id} ${claimed.toAddress}`)) throw new AppError(wrongNumberText(claimed.toAddress!, contact.name), { status: 409, code: 'wrong_number' })
     provider = providerFor(claimed, contact)
     if (provider.name === 'twilio') await assertCarriersTake(claimed.fromAddress, claimed.toAddress ?? '')
+    if (goneWith(id)) throw new AppError(GONE)
     result = await provider.send(claimed.channel === 'email' ? dress(message) : message)
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err)
     if (isMany(claimed) && comesBack(err)) { db.update(messages).set({ status: 'scheduled', error: why }).where(eq(messages.id, id)).run(); notReached(claimed.conversationId); changed('messages') }
     // A message sent just now shows its own error on screen. A scheduled one may fail with nobody watching. For a list, one line at its end says it for everybody.
     else failMessage(id, why, !!claimed.scheduledAt && !isMany(claimed))
-    return getMessage(id)
+    return withDeleted(() => getMessage(id))
   }
   db.transaction(() => {
     // Syncing can spot the sent message before the provider has answered us. Ours is the one to keep.
@@ -244,8 +316,11 @@ export async function deliver(id: string): Promise<MessageView> {
   })
   logActivity({ type: `${claimed.channel}_sent`, title: isConfirmation(id) ? 'Text sent to confirm that they agreed to texts' : claimed.channel === 'sms' ? 'Text sent' : `Email sent: ${claimed.subject}`, contactId: claimed.contactId, meta: { messageId: id, preview: preview(claimed) } })
   emit('message.sent', { contactId: claimed.contactId, messageId: id, data: { channel: claimed.channel } })
+  // It is out by now, so nothing that goes wrong here may look as if it was not.
+  try { await takeFirst(claimed) } catch (err) { console.error('[first answer]', err) }
   changed('messages', 'conversations')
-  return getMessage(id)
+  // It went out, also when they were deleted just then.
+  return withDeleted(() => getMessage(id))
 }
 
 /** Something never reached them, so it does not count as the last time they were contacted. */
@@ -254,10 +329,15 @@ export function failMessage(id: string, error: string, alert = true) {
   const row = db.update(messages).set({ status: 'failed', error }).where(eq(messages.id, id)).returning().get()
   if (!row) return
   notReached(row.conversationId)
-  if (alert && (row.source === 'me' || (row.source === 'agent' && row.scheduledAt))) notify(`${row.source === 'me' ? 'Your' : 'The planned'} ${row.channel === 'sms' ? 'text' : 'email'} to ${getContact(row.contactId).name} was not sent`, { body: error, link: `/conversations/${row.conversationId}` })
+  const to = alert && !isDeleted(row.contactId) && (row.source === 'me' || (row.source === 'agent' && row.scheduledAt)) && findContact(row.contactId)
+  if (to) notify(`${row.source === 'me' ? 'Your' : 'The planned'} ${row.channel === 'sms' ? 'text' : 'email'} to ${to.name} was not sent`, { body: error, link: `/conversations/${row.conversationId}`, ...toWriter(row) })
   emit('message.failed', { contactId: row.contactId, messageId: id, data: { channel: row.channel, error } })
   changed('messages', 'conversations')
 }
+/** Whoever wrote it hears that it went wrong. What nobody wrote is for whoever looks after the team. */
+export const toWriter = (m: Pick<Message, 'source' | 'memberId'>) => { const id = m.memberId ?? (m.source === 'me' ? FIRST_ID : null); return id ? { to: [id] } : {} }
+/** For a message that goes out by itself, long after it was written: still their doing. */
+export const asWriter = (m: Pick<Message, 'source' | 'memberId' | 'runId'>) => ({ actor: m.source, runId: m.runId ?? undefined, depth: 0, by: m.source === 'me' || m.source === 'agent' ? m.memberId : null })
 /** How the error of an email that was returned to us starts. */
 export const CAME_BACK = 'This email came back.'
 export async function retryMessage(id: string) {
@@ -279,11 +359,17 @@ export function cancelScheduled(id: string) {
   forgetUnsent([id])
   changed('messages', 'conversations', 'files')
 }
+/** It goes out in somebody's name, so nobody else puts words in there. Whoever sees it can stop it. */
+function assertTheirs(id: string) {
+  const me = writing(), row = me && !isAdmin(me) && db.select({ by: messages.memberId, source: messages.source }).from(messages).where(eq(messages.id, id)).get(), by = row && (row.by ?? (row.source === 'me' ? FIRST_ID : null))
+  if (by && by !== me!.id) throw new AppError(`${memberOf(by)?.name || 'Somebody else'} wrote this, so only they can change it. You can stop it and write your own.`, { status: 403, code: 'no_right' })
+}
 /** Changes a message that is still waiting. A time that has passed sends it now. */
 export async function updateScheduled(id: string, patch: Partial<Pick<SendInput, 'body' | 'subject' | 'html' | 'cc' | 'bcc' | 'fileIds' | 'scheduledAt'>>): Promise<MessageView> {
   const { fileIds, scheduledAt, ...rest } = patch
   if (rest.body !== undefined && !rest.body.trim() && !fileIds?.length) throw new AppError('Message is empty')
   for (const f of fileIds ?? []) getFile(f)
+  if (Object.values(rest).some(v => v !== undefined) || fileIds) assertTheirs(id)
   const row = db.update(messages).set({ ...rest, scheduledAt: scheduledAt ?? sql`${messages.scheduledAt}` }).where(and(eq(messages.id, id), eq(messages.status, 'scheduled'))).returning().get()
   if (!row) throw new AppError('That message is no longer scheduled')
   if (fileIds) {
@@ -301,22 +387,24 @@ const overtaken = sql<number>`messages.source = 'agent' and exists (select 1 fro
 export async function deliverDue() {
   wakeSnoozed()
   await letStrangersGo()
-  const due = db.select({ id: messages.id, source: messages.source, runId: messages.runId, scheduledAt: messages.scheduledAt, channel: messages.channel, to: messages.toAddress, timezone: contacts.timezone, overtaken }).from(messages).innerJoin(contacts, eq(contacts.id, messages.contactId)).where(and(eq(messages.status, 'scheduled'), lte(messages.scheduledAt, Date.now()), not(MANY), not(heldMessages() ?? sql`0`))).all()
+  const due = db.select({ id: messages.id, source: messages.source, runId: messages.runId, scheduledAt: messages.scheduledAt, channel: messages.channel, to: messages.toAddress, memberId: messages.memberId, timezone: contacts.timezone, overtaken }).from(messages).innerJoin(contacts, eq(contacts.id, messages.contactId)).where(and(eq(messages.status, 'scheduled'), lte(messages.scheduledAt, Date.now()), not(MANY), not(heldMessages() ?? sql`0`))).all()
   /** Planned for the evening, and by now it is night where they are. One you planned for the night yourself goes out. */
   const nowNight = (m: (typeof due)[number]) => { const open = (at: number) => opensAt(zonesOf(m.timezone, m.to), at) <= at; return m.channel === 'sms' && open(m.scheduledAt!) && !open(Date.now()) && Date.now() - m.scheduledAt! > A_WHILE }
-  const isLate = (m: (typeof due)[number]) => Date.now() - m.scheduledAt! >= TOO_LATE || nowNight(m), late = due.filter(isLate).length
+  const isLate = (m: (typeof due)[number]) => Date.now() - m.scheduledAt! >= TOO_LATE || nowNight(m), late = new Map<string, typeof due>()
+  for (const m of due.filter(isLate)) { const key = alone() ? '' : toWriter(m).to?.[0] ?? ''; late.set(key, [...late.get(key) ?? [], m]) }
   // Several planned for one morning: one alert says it for all of them.
-  if (late > 3) notify(`${late} planned messages were not sent`, { body: 'This computer was asleep or the CRM was closed when they were due. Each one is marked in its conversation, where you can still send it.', link: '/conversations' })
-  for (const m of due) await runAs({ actor: m.source, runId: m.runId ?? undefined, depth: 0 }, async () => {
+  const many = [...late].filter(([, all]) => all.length > 3), quiet = new Set(many.flatMap(([, all]) => all))
+  for (const [id, all] of many) notify(`${all.length} planned messages were not sent`, { ...(id && { to: [id] }), body: 'This computer was asleep or the CRM was closed when they were due. Each one is marked in its conversation, where you can still send it.', link: '/conversations' })
+  for (const m of due) if (!goneWith(m.id)) await runAs(asWriter(m), async () => {
     // A 9 am text must not go out at 11 pm because the Mac was asleep all day.
     const why = isLate(m) ? 'This computer was asleep or the CRM was closed when this was due. Send it now if it still makes sense.' : m.overtaken ? 'They wrote, or heard from you, after an agent planned this, so it was held back. Send it now if it still makes sense.' : null
     if (!why) return void await deliver(m.id)
-    if (db.update(messages).set({ status: 'queued', createdAt: Date.now() }).where(and(eq(messages.id, m.id), eq(messages.status, 'scheduled'))).run().changes) failMessage(m.id, why, !(isLate(m) && late > 3))
+    if (db.update(messages).set({ status: 'queued', createdAt: Date.now() }).where(and(eq(messages.id, m.id), eq(messages.status, 'scheduled'))).run().changes) failMessage(m.id, why, !quiet.has(m))
   })
 }
-/** A crash mid-send leaves it unknown whether the message went out, so it is flagged rather than sent again. For a text to many, many.ts asks Twilio. */
-export function recoverStuck() {
-  for (const m of db.select({ id: messages.id }).from(messages).where(and(inArray(messages.status, ['sending', 'queued']), not(ON_ITS_WAY))).all()) failMessage(m.id, 'The CRM closed while this was sending. Check whether it arrived before sending again.')
+/** A crash mid-send leaves it unknown whether the message went out, so it is flagged rather than sent again. For a text to many, many.ts asks Twilio, except with `which`: those are of somebody who was deleted, and their list is long through. */
+export function recoverStuck(which: SQL = not(ON_ITS_WAY)) {
+  for (const m of db.select({ id: messages.id }).from(messages).where(and(inArray(messages.status, ['sending', 'queued']), which)).all()) failMessage(m.id, 'The CRM closed while this was sending. Check whether it arrived before sending again.')
 }
 
 export type ReceiveInput = {
@@ -355,55 +443,78 @@ export type ReceiveInput = {
   /** Written in the chat on a website, not sent as a text or an email. `channel` is only how they can be answered. */
   website?: boolean
 }
+const boxOwner = (mailboxId: string | null | undefined) => db.select({ id: mailboxes.memberId }).from(mailboxes).where(eq(mailboxes.id, mailboxId ?? MAIN)).get()?.id ?? null
+const numberOwner = (number: string | null | undefined) => (number ? db.select({ id: numbers.memberId }).from(numbers).where(eq(numbers.number, number)).get()?.id ?? null : null)
+/** Who hears that somebody wrote or called: whose number or mailbox it was and whose contact it is, or else everybody who sees them. A customer of somebody who is ill does not wait unseen. */
+function forWhom(contactId: string, direct: string | null) {
+  const to = who({ kind: 'members', ids: [direct, findContact(contactId)?.assignedId].filter(id => id != null) })
+  return { kind: 'message' as const, about: contactId, to: to.length ? [...to, ...standIns(to, contactId)] : { kind: 'everyone' as const } }
+}
+/** One email that reached the mailboxes of two teammates is kept once, and both hear of it. */
+export function tellAlso(m: Message, mailboxId: string) {
+  const box = boxOwner(mailboxId), contact = findContact(m.contactId)
+  if (box && contact) notify(`${contact.name} emailed you`, { body: preview(m), link: `/conversations/${m.conversationId}`, group: 'messages', who: contact.name, to: [box], kind: 'message', about: contact.id })
+}
 /** What comes in a second time after going back to a backup still stops follow-ups, but it starts nothing. Back then it did. */
 const AGAIN = 99
 /** Stores a message that arrived from a provider. Returns null when it was already stored or is being ignored. */
 export function receiveMessage(input: ReceiveInput): MessageView | null {
   const { channel, provider, providerId } = input
-  if (db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get()) return null
-  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now())
+  if (withDeleted(() => db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get())) return null
+  // In a chat these are words like any other. Carriers only listen for them in texts.
+  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body)
   const other = inbound ? input.from : input.to ?? ''
   const address = channel === 'sms' ? { phone: other } : { email: other }
-  let contact = input.contactId ? getContact(input.contactId) : findByAddress(address)
-  if (!contact) {
+  let contact = input.contactId ? withDeleted(() => getContact(input.contactId!)) : anybody(address)
+  // Whose number or mailbox it is. What they sent from their mail app is theirs too, and so is somebody new who wrote to it.
+  const box = channel === 'sms' ? numberOwner(input.to) : boxOwner(input.mailboxId)
+  const unwanted = channel === 'sms' && staysOut(normalizePhone(other))
+  if (!contact || (unwanted && isDeleted(contact.id))) {
     if (input.existingContactsOnly) return null
     // Someone writing in for the first time is news. A person who only shows up because old or sent mail was synced is not.
-    if (channel === 'sms' && staysOut(normalizePhone(other))) {
+    if (unwanted) {
       db.insert(forgotten).values({ sid: providerId }).onConflictDoNothing().run()
       return null
     }
-    contact = addStranger({ ...address, name: input.name, source: channel === 'sms' ? 'Text message' : 'Email' }, inbound && !input.history && !again)
+    const stranger = { ...address, name: input.name, source: channel === 'sms' ? 'Text message' as const : 'Email' as const, ...(box && { direct: box }) }
+    contact = addStranger(stranger, inbound && !input.history && !again)
   }
-  const contactId = contact.id
-  // All or nothing, so closing the CRM in the middle never leaves an answer that was stored but not counted.
-  return runAs({ ...currentActor(), actor: inbound ? 'contact' : 'sync', ...(again && { depth: AGAIN }) }, () => db.transaction(() => {
+  const contactId = contact.id, { name, dnd } = contact, way = { ...currentActor(), actor: inbound ? 'contact' as const : 'sync' as const, ...(again && { depth: AGAIN }) }
+  /** The same as STOP, as an answer to an email that says how to get no more of them. What they answer to one you wrote by hand is for you to read. */
+  const noEmails = () => channel === 'email' && !input.website && engine.asksToStop(input.body) && withDeleted(() => { const to = answeredBy({ contactId, threadId: input.threadId ?? null, createdAt: input.createdAt ?? Date.now(), mailboxId: input.mailboxId, simulated: input.simulated }, input.answers); return !!to && saysHowToStop(to) })
+  // Somebody who was deleted and writes comes back. STOP counts and is no reason for that, and neither is what no person wrote just now, or what you sent them from somewhere else. That is kept with them, without a word.
+  const gone = isDeleted(contactId) && (!inbound || stop || !!input.history || !!input.automatic || !!input.bulk || noEmails())
+  const sayNo = ({ body, createdAt: at }: Message) => {
+    // The single words are read from the texts themselves. Theirs are written down, so that automations wait for START here too.
+    const own = STOP.test(body) ? null : body.replace(/\s+/g, ' ').trim(), phone = normalizePhone(other)
+    if (own && phone) noteConsent(contactId, { at, how: 'text', phone, info: false, marketing: false, note: `"${own.length > 80 ? `${own.slice(0, 79)}…` : own}"` })
+    setDnd(contactId, { sms: true }, own ? 'Texts turned off' : 'Replied STOP. Texts turned off')
+  }
+  const store = () => runAs(way, () => db.transaction(() => {
+    if (!gone) comeBack(contactId, input.website ? 'They wrote on your website' : channel === 'sms' ? 'They texted you' : 'They emailed you')
     const conversation = ensureConversation(contactId)
     const row = db.insert(messages).values({
       conversationId: conversation.id, contactId, channel, direction: inbound ? 'in' : 'out', status: inbound ? 'received' : 'sent', body: undress(input.body || (input.html ? htmlToText(input.html) : '')),
       subject: input.subject, html: input.html && undress(input.html, true), fromAddress: input.from, toAddress: input.to, cc: input.cc, provider, providerId, threadId: input.threadId, rfcMessageId: input.rfcMessageId,
-      source: inbound ? 'contact' : 'sync', mailboxId: input.mailboxId, simulated: input.simulated, createdAt: input.createdAt ?? Date.now(),
+      source: inbound ? 'contact' : 'sync', memberId: inbound ? null : box, mailboxId: input.mailboxId, simulated: input.simulated, createdAt: input.createdAt ?? Date.now(),
     }).returning().get()
     for (const f of input.files ?? []) updateFile(f.id, { messageId: row.id, contactId })
-    bumpConversation(row, input.history, input.automatic)
+    bumpConversation(row, input.history || gone, input.automatic)
     // What people write in the chat on a website is no answer to an email or a text.
     const answered = inbound && channel === 'email' && !input.website ? noteReply(row, !!input.automatic, input.answers, input.bulk, input.history) : undefined
-    if (inbound && !input.website && !input.automatic && !(channel === 'sms' && STOP.test(input.body))) noteAnswer(row, answered)
-    if (!inbound || input.history) return getMessage(row.id)
+    if (inbound && !input.website && !input.automatic && !(texted && STOP.test(input.body))) noteAnswer(row, answered)
+    if (gone && stop) { sayNo(row); refreshConsent(contactId) }
+    if (!inbound || input.history || gone) return getMessage(row.id)
     db.update(conversations).set({ unread: sql`${conversations.unread} + 1` }).where(eq(conversations.id, conversation.id)).run()
+    newsFor(conversation.id, row.createdAt)
     logActivity({ type: input.website ? 'website_message' : `${channel}_received`, title: input.website ? input.subject! : channel === 'sms' ? 'Text received' : `Email received: ${input.subject ?? ''}`, contactId, meta: { messageId: row.id, preview: input.website ? row.body.slice(0, 160) : preview(row) } })
-    // In a chat these are words like any other. Carriers only listen for them in texts.
-    const texted = channel === 'sms' && !input.website
-    if (texted && saysNoTexts(input.body)) {
-      // The single words are read from the texts themselves. Theirs are written down, so that automations wait for START here too.
-      const own = STOP.test(input.body) ? null : row.body.replace(/\s+/g, ' ').trim(), phone = normalizePhone(other)
-      if (own && phone) noteConsent(contactId, { at: row.createdAt, how: 'text', phone, info: false, marketing: false, note: `"${own.length > 80 ? `${own.slice(0, 79)}…` : own}"` })
-      setDnd(contactId, { sms: true }, own ? 'Texts turned off' : 'Replied STOP. Texts turned off')
-    }
-    else if (texted && START.test(input.body) && contact.dnd.sms) setDnd(contactId, { sms: false }, 'Replied START. Texts turned back on')
-    notify(`${contact.name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: contact.name })
+    if (stop) sayNo(row)
+    else if (texted && START.test(input.body) && dnd.sms) setDnd(contactId, { sms: false }, 'Replied START. Texts turned back on')
+    notify(`${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })
     if (!input.bulk) emit('message.received', { contactId, messageId: row.id, data: { channel, body: row.body, subject: row.subject } })
     return getMessage(row.id)
   }))
+  return gone ? withDeleted(store) : store()
 }
 /** Practice mode: the owner answers as the contact, and everything reacts as if it had really come in. */
 export async function practiceReply(input: { contactId: string; channel: 'sms' | 'email'; body: string }): Promise<MessageView> {
@@ -418,7 +529,7 @@ export async function practiceReply(input: { contactId: string; channel: 'sms' |
 }
 /** Delivery updates from the provider. */
 export function setDeliveryStatus(provider: string, providerId: string, status: 'sent' | 'delivered' | 'failed', error?: string) {
-  const row = db.select().from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get()
+  const row = withDeleted(() => db.select().from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get())
   // Updates can arrive out of order, and a finished message never goes back to "sent".
   if (!row || row.status === status || row.status === 'delivered' || (row.status === 'failed' && status === 'sent')) return
   if (status === 'failed') return failMessage(row.id, error ?? 'The carrier did not deliver this text')
@@ -428,8 +539,9 @@ export function setDeliveryStatus(provider: string, providerId: string, status: 
 
 export type CallInput = { contactId: string; direction: 'in' | 'out' } & Partial<Omit<Call, 'id' | 'messageId' | 'contactId' | 'direction'>> & { /** Practice: nobody was called. */ simulated?: boolean }
 const FINISHED: Call['status'][] = ['completed', 'missed', 'voicemail', 'failed', 'busy', 'no_answer', 'canceled']
-/** Creates or updates a call (matched on providerSid) and its line in the conversation. */
-export function saveCall(input: CallInput & { id?: string }): Call {
+/** Creates or updates a call (matched on providerSid) and its line in the conversation. One that was going on while its contact was deleted ends without a word. */
+export const saveCall = (input: CallInput & { id?: string }): Call => (isDeleted(input.contactId) ? withDeleted(() => keepCall(input, true)) : keepCall(input, false))
+function keepCall(input: CallInput & { id?: string }, gone: boolean): Call {
   const { id, contactId, direction, simulated, ...rest } = input
   const existing = id ? db.select().from(calls).where(eq(calls.id, id)).get() : rest.providerSid ? db.select().from(calls).where(eq(calls.providerSid, rest.providerSid)).get() : undefined
   const missed = rest.status === 'missed' || rest.status === 'voicemail'
@@ -437,11 +549,13 @@ export function saveCall(input: CallInput & { id?: string }): Call {
   if (existing) {
     const patch = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined))
     row = Object.keys(patch).length ? db.update(calls).set(patch).where(eq(calls.id, existing.id)).returning().get() : existing
+    // Who picked it up is only known once it was.
+    if (rest.memberId) db.update(messages).set({ memberId: rest.memberId }).where(eq(messages.id, row.messageId)).run()
   } else {
     const conversation = ensureConversation(contactId)
     const message = db.insert(messages).values({
       conversationId: conversation.id, contactId, channel: 'call', direction, status: direction === 'in' ? 'received' : 'sent', body: direction === 'in' ? 'Incoming call' : 'Outgoing call',
-      source: direction === 'in' ? 'contact' : currentActor().actor, provider: simulated ? 'practice' : 'twilio-call', simulated, providerId: rest.providerSid, createdAt: rest.startedAt ?? Date.now(),
+      source: direction === 'in' ? 'contact' : currentActor().actor, memberId: rest.memberId, provider: simulated ? 'practice' : 'twilio-call', simulated, providerId: rest.providerSid, createdAt: rest.startedAt ?? Date.now(),
     }).returning().get()
     row = db.insert(calls).values({ status: 'ringing', ...rest, contactId, direction, messageId: message.id }).returning().get()
     bumpConversation(message)
@@ -460,9 +574,17 @@ export function saveCall(input: CallInput & { id?: string }): Call {
       return row
     }
     logActivity({ type: 'call', title: label, contactId, meta })
-    if (direction === 'in' && missed) {
+    // Somebody called. Who picked up does not matter: it waits to be read, as a message does. A call that somebody took elsewhere and wrote down here is no news.
+    if (direction === 'in' && (missed || row.providerSid) && !gone) {
       db.update(conversations).set({ unread: sql`${conversations.unread} + 1` }).where(eq(conversations.id, message.conversationId)).run()
-      { const { name } = getContact(contactId); notify(`${label} from ${name}`, { link: `/conversations/${message.conversationId}`, group: 'calls', who: name }) }
+      newsFor(message.conversationId, message.createdAt)
+      const { name, assignedId } = getContact(contactId), box = numberOwner(row.toNumber), link = `/conversations/${message.conversationId}`
+      if (missed) notify(`${label} from ${name}`, { link, group: 'calls', who: name, ...forWhom(contactId, box) })
+      else {
+        // Whoever talked with them knows. Whose customer or number it is does not.
+        const to = who({ kind: 'members', ids: [box, assignedId].filter(id => id != null && id !== row.memberId) as string[] })
+        if (to.length && !alone()) notify(`${name} called, and ${memberOf(row.memberId ?? FIRST_ID)?.name || 'a teammate'} answered`, { link, to, kind: 'message', about: contactId })
+      }
     }
     noteAnswer(message, undefined, row)
     runAs({ ...currentActor(), ...(doneBefore(row.startedAt) && { depth: AGAIN }) }, () => emit('call.completed', { contactId, messageId: message.id, data: { callId: row.id, direction, status: row.status, durationSec: row.durationSec } }))

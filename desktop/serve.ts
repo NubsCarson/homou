@@ -15,7 +15,7 @@ const { stopAll } = await import('../server/lib/ticker.ts'), { sqlite } = await 
 process.parentPort.once('message', async () => {
   stopAll()
   // Nothing new starts, and what is on its way to somebody gets there first. Twilio has those with a number already.
-  const sending = sqlite.prepare(`select 1 from messages where status = 'sending' and provider_id is null and created_at > ?`), since = Date.now() - 60_000
+  const sending = sqlite.prepare(`select 1 from all_messages where status = 'sending' and provider_id is null and created_at > ?`), since = Date.now() - 60_000
   for (let i = 0; i < 100 && sending.get(since); i++) await sleep(200)
   process.emit('SIGTERM')
 })

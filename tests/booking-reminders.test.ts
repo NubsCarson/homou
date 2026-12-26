@@ -108,7 +108,7 @@ describe('remind people before', () => {
     unpublish(mine.id, true)
   })
   it('is there for the settings screen', async () => {
-    const cal = type(), ask = async (method: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api/calendars/${cal.id}/reminders`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return [r.status, await r.json() as any] as const }
+    const cal = type(), ask = async (method: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api/calendars/${cal.id}/reminders`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return [r.status, await r.json() as any] as const }
     expect((await ask('GET'))[1]).toMatchObject({ on: false })
     expect((await ask('PATCH', { on: true, channel: 'both', before: [{ amount: 1, unit: 'weeks' }] }))[1]).toMatchObject({ on: true, channel: 'both', before: [{ amount: 1, unit: 'weeks' }] })
     expect((await ask('PATCH', { before: [] }))[0]).toBe(400)

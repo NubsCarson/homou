@@ -10,13 +10,13 @@ import { eventsSettled } from '../server/lib/bus.ts'
 import { removeSetting, setAccount, setSetting } from '../server/lib/settings.ts'
 import { automationStats } from '../server/services/automation-stats.ts'
 import { listCalendars } from '../server/services/calendars.ts'
-import { deleteContacts } from '../server/services/contacts.ts'
 import { ensureConversation } from '../server/services/conversations.ts'
 import { noteEvent } from '../server/services/email-log.ts'
 import { cameFrom, reportAll, reportOne } from '../server/services/email-report.ts'
 import { runQuery } from '../server/services/metrics.ts'
 import { listPipelines } from '../server/services/opportunities.ts'
 import { deleteWorkflow, listSummaries } from '../server/workflows/store.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { at, clean, DAY, dice, HOUR, MIN, person, ZONE } from './campaign-world.ts'
 
 const NOW = at(2027, 6, 30, 12)
@@ -347,7 +347,7 @@ it('is quick with 20,000 people, 50,000 texts and 10,000 deals', () => {
 
 it('answers over the web with the dates of the menu', async () => {
   const w = flow('Web'), p = person(); enter(w, p.id, NOW - DAY); text(w, p.id, 'text_1', NOW - DAY)
-  const get = async (path: string) => { const r = await app.request(`http://localhost:4747/api/workflows/${w.id}/stats${path}`, { headers: { host: 'localhost:4747' } }); return [r.status, await r.json() as any] as const }
+  const get = async (path: string) => { const r = await app.request(`http://localhost:4747/api/workflows/${w.id}/stats${path}`, { headers: { host: 'localhost:4747' } }, { door: 'home' }); return [r.status, await r.json() as any] as const }
   expect((await get(''))[1]).toMatchObject({ previous: null, people: { people: 1 }, texts: [{ sent: 1 }, { sent: 0 }] })
   expect((await get('?range=7d'))[1]).toMatchObject({ previous: { people: 0 }, people: { people: 1 } })
   expect((await get('?from=2027-06-30&to=2027-06-30'))[1]).toMatchObject({ people: { people: 0 }, texts: [{ sent: 0 }, { sent: 0 }] })

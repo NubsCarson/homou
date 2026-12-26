@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
-import { CalendarDays, CircleDollarSign, Hash, Link2, ListChecks, Mail, Phone, Plus, SquareCheck, TextCursorInput, TextInitial, Trash2, Type, X, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CircleDollarSign, Hash, Link2, ListChecks, Mail, Phone, Plus, SquareCheck, TextCursorInput, TextInitial, Trash2, Type, UserRound, X, type LucideIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import type { FieldKind } from '@shared/fields'
@@ -15,13 +15,13 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { NameInput } from '@/features/contacts/name-input'
 import { SortableList, SortableRow } from '@/features/contacts/sortable'
 import { api, showError } from '@/lib/api'
-import { putBack, queryClient, useFields } from '@/lib/queries'
+import { putBack, queryClient, useFields, useTeam } from '@/lib/queries'
 import { CopyTag, stillUsed, type UsedBy } from './values'
 
 type RecordKind = CustomField['object']
 const KINDS: Record<FieldKind, { label: string; icon: LucideIcon }> = {
   text: { label: 'Short text', icon: Type }, longtext: { label: 'Long text', icon: TextInitial }, number: { label: 'Number', icon: Hash }, money: { label: 'Money', icon: CircleDollarSign }, date: { label: 'Date', icon: CalendarDays },
-  select: { label: 'Pick one', icon: ListChecks }, multiselect: { label: 'Pick several', icon: ListChecks }, checkbox: { label: 'Yes or no', icon: SquareCheck }, url: { label: 'Link', icon: Link2 }, email: { label: 'Email', icon: Mail }, phone: { label: 'Phone', icon: Phone },
+  select: { label: 'Pick one', icon: ListChecks }, multiselect: { label: 'Pick several', icon: ListChecks }, checkbox: { label: 'Yes or no', icon: SquareCheck }, url: { label: 'Link', icon: Link2 }, email: { label: 'Email', icon: Mail }, phone: { label: 'Phone', icon: Phone }, member: { label: 'Teammate', icon: UserRound },
 }
 /** Types that can turn into each other without breaking what is already saved. */
 const FAMILIES: FieldKind[][] = [['text', 'longtext', 'url', 'email', 'phone'], ['number', 'money']]
@@ -59,7 +59,7 @@ export function FieldSettings() {
                 <SortableRow key={f.id} id={f.id} label={f.name} className="h-12 gap-1 px-1.5">
                   <NameInput value={f.name} label={`Name of ${f.name}`} onSave={name => patch(f, { name })} />
                   <Button variant="ghost" size="xs" className="w-32 shrink-0 justify-start text-muted-foreground" onClick={() => setEditing(f)}><kind.icon />{hasChoices(f.type) ? `${kind.label}, ${f.options.length}` : kind.label}</Button>
-                  <div className="flex w-56 justify-start max-sm:hidden"><CopyTag tag={`${f.object}.${f.key}`} /></div>
+                  <div className="flex w-56 justify-start @max-lg:hidden"><CopyTag tag={`${f.object}.${f.key}`} /></div>
                   <Button variant="ghost" size="icon-xs" aria-label={`Delete ${f.name}`} title="Delete" className="shrink-0 text-muted-foreground" onClick={() => remove(f)}><Trash2 /></Button>
                 </SortableRow>
               )
@@ -76,7 +76,7 @@ function FieldForm({ object, field, onClose }: { object: RecordKind; field: Cust
   const [type, setType] = useState<FieldKind>(field?.type ?? 'text')
   // Each choice remembers what it used to be called, so records that have it are renamed too.
   const [choices, setChoices] = useState<{ was: string | null; text: string }[]>(() => [...(field?.options ?? []).map(o => ({ was: o, text: o })), { was: null, text: '' }])
-  const types = field ? FAMILIES.find(f => f.includes(field.type)) ?? [field.type] : (Object.keys(KINDS) as FieldKind[])
+  const team = useTeam(), types = field ? FAMILIES.find(f => f.includes(field.type)) ?? [field.type] : (Object.keys(KINDS) as FieldKind[]).filter(k => k !== 'member' || team.length > 0)
   const filled = choices.map(c => ({ ...c, text: c.text.trim() })).filter(c => c.text)
   const options = [...new Set(filled.map(c => c.text))]
   const removed = field?.options.filter(o => !filled.some(c => c.was === o)) ?? []

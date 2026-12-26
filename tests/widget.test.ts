@@ -61,7 +61,7 @@ function site(doc: WidgetDoc | null = widgetDoc()) {
   const events = () => d1.sqlite.prepare("select data from events where kind = 'widget' order by n").all().map((r: any) => JSON.parse(r.data) as WidgetEvent)
   return { d1, visit, send, events, given }
 }
-const api = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/widget${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: res.status, body: await res.json() as any } }
+const api = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/widget${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }); return { status: res.status, body: await res.json() as any } }
 
 let made = 0
 const phone = () => `+1415555${String(1000 + ++made)}`
@@ -144,7 +144,7 @@ describe('settings', () => {
   })
   it('show the same pages in the preview, with nothing that can be sent', async () => {
     for (const show of ['closed', 'open', 'done', 'join', 'privacy', 'terms']) {
-      const res = await app.request(`http://localhost:4747/api/widget/preview?show=${show}`, { headers: { host: 'localhost:4747' } }), html = await res.text()
+      const res = await app.request(`http://localhost:4747/api/widget/preview?show=${show}`, { headers: { host: 'localhost:4747' } }, { door: 'home' }), html = await res.text()
       expect(res.status, show).toBe(200)
       expect(res.headers.get('content-security-policy')).toMatch(/^sandbox allow-scripts allow-popups allow-forms; default-src 'none'/)
       expect(html).not.toContain('<Söhne>')

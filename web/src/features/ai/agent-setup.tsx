@@ -51,7 +51,7 @@ export function AgentSetup({ agent, onChange, section, onSection }: Props & { se
       <nav aria-label="Setup" className="sticky top-10 hidden self-start p-3 @3xl:block">
         {SECTIONS.map(({ key, label, icon: Icon }) => <button key={key} type="button" aria-current={key === now.key ? 'page' : undefined} onClick={() => onSection(key)} className={cn('flex h-8 w-full items-center gap-2 rounded-md px-2 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50', key === now.key && 'bg-accent font-medium')}><Icon className="size-4 text-muted-foreground" />{label}</button>)}
       </nav>
-      <div className="mx-auto w-full max-w-2xl space-y-7 px-4 pt-4 pb-16 md:px-6">
+      <div className="w-full max-w-5xl space-y-7 px-4 pt-4 pb-16 md:px-6">
         <Autopilot agent={agent} onChange={onChange} />
         <Select value={now.key} onValueChange={onSection}>
           <SelectTrigger aria-label="Part of the setup" className="w-full @3xl:hidden"><SelectValue /></SelectTrigger>

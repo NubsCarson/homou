@@ -43,3 +43,8 @@ describe('the logo', () => {
     expect(TAB_ICON).not.toMatch(/["<>\n]/)
   })
 })
+it('gives a phone an icon and a window of its own', () => {
+  const manifest = JSON.parse(read('web/public/app.webmanifest')), sizes = Object.fromEntries(made.pictures.map(([file, size]) => [file, `${size}x${size}`]))
+  expect(read('web/index.html')).toContain('<link rel="manifest" href="/app.webmanifest" />'); expect(manifest).toMatchObject({ name: 'Homou', start_url: '/', display: 'standalone' })
+  for (const icon of manifest.icons) expect(sizes[`web/public${icon.src}`], icon.src).toBe(icon.sizes)
+})

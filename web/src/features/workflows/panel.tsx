@@ -1,7 +1,8 @@
 import { TriangleAlert, UserPlus, X } from 'lucide-react'
 import { Fragment, useState, type ReactNode } from 'react'
+import type { Give } from '@shared/team'
 import type { WorkflowStep, WorkflowTrigger } from '@shared/types'
-import { stepDef, visible, type ConfigField } from '@shared/workflows'
+import { fieldsOf, stepDef, visible, type ConfigField } from '@shared/workflows'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { TemplateMenu } from '@/features/conversations/template-menu'
@@ -10,6 +11,7 @@ import { useWaiting } from '@/features/needs/use-need'
 import { OfferHint } from '@/features/phone/offer-hint'
 import { BranchEditor } from './branches'
 import { StepIcon, StepMenu, TriggerMenu } from './cards'
+import { useTeam } from '@/lib/queries'
 import { useBuilder } from './context'
 import { stepTitle } from './describe'
 import { EmailPanel } from './email-panel'
@@ -17,14 +19,14 @@ import { find, updateStep, updateTrigger } from './graph'
 import { stepIcon } from './icons'
 import { Conditions, ConfigInput, emptyText, More, Row } from './inputs'
 import { StepNeeds, WayTo } from './needs'
-import { CALL_TASK_DOES, nameOfTrigger } from './picker'
+import { CALL_TASK_DOES, nameOfTrigger, teamSays } from './picker'
 import { TextPreview, TryIt } from './preview'
 
 /** Settings most people never touch. They stay folded away until one of them is changed. */
-const MORE = new Set(['model', 'maxWords', 'includeConversation', 'includeNotes', 'includeKnowledge', 'fallback', 'headers', 'priority', 'duplicates', 'ifPassed', 'input'])
+const MORE = new Set(['model', 'maxWords', 'includeConversation', 'includeNotes', 'includeKnowledge', 'fallback', 'headers', 'priority', 'duplicates', 'ifPassed', 'input', 'deal'])
 const folded = (type: string, f: ConfigField) => (type === 'send_sms' && f.key === 'fileIds') || MORE.has(f.key) && !(f.key === 'input' && type !== 'ai_decide')
 /** Below the text, where they are found. */
-const below = (f: ConfigField) => f.input === 'toggle' || f.key === 'fromNumbers' || f.key === 'about'
+const below = (f: ConfigField) => f.input === 'toggle' || f.key === 'fromNumbers' || f.key === 'about' || f.key === 'askWho'
 
 /** Everything about the selected step or trigger. Changes save by themselves. */
 export function ItemPanel() {
@@ -49,15 +51,16 @@ function Frame({ icon, title, menu, description, id, fields, noted, children }: 
   )
 }
 
+const SKIP_AWAY: ConfigField = { key: 'skipAway', label: 'Leave out who is away', input: 'toggle' }
 function StepPanel({ step }: { step: WorkflowStep }) {
-  const b = useBuilder(), def = stepDef(step.type)
+  const b = useBuilder(), def = stepDef(step.type), team = useTeam().length > 0, to = step.type === 'assign' ? step.config.to as Give | undefined : undefined
   const set = (patch: Record<string, any>, key?: string) => b.draft.edit(g => updateStep(g, step.id, s => ({ ...s, config: { ...s.config, ...patch } })), key && `${step.id}.${key}`)
-  const fields = def?.config.filter(f => visible(f, step.config)) ?? [], main = fields.filter(f => !folded(step.type, f)), more = fields.filter(f => folded(step.type, f))
+  const fields = def ? fieldsOf(def, team).filter(f => visible(f, step.config) && !(f.key === 'onlyFree' && to?.kind === 'nobody')) : [], main = fields.filter(f => !folded(step.type, f)), more = fields.filter(f => folded(step.type, f))
   const [templates, setTemplates] = useState(false), text = step.type === 'send_sms', waiting = useWaiting(text ? step.config.body ?? '' : '')
   const pickTemplate = text && <TemplateMenu channel="sms" open={templates} onOpenChange={setTemplates} onClosed={() => {}} onPick={t => set({ body: t.body })} />
   const input = (f: ConfigField, i: number) => <ConfigInput key={f.key} field={f} config={step.config} set={set} at={{ stepId: step.id }} action={i ? undefined : pickTemplate || undefined} />
   return (
-    <Frame id={step.id} fields={fields} noted={text} icon={<StepIcon type={step.type} icon={stepIcon(step)} />} menu={<StepMenu step={step} />} description={text ? undefined : `${(step.type === 'create_task' && step.config.type === 'call' ? CALL_TASK_DOES : def?.description) ?? 'This step is no longer supported.'}.`.replace('..', '.')}
+    <Frame id={step.id} fields={fields} noted={text} icon={<StepIcon type={step.type} icon={stepIcon(step)} />} menu={<StepMenu step={step} />} description={text ? undefined : `${(teamSays(step, team) ?? (step.type === 'create_task' && step.config.type === 'call' ? CALL_TASK_DOES : def?.description)) ?? 'This step is no longer supported.'}.`.replace('..', '.')}
       title={<Input aria-label="Step name" value={step.name ?? ''} placeholder={stepTitle(step, b.graph, b.names)} maxLength={120} onChange={e => b.draft.edit(g => updateStep(g, step.id, s => ({ ...s, name: e.target.value || undefined })), `${step.id}.name`)} className="h-7 border-transparent bg-transparent px-1.5 font-medium shadow-none placeholder:text-foreground hover:border-input not-focus:truncate dark:bg-transparent" />}>
       {step.disabled && <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-[13px]"><span className="text-muted-foreground">Turned off. People skip it.</span><Button variant="outline" size="xs" onClick={() => b.toggle(step.id)}>Turn on</Button></div>}
       <StepNeeds step={step} />
@@ -67,18 +70,24 @@ function StepPanel({ step }: { step: WorkflowStep }) {
       {text && <TextPreview step={step} />}
       {text && main.map((f, i) => below(f) && <Fragment key={f.key}>{input(f, i)}{f.key === 'about' && <OfferHint text={step.config.body ?? ''} offer={step.config.about === 'offer'} onMark={() => set({ about: 'offer' })} />}</Fragment>)}
       {def?.ai && <TryIt step={step} />}
-      {more.length > 0 && <More startOpen={more.some(f => JSON.stringify(step.config[f.key] ?? f.default ?? '') !== JSON.stringify(f.default ?? ''))}>{more.map((f, i) => input(f, i + 1))}</More>}
+      {more.length > 0 && (
+        <More startOpen={more.some(f => JSON.stringify(step.config[f.key] ?? f.default ?? '') !== JSON.stringify(f.default ?? '')) || (to?.kind === 'shared' && !to.skipAway)}>
+          {to?.kind === 'shared' && <ConfigInput field={SKIP_AWAY} config={{ skipAway: to.skipAway }} set={p => set({ to: { ...to, ...p } })} at={{ stepId: step.id }} />}
+          {to?.kind === 'shared' && to.skipAway && <p className="-mt-3 text-xs text-pretty text-muted-foreground">Days off, away, and outside their hours. When nobody is there, whoever is next still gets it.</p>}
+          {more.map((f, i) => input(f, i + 1))}
+        </More>
+      )}
     </Frame>
   )
 }
 
 function TriggerPanel({ trigger }: { trigger: WorkflowTrigger }) {
-  const b = useBuilder(), def = nameOfTrigger(trigger)
+  const b = useBuilder(), def = nameOfTrigger(trigger), team = useTeam().length > 0, fields = def ? fieldsOf({ type: trigger.type, config: def.config }, team) : []
   const set = (patch: Record<string, any>, key?: string) => b.draft.edit(g => updateTrigger(g, trigger.id, t => ({ ...t, config: { ...t.config, ...patch } })), key && `${trigger.id}.${key}`)
   const someone = trigger.type !== 'schedule' || trigger.config.smartListId
   return (
-    <Frame id={trigger.id} fields={def?.config ?? []} icon={<StepIcon type={trigger.type} trigger />} menu={<TriggerMenu trigger={trigger} />} description={`Starts it ${(def?.description ?? '').replace(/^(When|On|Before|After|Only|Every)/, w => w.toLowerCase())}.`} title={<p className="truncate px-1.5 font-medium">{def?.label ?? trigger.type}</p>}>
-      {def?.config.filter(f => visible(f, trigger.config)).map(f => <ConfigInput key={f.key} field={f} config={trigger.config} set={set} at={{ triggerId: trigger.id }} />)}
+    <Frame id={trigger.id} fields={fields} icon={<StepIcon type={trigger.type} trigger />} menu={<TriggerMenu trigger={trigger} />} description={`Starts it ${(def?.description ?? '').replace(/^(When|On|Before|After|Only|Every)/, w => w.toLowerCase())}.`} title={<p className="truncate px-1.5 font-medium">{def?.label ?? trigger.type}</p>}>
+      {fields.filter(f => visible(f, trigger.config)).map(f => <ConfigInput key={f.key} field={f} config={trigger.config} set={set} at={{ triggerId: trigger.id }} />)}
       {trigger.type === 'manual' && <Button variant="outline" size="sm" onClick={b.addPeople}><UserPlus />Add people</Button>}
       {trigger.type !== 'manual' && someone && (
         <Row label="Only if" help={trigger.filters?.conditions.length ? undefined : 'Leave empty to start for everyone.'}>

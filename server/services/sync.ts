@@ -4,7 +4,7 @@ import path from 'node:path'
 import { desc } from 'drizzle-orm'
 import type { FoundCrm, Keep, Project, ProjectList, ProjectLook, SupabaseStatus } from '../../shared/sync.ts'
 import { claudeStatus } from '../ai/client.ts'
-import { db, sqlite, syncConflicts, syncFiles } from '../db/index.ts'
+import { db, sqlite, syncConflicts, syncFiles, withDeleted } from '../db/index.ts'
 import { DATA } from '../db/update.ts'
 import { changed, tabsOpen } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
@@ -92,7 +92,7 @@ async function setUpHere(token: string, ref: string): Promise<Access> {
   setSecret(RENEW, secret)
   return to
 }
-async function begin(to: Access, project: Pick<Project, 'name' | 'organization'>, keep: Keep) {
+async function begin(to: Access, project: Pick<Project, 'name' | 'organization'> & { region?: string }, keep: Keep) {
   // Coming back under a new name. The old one must not stay behind as the computer that does the work.
   const before = link()
   if (before) await rpc(to, 'sync_leave', { device: before.device })
@@ -103,7 +103,7 @@ async function begin(to: Access, project: Pick<Project, 'name' | 'organization'>
   setStandby(false)
   forgetAttempt()
   setLink({
-    ref: to.ref, name: project.name, organization: project.organization, device: randomUUID(), epoch: about.epoch, after: 0, pushNo: 0, offset: 0,
+    ref: to.ref, name: project.name, organization: project.organization, region: project.region, device: randomUUID(), epoch: about.epoch, after: 0, pushNo: 0, offset: 0,
     // With its own data it goes on working all along. With someone else's, it asks first who does the work there.
     ...(keep === 'mine' ? { phase: 'up' as const, total: 0, mine: true, alone: true } : { phase: 'down' as const, total: about.rows, mine: false, alone: false }),
   })
@@ -149,6 +149,7 @@ export async function compare(): Promise<FoundCrm | null> {
 export async function disconnect(): Promise<SupabaseStatus> {
   const l = link(), to = access()
   if (!l) return status()
+  if (process.env.CRM_HOST === 'vercel') throw new AppError('Your CRM runs at Vercel and keeps its data in this Supabase project. Bring your CRM back to your computer first, then disconnect.', { status: 409, code: 'in_use' })
   if (to && !l.apart && l.phase !== 'down') {
     // What was changed in the last seconds goes along, if Supabase answers.
     if (l.phase === 'live' && !live.trouble) await Promise.race([syncNow().catch(() => {}), new Promise(resolve => setTimeout(resolve, 8_000).unref())])
@@ -178,6 +179,9 @@ export async function workOnThis(yes: boolean): Promise<SupabaseStatus> {
 export async function syncByHand(): Promise<SupabaseStatus> { live.misses = live.failedAt = 0; await syncNow().catch(err => console.error('[supabase]', err)); return status() }
 
 // ---- How it is going ----
+
+/** Whether nothing that other computers changed is missing here. */
+export const inStep = () => !link() || Date.now() - (live.lastSyncAt ?? 0) < 5 * 60_000
 
 function problem(): SupabaseStatus['problem'] {
   const l = link()
@@ -239,7 +243,7 @@ export function status(): SupabaseStatus {
     progress: l?.phase === 'up' ? { done: Math.max(0, l.total - left), total: l.total } : l?.phase === 'down' ? { done: Math.min(live.arrived, l.total), total: l.total } : null,
     update: updating(), lastSyncAt: live.lastSyncAt, waiting: left, offline: live.trouble === 'offline', problem: problem(),
     refused: held.map(h => {
-      const t = tableOf.get(h.tbl), row = t && sqlite.prepare(`select * from "${t.name}" where ${t.pk.map(c => `"${c}" = @${c}`).join(' and ')}`).get(partsOf(t, h.pk)) as Wire | undefined
+      const t = tableOf.get(h.tbl), row = t && withDeleted(() => sqlite.prepare(`select * from "${t.name}" where ${t.pk.map(c => `"${c}" = @${c}`).join(' and ')}`).get(partsOf(t, h.pk))) as Wire | undefined
       return { table: kindOf(h.tbl), name: row ? nameOf(row) : '', error: h.error }
     }),
     files: l ? { waiting: filesWaiting(), tooBig: filesTooBig() } : { waiting: 0, tooBig: [] },

@@ -8,7 +8,7 @@ import type { WorkflowDraft } from '@shared/ai'
 import type { ModelChoice } from '@shared/models'
 import type { SettingsPatch, Workflow, WorkflowGraph } from '@shared/types'
 import type { WorkflowSummary } from '@shared/views'
-import { WORKFLOW_TEMPLATES, type WorkflowTemplate } from '@shared/workflow-templates'
+import { TEAM_TEMPLATES, WORKFLOW_TEMPLATES, type WorkflowTemplate } from '@shared/workflow-templates'
 import { fromEmails, triggerDef } from '@shared/workflows'
 import { Page } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
@@ -25,6 +25,7 @@ import { iconOf } from '@/features/workflows/icons'
 import { TriggerPicker, triggerFor } from '@/features/workflows/picker'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api, showError } from '@/lib/api'
+import { useTeam } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
 type Create = { name: string; description?: string; graph?: WorkflowGraph; settings?: SettingsPatch; list?: true }
@@ -36,7 +37,7 @@ const oneEmail = (): Create => ({ name: NEW, list: true, graph: { triggers: [], 
 /** A new automation: describe it, a list of people, something happens, or a ready-made one. `?file=` and `?contacts=1` bring people along, the ids of the contacts come in the history state. */
 export default function NewAutomationPage() {
   const navigate = useNavigate(), { state } = useLocation(), [params] = useSearchParams(), fileId = params.get('file') ?? undefined, contactIds: string[] | undefined = params.get('contacts') ? state?.contactIds : undefined, bring = !!fileId || !!contactIds?.length
-  const [picking, setPicking] = useState(false), [more, setMore] = useState(false), [made, setMade] = useState<{ id: string; to: () => void } | null>(null), here = useRef(true)
+  const [picking, setPicking] = useState(false), [more, setMore] = useState(false), [made, setMade] = useState<{ id: string; to: () => void } | null>(null), here = useRef(true), team = useTeam().length > 0
   useEffect(() => { here.current = true; return () => { here.current = false } }, [])
 
   const create = async (input: Create, { at, notes }: Next = {}) => {
@@ -50,11 +51,11 @@ export default function NewAutomationPage() {
   const begin = (input: Create, next?: Next) => { if (!start.isPending) start.mutate({ input, next }) }
   const onTrigger = (type: string) => { const t = triggerFor(type); setPicking(false); begin({ name: NEW, graph: { triggers: [t], steps: [] } }, triggerDef(t.type)!.config.length ? { at: t.id } : {}) }
   const use = ({ name, description, graph, settings, list }: WorkflowTemplate) => begin({ name, description, graph, settings, list })
-  const cards = (some: WorkflowTemplate[]) => <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">{some.map(t => <Ready key={t.key} template={t} disabled={start.isPending} onClick={() => use(t)} />)}</div>
+  const cards = (some: WorkflowTemplate[]) => <div className="cols-64 gap-3">{some.map(t => <Ready key={t.key} template={t} disabled={start.isPending} onClick={() => use(t)} />)}</div>
 
   return (
     <Page title={NEW} back={{ to: '/workflows', label: 'Automations' }}>
-      <div className="mx-auto max-w-3xl space-y-8 pb-10 md:pt-4">
+      <div className="space-y-8 pb-10">
         {bring && <Brought fileId={fileId} contactIds={contactIds} />}
         <Describe bring={bring} onDraft={({ name, graph, settings, list, notes }) => create({ name, graph, settings, ...(list && { list }) }, { notes: notes || `Read through it${list && !bring ? ', add people' : ''}, then turn it on.` })} />
         <section aria-labelledby="new-starts">
@@ -67,7 +68,7 @@ export default function NewAutomationPage() {
         </section>
         <section aria-labelledby="new-ready" className="space-y-3">
           <h2 id="new-ready" className="text-[15px] font-semibold tracking-tight">Start from one that works</h2>
-          {cards(WORKFLOW_TEMPLATES.filter(t => !t.more))}
+          {cards([...(team ? TEAM_TEMPLATES : []), ...WORKFLOW_TEMPLATES.filter(t => !t.more)])}
           {more ? cards(WORKFLOW_TEMPLATES.filter(t => t.more)) : <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" aria-expanded={false} onClick={() => setMore(true)}>Show more</Button>}
         </section>
       </div>
@@ -88,7 +89,7 @@ function Describe({ bring, onDraft }: { /** The people are picked already. */ br
   const write = useMutation({ mutationFn: async (model: ModelChoice) => onDraft(await api.post<WorkflowDraft>('/ai/workflow-draft', { model, prompt: `${text.trim()}${bring ? '\n\n(The people are picked already and are added right after this. It is for them, so do not tell the owner to add anyone.)' : ''}` })), onError: () => {} })
   const submit = () => { if (text.trim() && !write.isPending) write.mutate(model) }
   return (
-    <form onSubmit={e => { e.preventDefault(); submit() }}>
+    <form className="max-w-5xl" onSubmit={e => { e.preventDefault(); submit() }}>
       <div className="mb-2 flex items-baseline justify-between gap-3"><label htmlFor="new-say" className="text-lg font-semibold tracking-tight">Describe it</label>{write.isPending ? <p role="status" className="text-[13px] text-muted-foreground">About half a minute</p> : connected && <ModelPicker look="quiet" value={model} onChange={setModel} use="words" className="-my-1.5 -mr-2" />}</div>
       {connected === false ? <AiNotice problem={NOT_CONNECTED} use="build an automation from a sentence" className="rounded-xl border p-3 pl-4" /> : (
         <div className="flex items-start gap-2 rounded-xl border p-3 transition-colors focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/40">

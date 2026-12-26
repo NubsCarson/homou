@@ -65,7 +65,8 @@ export class FakeSupabase {
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse) {
     const chunks: Buffer[] = []
-    for await (const c of req) chunks.push(c as Buffer)
+    // Whoever asked may be gone in the middle of it.
+    try { for await (const c of req) chunks.push(c as Buffer) } catch { return }
     const raw = Buffer.concat(chunks), path = req.url!, call = { method: req.method!, path, headers: req.headers, body: raw.toString('utf8') }
     this.calls.push(call)
     const send = (status: number, value?: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(value === undefined ? undefined : JSON.stringify(value)) }
@@ -147,10 +148,29 @@ export class FakeSupabase {
       return { status: code === '42501' ? (role === 'anon' ? 401 : 403) : code.startsWith('22') ? 400 : code.startsWith('23') ? 409 : code === '3F000' || code === '42P01' ? 404 : code === '57014' ? 500 : 400, value: { code, message } }
     }
   }
+  others = new Map<string, Map<string, Buffer>>()
+  private other(p: Project, bucket: string, method: string, name: string | undefined, headers: http.IncomingHttpHeaders, raw: Buffer): { status: number; value?: unknown } {
+    const key = `${p.ref}/${bucket}`, all = this.others.get(key) ?? this.others.set(key, new Map()).get(key)!
+    if (method === 'DELETE') { for (const n of JSON.parse(raw.toString()).prefixes) all.delete(n); return { status: 200, value: [] } }
+    if (method === 'GET') { const o = all.get(name!); return o ? { status: 200, value: o } : { status: 400, value: { statusCode: '404', error: 'not_found', message: 'Object not found' } } }
+    if (!name) { const { prefix, offset, limit } = JSON.parse(raw.toString()); return { status: 200, value: [...all.keys()].filter(n => n.startsWith(`${prefix}/`)).sort().slice(offset, offset + limit).map(n => ({ name: n.slice(prefix.length + 1) })) } }
+    if (raw.length > this.maxFile) return { status: 400, value: { statusCode: '413', error: 'Payload too large', message: 'The object exceeded the maximum allowed size' } }
+    if (all.has(name) && headers['x-upsert'] !== 'true') return { status: 400, value: { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' } }
+    all.set(name, raw)
+    return { status: 200, value: { Key: `${bucket}/${name}` } }
+  }
   private async storage(p: Project, role: string, method: string, rest: string, headers: http.IncomingHttpHeaders, raw: Buffer): Promise<{ status: number; value?: unknown }> {
     if (role !== 'service_role') return { status: 400, value: { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' } }
+    if (rest === 'bucket') {
+      const { id } = JSON.parse(raw.toString())
+      if ((await p.db.query('select 1 from storage.buckets where id = $1', [id])).rows.length) return { status: 400, value: { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' } }
+      await p.db.query('insert into storage.buckets (id, name) values ($1, $1)', [id])
+      return { status: 200, value: { name: id } }
+    }
     const [, bucket, name] = /^object\/(?:list\/)?([\w-]+)(?:\/(.+))?$/.exec(rest) ?? []
     if (!(await p.db.query('select 1 from storage.buckets where id = $1', [bucket])).rows.length) return { status: 400, value: { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' } }
+    // The one the tests look into keeps its plain names. A folder of another one shows what is in it, without the name of the folder.
+    if (bucket !== 'crm-files') return this.other(p, bucket, method, name && decodeURIComponent(name), headers, raw)
     if (rest.startsWith('object/list/')) { const { offset, limit } = JSON.parse(raw.toString()); return { status: 200, value: [...p.objects].sort(([a], [b]) => (a < b ? -1 : 1)).slice(offset, offset + limit).map(([name, o]) => ({ name, created_at: new Date(o.at).toISOString(), metadata: { size: o.data.length } })) } }
     if (method === 'DELETE') { for (const n of JSON.parse(raw.toString()).prefixes) p.objects.delete(n); return { status: 200, value: [] } }
     if (method === 'GET') { const o = p.objects.get(decodeURIComponent(name)); return o ? { status: 200, value: o.data } : { status: 400, value: { statusCode: '404', error: 'not_found', message: 'Object not found' } } }

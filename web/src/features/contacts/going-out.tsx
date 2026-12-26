@@ -2,13 +2,15 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Pause, Play, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ManyView } from '@shared/views'
+import { PersonName } from '@/components/app/person'
 import { useConfirm } from '@/components/app/confirm'
 import { Button } from '@/components/ui/button'
+import { useMay } from '@/features/records/assign'
 import { api } from '@/lib/api'
 import { dateTime, plural } from '@/lib/format'
 
 /** Texts and emails to many people that are still going out. */
-export const useGoingOut = () => useQuery({ queryKey: ['messages', 'going'], queryFn: () => api.get<ManyView[]>('/contacts/message/going') }).data ?? []
+export function useGoingOut() { const may = useMay(); return useQuery({ queryKey: ['messages', 'going'], queryFn: () => api.get<ManyView[]>('/contacts/message/going'), enabled: may('bulk') }).data ?? [] }
 
 /** How far one of them is, with a way to pause or stop it. */
 export function GoingOut({ many: m }: { many: ManyView }) {
@@ -30,6 +32,7 @@ export function GoingOut({ many: m }: { many: ManyView }) {
         {m.stuck && <p className="text-pretty text-warning">{m.why?.replace(/\.?( and try again| Try again in a minute)?\.?$/, '.')} The CRM tries again every minute, and nobody is left out.</p>}
         <p className="truncate text-muted-foreground">{m.text}</p>
       </div>
+      <PersonName id={m.memberId} />
       <Button variant="outline" size="xs" disabled={change.isPending} onClick={() => change.mutate(m.paused ? 'go' : 'pause')}>{m.paused ? <><Play />Go on</> : <><Pause />Pause</>}</Button>
       <Button variant="ghost" size="xs" disabled={change.isPending} onClick={() => void stop()}>Stop</Button>
     </div>

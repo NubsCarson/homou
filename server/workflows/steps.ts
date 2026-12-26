@@ -2,8 +2,10 @@ import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, or, sql
 import { format } from 'date-fns'
 import { z } from 'zod'
 import { resultId } from '../../shared/calls.ts'
-import { getPath, matches } from '../../shared/conditions.ts'
+import { getPath } from '../../shared/conditions.ts'
+import { waitsForMeet } from '../../shared/booking.ts'
 import { lookUp, needOfTag, needText, NEEDS, type NeedKey, type UseKey } from '../../shared/needs.ts'
+import type { Give, SendAs, Speaker, Who } from '../../shared/team.ts'
 import type { AiRun, ConditionGroup, WaitFor, Workflow, WorkflowGraph, WorkflowRun, WorkflowSettings, WorkflowStep } from '../../shared/types.ts'
 import { ANY_VALUE, durationMs, emailsAList, resultsOf, stepDef, type Duration, type ExtractField, type FieldValue, type KeyValue } from '../../shared/workflows.ts'
 import { runAgent } from '../ai/agents.ts'
@@ -11,28 +13,35 @@ import { requestApproval } from '../ai/approvals.ts'
 import { aiInTrouble, aiSettings, askJson, askText, assertReady, claudeReady } from '../ai/client.ts'
 import { describeContact } from '../ai/context.ts'
 import { agents, aiRuns, approvals, appointments, calls, conversations, db, files, messages, opportunities, stages, tags, tasks, workflowPeople, workflowRuns } from '../db/index.ts'
+import { emit } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { missingTags, render } from '../lib/merge.ts'
 import { formatPhone, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
 import { undoWindow } from '../lib/undo.ts'
 import { WAITING } from '../providers/google.ts'
+import { homeCalendar } from '../providers/google-calendar.ts'
 import { notify } from '../services/activity.ts'
+import { assign, follow, followersOf, unfollow } from '../services/assign.ts'
 import { bookingLinks } from '../services/booking.ts'
 import { dayEnd, hasTime, listResults, resultHeld, sayResult } from '../services/call-results.ts'
 import { bookAppointment, changeHeld, findAppointment, freeSlots, getCalendar, listAppointments, listCalendars, updateAppointment } from '../services/calendars.ts'
 import { heldBack } from '../services/consent.ts'
-import { inWords } from '../services/context.ts'
-import { createContact, deleteContacts, findByAddress, findContact, setDnd } from '../services/contacts.ts'
+import { buildContext, inWords } from '../services/context.ts'
+import { createContact, DELETED_THEM, findByAddress, findContact, setDnd } from '../services/contacts.ts'
 import { ensureConversation, getMessage, updateConversation } from '../services/conversations.ts'
 import { listValues, updateValue } from '../services/fields.ts'
+import { alone, memberOf, nameOf, who as whom } from '../services/members.ts'
 import { sendMessage } from '../services/messages.ts'
 import { isThere } from '../services/needs.ts'
 import { BLOCKED, blockedAs } from '../services/never-email.ts'
 import { createOpportunity, findOpportunity, getPipeline, listOpportunities, updateOpportunity } from '../services/opportunities.ts'
 import { checkNumbers } from '../services/phone-numbers.ts'
+import { speakerFor } from '../services/speaker.ts'
 import { addTag, listTags, removeTag } from '../services/tags.ts'
 import { createNote, createTask } from '../services/tasks.ts'
+import { nextPerson } from '../services/turns.ts'
+import { anybody, comeBack, deleteContacts } from '../services/trash.ts'
 import { switchedOff } from './boxes.ts'
 import { copies, emailStep, gotAlready, heldBy, messageId, writtenBefore } from './email.ts'
 import { enrollAs, stopRuns, type Turn } from './engine.ts'
@@ -41,6 +50,7 @@ import { isAhead, locate } from './graph.ts'
 import { admission, endPerson, stillIn } from './people.ts'
 import { DAY, dueAfter, HOUR, MINUTE, opening, PRACTICE_DAY } from './plan.ts'
 import { alertOnce, clearAlert, dealOf, findPerson, getWorkflow, stepName, type Vars } from './runs.ts'
+import { answerSince, give, holds, names, personFor, toldAbout, yesOf } from './team.ts'
 import { rawValue, renderHtml, renderPrompt, toNumber } from './text.ts'
 import { clockTime, local, nextBirthday, nextClock, nextOpening, savedDate, sayDuration, sayWhen, shift } from './time.ts'
 import { callWebhook, REPEATABLE } from './webhook.ts'
@@ -124,6 +134,12 @@ export function waitsFor(c: Visit, blank: string[]): Outcome | Hold | null {
   const waits = blank.flatMap((tag): string[] => { const need = needOfTag(tag); return need && !isSetUp(need) ? [need] : tag.startsWith('booking.') && !isSetUp(tag) && (!c.paced || pageOf(tag)) ? [tag] : [] })[0]
   return waits ? untilSetUp(c, waits) : null
 }
+/** A message right after booking would be faster than Google with the link to join. It waits for it, two minutes at most. */
+export function waitsForLink(c: Visit, texts: (string | undefined)[]): Hold | null {
+  const visit = findAppointment(c.run.appointmentId), since: number = c.state.linkSince ?? c.now
+  if (c.practice || c.test || !visit || !waitsForMeet(visit.location) || !homeCalendar(visit.assignedId) || findContact(c.run.contactId)?.sample || c.now - since > 2 * MINUTE || !texts.some(t => /\{\{\s*appointment\.meeting_location\b/.test(t ?? ''))) return null
+  return { until: c.now + 3_000, what: 'for the Google Meet link', state: { ...c.state, linkSince: since } }
+}
 /** Refused because the account it goes through is not connected at all. When it is, something else is wrong, and waiting would not help. */
 export const notThere = (err: unknown, through: 'texts' | 'email') => err instanceof AppError && err.code === 'not_connected' && typeof err.data === 'string' && !isSetUp(through)
 
@@ -144,6 +160,19 @@ export function outOfHours(c: Visit): Outcome | Hold | null {
   // Held until then, a reminder would arrive after the appointment has begun.
   if (visit && isOn(visit) && visit.startAt > c.now && visit.startAt <= from) return skip('the appointment starts before messages may go out again')
   return { until: from, what: `until ${sayWhen(from)}, when messages may go out`, state: { ...c.state, aiOff: false, label: undefined, visit: isOn(visit) } }
+}
+
+/** Whom it asks before it sends. Undefined while you work alone. */
+export const asks = (c: Visit) => personFor(c.w, idsOf(c), c.config.askWho) ?? undefined
+/**
+ * Who a text goes out from, when it is told to send as a person of the team. Null, or nobody in it: the usual way. What waits for a yes keeps the person and the number it
+ * was asked with, whoever has the contact by then.
+ */
+function speaks(c: Visit): { skip: string } | Pick<Speaker, 'memberId' | 'number' | 'note'> | null {
+  const as: SendAs | undefined = c.config.sendAs
+  if (!as || as.kind === 'usual' || alone()) return null
+  const s = speakerFor({ contactId: c.run.contactId, channel: 'sms', as })
+  return 'nothing' in s ? null : 'skip' in s ? { skip: s.skip.replace(/, so .*$/, '').replace(/^Nobody/, 'nobody') } : s
 }
 
 /** The number they gave when they booked is somebody else's here, and stays there. */
@@ -176,24 +205,29 @@ function message(visit: Visit, channel: 'sms' | 'email'): Plan {
   const before = email ? writtenBefore(c, [config.subject, config.html]) : null
   if (before && ('detail' in before || 'what' in before)) return before
 
-  const waits = waitsFor(c, [config.body, config.subject, config.html].flatMap(t => missingTags(t ?? '', ctx)))
+  const speaker = channel === 'sms' ? speaks(c) : null, memberId = speaker && 'memberId' in speaker ? speaker.memberId : null
+  if (speaker && 'skip' in speaker) return skip(speaker.skip)
+  // "You" in it is whoever it comes from.
+  const own = memberId ? { ...ctx, user: buildContext({}, memberId).user } : ctx
+  const waits = waitsFor(c, [config.body, config.subject, config.html].flatMap(t => missingTags(t ?? '', own))) ?? waitsForLink(c, [config.body, config.subject, config.html])
   if (waits) return waits
   assertFilled(c, config.body, config.subject, config.html)
-  const said = { ...c, ctx: inWords(ctx) }
+  const said = { ...c, ctx: inWords(own) }
   const body = channel === 'sms' ? text(said, config.body) : '', html = channel === 'email' ? renderHtml(config.html, said.ctx) : undefined
   const subject = text(said, config.subject).replace(/\s+/g, ' '), cc = email ? copies(c, findContact(run.contactId)!, text(c, config.cc)) : text(c, config.cc) || undefined
   if (channel === 'sms' ? !body : !html!.replace(/<[^>]+>|&nbsp;/g, '').trim() && !/<img/i.test(html!)) throw new AppError('The message is empty once its merge tags are filled in')
   const shown = channel === 'sms' ? body : `${subject}\n\n${plain(html!)}`
   const fileIds = attached(c)
-  const args = { contactId: run.contactId!, fileIds, ...(channel === 'sms' ? { body, ...(offer && { offer }), ...(config.fromNumbers?.length && { fromNumbers: config.fromNumbers }) } : { subject, body: '', html, cc, ...(config.mailboxId && { mailboxId: config.mailboxId }), ...(TRACKED[config.track] && { origin: TRACKED[config.track] }) }) }
+  const args = { contactId: run.contactId!, fileIds, ...(channel === 'sms' ? { body, ...(offer && { offer }), ...(memberId ? { as: { kind: 'member', id: memberId, otherwise: 'usual' } satisfies SendAs, ...(speaker!.number && { fromNumbers: [speaker!.number] }) } : config.fromNumbers?.length && { fromNumbers: config.fromNumbers }) } : { subject, body: '', html, cc, ...(config.mailboxId && { mailboxId: config.mailboxId }), ...(TRACKED[config.track] && { origin: TRACKED[config.track] }) }) }
   const output = channel === 'sms' ? { body } : { subject }
-  if (channel === 'sms') checkNumbers(config.fromNumbers)
+  if (channel === 'sms' && !memberId) checkNumbers(config.fromNumbers)
+  const note = speaker?.note ? `. ${speaker.note}` : ''
 
   if (config.approve && !c.practice) return {
-    would: `ask you before sending this ${words.what}: ${shown}`, output,
+    would: `ask ${alone() ? 'you' : nameOf(asks(c)!)} before sending this ${words.what}: ${shown}`, output,
     act: () => {
-      const approval = requestApproval({ tool: channel === 'sms' ? 'send_sms' : 'send_email', args, title: `${channel === 'sms' ? 'Text' : 'Email'} ${ctx.contact.name}: ${short(channel === 'sms' ? body : subject)}`, contactId: run.contactId })
-      return { until: null, what: `for your yes before sending: ${short(shown)}`, state: { approvalId: approval.id } }
+      const approval = requestApproval({ askedId: asks(c), tool: channel === 'sms' ? 'send_sms' : 'send_email', args, title: `${channel === 'sms' ? 'Text' : 'Email'} ${ctx.contact.name}: ${short(channel === 'sms' ? body : subject)}`, contactId: run.contactId })
+      return { until: null, what: `for ${yesOf(approval.askedId)} before sending: ${short(shown)}`, state: { approvalId: approval.id, askedId: approval.askedId } }
     },
   }
   return {
@@ -204,7 +238,7 @@ function message(visit: Visit, channel: 'sms' | 'email'): Plan {
       if (sent instanceof AppError) return sent.code === 'not_registered' ? skip(sent.message) : untilSetUp(c, through)
       if (goesLater(sent.error)) return { detail: `${LATER}: ${shown}`, output, vars: { sentAt: sent.createdAt } }
       if (sent.status === 'failed') throw new AppError(sent.error ?? 'It could not be sent')
-      return { detail: `Sent ${words.what}: ${shown}${sent.simulated ? ' (practice, not really sent)' : ''}`, output, vars: { sentAt: sent.createdAt } }
+      return { detail: `Sent ${words.what}${memberId ? ` as ${nameOf(memberId)}` : ''}: ${shown}${sent.simulated ? ' (practice, not really sent)' : ''}${note}`, output, vars: { sentAt: sent.createdAt } }
     },
   }
 }
@@ -224,13 +258,13 @@ export function afterApproval(c: Visit, channel: 'sms' | 'email'): Outcome | Hol
   if (!asked) return skip('the question about sending it was removed')
   const args = asked.args as { body: string; subject?: string; html?: string }
   const shown = channel === 'sms' ? args.body : args.subject ?? ''
-  if (asked.status === 'pending' || (asked.status === 'approved' && asked.result == null && c.now - (asked.decidedAt ?? 0) < 5 * MINUTE)) return { until: null, what: `for your yes before sending: ${short(shown)}`, state: c.state }
-  if (asked.status === 'denied') return skip(`you said no to this ${what}`)
+  if (asked.status === 'pending' || (asked.status === 'approved' && asked.result == null && c.now - (asked.decidedAt ?? 0) < 5 * MINUTE)) return { until: null, what: `for ${yesOf(asked.askedId)} before sending: ${short(shown)}`, state: c.state }
+  if (asked.status === 'denied') return skip(`${alone() ? 'you' : nameOf(asked.decidedId ?? asked.askedId)} said no to this ${what}`)
   if (asked.status === 'expired') return skip(`nobody said yes to this ${what} in time`)
   const later = goesLater(asked.result)
   if (asked.status === 'failed' && !later) throw new AppError(asked.result ?? 'It could not be sent')
   if (asked.result == null) throw new AppError(MAYBE_SENT)
-  return { detail: later ? `${LATER}: ${shown}` : `Sent ${what} after your yes: ${shown}`, output: channel === 'sms' ? { body: args.body } : { subject: args.subject }, vars: { sentAt: asked.decidedAt ?? c.now } }
+  return { detail: later ? `${LATER}: ${shown}` : `Sent ${what} after ${alone() ? 'your' : `${nameOf(asked.decidedId ?? asked.askedId)}'s`} yes: ${shown}`, output: channel === 'sms' ? { body: args.body } : { subject: args.subject }, vars: { sentAt: asked.decidedAt ?? c.now } }
 }
 export const MAYBE_SENT = 'The CRM closed while this was going out, so it may have been sent. Check before you try again.'
 
@@ -356,9 +390,9 @@ const stageOf = (pipelineId: string, stageId: string) => {
 
 // ---- Goals ----
 
-type GoalConfig = { event: 'replied' | 'booked' | 'tag' | 'won' | 'stage'; tagIds?: string[]; stageId?: string; otherwise?: 'wait' | 'continue' | 'end' }
+type GoalConfig = { event: 'answered' | 'replied' | 'booked' | 'tag' | 'won' | 'stage'; tagIds?: string[]; stageId?: string; otherwise?: 'wait' | 'continue' | 'end' }
 const goalText = (c: Visit) => ({
-  replied: 'they reply', booked: 'they book an appointment', won: 'an opportunity is won', stage: 'an opportunity reaches the stage',
+  answered: 'a teammate answers', replied: 'they reply', booked: 'they book an appointment', won: 'an opportunity is won', stage: 'an opportunity reaches the stage',
   tag: `they get the tag ${listTags().filter(t => c.config.tagIds?.includes(t.id)).map(t => t.name).join(' or ')}`,
 })[(c.config as GoalConfig).event]
 const newestReply = (contactId: string, since: number, channel?: string) => db.select().from(messages).where(and(eq(messages.contactId, contactId), eq(messages.direction, 'in'), channel && channel !== ANY_VALUE ? eq(messages.channel, channel as 'sms') : inArray(messages.channel, ['sms', 'email']), gt(messages.createdAt, since))).orderBy(desc(messages.createdAt)).limit(1).get()
@@ -366,6 +400,7 @@ function goalReached({ run, config }: Visit) {
   const goal = config as GoalConfig, contactId = run.contactId!, deal = dealOf(run)
   const theirs = deal ? eq(opportunities.id, deal) : eq(opportunities.contactId, contactId)
   switch (goal.event) {
+    case 'answered': return !!answerSince(contactId, run.createdAt)
     case 'replied': return !!newestReply(contactId, run.createdAt)
     case 'booked': return listAppointments({ contactId, upcoming: true }).length > 0 || !!db.select({ id: appointments.id }).from(appointments).where(and(eq(appointments.contactId, contactId), gte(appointments.createdAt, run.createdAt), sql`${appointments.status} not in ('cancelled', 'invalid')`)).get()
     case 'tag': return findContact(contactId)!.tags.some(t => goal.tagIds?.includes(t.id))
@@ -432,7 +467,16 @@ function waitStep(c: Visit): Plan {
   if (before && now >= moment) return passed(c, `${about} had already started when the CRM was back`, config.ifPassed === 'end' ? 'end' : 'skip')
   return { detail: `Waited until ${sayWhen(until, now)}`, vars: { mute: false } }
 }
+/** The other way round: for a teammate to get back to them by hand. */
+function waitTeammate(c: Visit): Plan {
+  const { config, now, state, run } = c, since: number = state.since ?? now, from: number = state.from ?? now, until = waitEnd(c, from, config.timeout)
+  const said = c.test ? undefined : answerSince(run.contactId!, since, config.channel)
+  if (said) return { detail: `${nameOf(said.memberId)} ${said.channel === 'call' ? 'called' : `answered: ${short(said.body)}`}`, branch: 'replied', output: { body: said.channel === 'call' ? '' : said.body }, vars: { mute: false } }
+  if (now >= until) return { detail: `Nobody answered in ${sayDuration(config.timeout)}`, branch: 'timeout', vars: { mute: false } }
+  return { until, what: `for a teammate to answer until ${sayWhen(until)}`, state: { teammate: true, since, from, until }, testBranch: 'timeout' }
+}
 function waitReply(c: Visit): Plan {
+  if (c.config.from === 'teammate') return waitTeammate(c)
   const { config, now, state, vars, run } = c
   const since: number = state.since ?? Math.max(vars.sentAt ?? now, vars.seen ?? 0), from: number = state.from ?? now, until: number = state.until != null && state.from == null ? state.until : waitEnd(c, from, config.timeout)
   const reply = c.test ? undefined : newestReply(run.contactId!, since, config.channel)
@@ -471,7 +515,7 @@ function waitUntil(c: Visit): Plan {
   const ctx = reply ? { ...c.ctx, message: { id: reply.id, body: reply.body, subject: reply.subject, channel: reply.channel } } : c.ctx
   // What they wrote was what it waited for, so it does not count against them any more.
   const used = reply && (config.filters as ConditionGroup).conditions.some(f => f.field.startsWith('message.'))
-  if (matches(ctx, config.filters)) return { detail: 'It became true', branch: 'met', vars: { mute: false, ...(reply && { messageId: reply.id }), ...(used && { seen: reply.createdAt }) } }
+  if (holds(c.w, ctx, config.filters)) return { detail: 'It became true', branch: 'met', vars: { mute: false, ...(reply && { messageId: reply.id }), ...(used && { seen: reply.createdAt }) } }
   if (now >= until) return { detail: `Not true after ${sayDuration(config.timeout)}`, branch: 'timeout', vars: { mute: false } }
   return { until, for: { type: 'conditions', filters: config.filters as ConditionGroup }, what: `for the conditions to be true, until ${sayWhen(until)}`, state: { since, until }, testBranch: 'timeout' }
 }
@@ -550,6 +594,13 @@ export const cannotRepeat = (step: WorkflowStep) => step.type === 'ai_agent' || 
 // ---- The list ----
 
 const tagNames = (ids: string[]) => { const all = listTags(); const found = ids.map(id => all.find(t => t.id === id)).filter(t => t != null); if (!found.length) throw new AppError('The tag it uses was deleted. Pick another one in this step.'); return found }
+/** A line in the bell of everybody it is for, and by email for whoever wants to be told of it that way. */
+function tell(c: Visit, title: string, body: string): Plan {
+  const { run, config } = c, { meant, told } = toldAbout(c.w, idsOf(c), config.to), who = told.length ? names(told) : 'the admins'
+  // Whoever does not see the contact hears nothing. It must not get lost because of that.
+  const why = told.length ? '' : meant.length ? `. ${names(meant)} ${meant.length > 1 ? 'do' : 'does'} not see this contact` : '. Nobody it is for is here'
+  return { would: `notify ${who}: ${title}${body ? `. ${body}` : ''}`, act: () => { notify(title, { to: told.length ? told : { kind: 'admins' }, kind: config.mail ? 'mention' : 'message', ...(!config.mail && { mail: false as const }), about: run.contactId, body: body || undefined, link: run.contactId ? `/contacts/${run.contactId}` : `/workflows/${run.workflowId}` }); return { detail: `Notified ${who}: ${title}${why}` } } }
+}
 const quoted = (names: string[]) => names.map(n => `"${n}"`).join(', ')
 const sayField = (path: string) => writableFields().get(path)?.label ?? path
 
@@ -558,14 +609,16 @@ export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
   send_email: c => (c.config.thread || c.paced || c.settings.email ? emailStep(c) : message(c, 'email')),
   notify_me: c => {
     const title = text(c, c.config.title), body = text(c, c.config.body)
+    if (!alone()) return tell(c, title, body)
     return { would: `notify you: ${title}${body ? `. ${body}` : ''}`, act: () => { notify(title, { body: body || undefined, link: c.run.contactId ? `/contacts/${c.run.contactId}` : `/workflows/${c.run.workflowId}` }); return { detail: `Notified you: ${title}` } } }
   },
   add_comment: visit => {
     const c = resumed(visit), waits = waitsFor(c, missingTags(c.config.body ?? '', c.ctx))
     if (waits) return waits
     assertFilled(c, c.config.body)
-    const body = text(c, c.config.body)
-    return { would: `add this comment: ${body}`, send: async id => { await sendMessage({ id, contactId: c.run.contactId!, channel: 'comment', body }); return { detail: `Commented: ${body}` } } }
+    const { meant, told } = alone() || !c.config.names ? { meant: [], told: [] } : toldAbout(c.w, idsOf(c), c.config.names), body = [...told.map(id => `@${nameOf(id)}`), text(c, c.config.body)].join(' ')
+    const why = !c.config.names || told.length ? '' : meant.length ? `. ${names(meant)} ${meant.length > 1 ? 'do' : 'does'} not see this contact, so nobody is named` : '. Nobody it names is here'
+    return { would: `add this comment: ${body}`, send: async id => { await sendMessage({ id, contactId: c.run.contactId!, channel: 'comment', body, mentionIds: told }); return { detail: `Commented: ${body}${why}` } } }
   },
   update_conversation: c => {
     const [patch, does, did] = ({
@@ -610,7 +663,11 @@ export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
     if (found) return { detail: `Found ${found.name}`, output: { id: found.id, name: found.name }, ...move(found.id) }
     return {
       would: `add ${name || email || phone} as a new contact`, output: { id: 'new', name: name || email || phone },
-      act: () => { const added = createContact({ email: email || undefined, phone: phone || undefined, name: name || undefined, source: 'Automation' }); return { detail: `Added ${added.name}`, output: { id: added.id, name: added.name }, ...move(added.id) } },
+      act: () => {
+        const gone = (email && anybody({ email })) || (phone && anybody({ phone }))
+        const added = gone ? comeBack(gone.id, 'An automation was about to add them again') : createContact({ email: email || undefined, phone: phone || undefined, name: name || undefined, source: 'Automation' })
+        return { detail: gone ? `Brought back ${added.name}, who was deleted` : `Added ${added.name}`, output: { id: added.id, name: added.name }, ...move(added.id) }
+      },
     }
   },
   add_note: c => { const body = text(c, c.config.body); return { would: `add this note: ${body}`, act: () => { createNote({ contactId: c.run.contactId, opportunityId: c.run.opportunityId, body }); return { detail: `Added note: ${body}` } } } },
@@ -620,12 +677,13 @@ export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
     const dueAt = by && ['days', 'weeks'].includes(config.due.unit) && (config.type === 'call' || !config.due.amount) ? dayEnd(by) : by
     // One call to somebody is enough, however many automations ask for it. One that is planned for later than this is another call.
     const listed = config.type === 'call' && c.run.contactId && !c.test ? db.select({ title: tasks.title, dueAt: tasks.dueAt }).from(tasks).where(and(eq(tasks.type, 'call'), eq(tasks.contactId, c.run.contactId), isNull(tasks.completedAt))).all().find(t => !t.dueAt || !dueAt || t.dueAt <= dueAt) : undefined
-    if (listed) return skip(`${firstName(c)} is on your list of calls already, with "${listed.title}"`)
+    if (listed) return skip(`${firstName(c)} is on ${alone() ? 'your' : 'a'} list of calls already, with "${listed.title}"`)
+    const assignedId = personFor(c.w, idsOf(c), config.for) ?? undefined, forWhom = assignedId ? ` for ${nameOf(assignedId)}` : ''
     // A day without a time is a day on this computer, wherever the business is.
     const due = !dueAt ? '' : `, due ${hasTime(dueAt) ? sayWhen(dueAt) : format(dueAt, dueAt - c.now < 6 * DAY ? 'EEE' : 'EEE, MMM d')}`
     return {
-      would: `add the task "${title}"${due}`,
-      act: () => { createTask({ title, description: text(c, config.description) || null, type: config.type, priority: config.priority, dueAt, contactId: c.run.contactId, opportunityId: c.run.opportunityId }); return { detail: `Added the task "${title}"${due}` } },
+      would: `add the task "${title}"${forWhom}${due}`,
+      act: () => { createTask({ title, description: text(c, config.description) || null, type: config.type, priority: config.priority, dueAt, contactId: c.run.contactId, opportunityId: c.run.opportunityId, assignedId }); return { detail: `Added the task "${title}"${forWhom}${due}` } },
     }
   },
   set_dnd: c => {
@@ -637,14 +695,36 @@ export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
     return { would: `turn ${what} ${on ? 'off' : 'back on'} for ${firstName(c)}`, pretend: Object.fromEntries(each.map(k => [`contact.dnd_${k}`, on])), act: () => { setDnd(c.run.contactId!, dnd, `An automation turned ${what} ${on ? 'off' : 'back on'}`); return { detail: `Turned ${what} ${on ? 'off' : 'back on'}` } } }
   },
   delete_contact: c => ({
-    would: `delete ${c.ctx.contact.name} for good and end the automation`,
-    act: () => {
-      // The run would be deleted along with the contact, and with it the only trace of why.
-      db.update(workflowRuns).set({ contactId: null, opportunityId: null }).where(eq(workflowRuns.id, c.run.id)).run()
-      deleteContacts([c.run.contactId!])
-      return { detail: `Deleted ${c.ctx.contact.name}`, end: 'The contact was deleted', run: { contactId: null, opportunityId: null } }
-    },
+    would: `delete ${c.ctx.contact.name} and end the automation`,
+    act: () => { deleteContacts([c.run.contactId!]); return { detail: `Deleted ${c.ctx.contact.name}`, end: DELETED_THEM } },
   }),
+
+  assign: c => {
+    const { run, config } = c, contact = findContact(run.contactId)!, to = config.to as Give, person = memberOf(contact.assignedId), has = person && person.status !== 'left' ? person.id : null
+    if (config.onlyFree && to.kind !== 'nobody' && has) return skip(`${firstName(c)} is with ${nameOf(has)} already`)
+    const whose = to.kind === 'nobody' ? 'nobody' : to.kind === 'member' ? nameOf(to.id) : to.kind === 'shared' ? 'whoever is next' : 'the teammate it names'
+    return {
+      would: `give them to ${whose}`, output: { name: whose }, pretend: { 'contact.assigned_id': to.kind === 'member' ? to.id : to.kind === 'nobody' ? null : contact.assignedId ?? 'next' },
+      act: () => {
+        const { id, late } = give(to, `${run.workflowId}/${c.step.id}`, idsOf(c), has)
+        if (!id && to.kind !== 'nobody') return skip(to.kind === 'shared' ? 'nobody it shares out to is in the team right now' : 'whoever it is for is not in the team right now')
+        if (id === has) return skip(id ? `${firstName(c)} is with ${nameOf(id)} already` : 'nobody has them')
+        const hands = id ? { kind: 'member' as const, id } : { kind: 'nobody' as const }, deal = config.deal ? dealFor(c) : null
+        assign({ what: 'contacts', ids: [run.contactId!], to: hands })
+        // Told from here, so that it is known which automation it was, and that one does not start itself.
+        emit('contact.updated', { contactId: run.contactId, data: { fields: ['contact.assigned_id'], from: has, to: id } })
+        // Somebody else's deal stays with them.
+        if (deal?.status === 'open' && deal.assignedId !== id && (!deal.assignedId || deal.assignedId === has)) assign({ what: 'opportunities', ids: [deal.id], to: hands })
+        return id ? { detail: `Gave them to ${nameOf(id)}${late ? '. Nobody is working right now, so it went to whoever is next' : ''}`, output: { id, name: nameOf(id) } } : { detail: 'Nobody has them any more', output: { name: '' } }
+      },
+    }
+  },
+  followers: c => {
+    const { config } = c, contactId = c.run.contactId!, ids = whom(config.who as Who, idsOf(c)), there = followersOf(contactId).map(f => f.id), some = config.action === 'remove' ? there.filter(id => ids.includes(id)) : ids.filter(id => !there.includes(id) && id !== findContact(contactId)!.assignedId)
+    if (!some.length) return skip(config.action === 'remove' ? 'none of them follows this contact' : ids.length ? 'they see this contact already' : 'nobody it is for is in the team right now')
+    return config.action === 'remove' ? { would: `take ${names(some)} off the contact`, act: () => { for (const id of some) unfollow(contactId, id); return { detail: `${names(some)} ${some.length > 1 ? 'do' : 'does'} not follow them any more` } } }
+      : { would: `let ${names(some)} follow the contact`, act: () => { follow(contactId, some, 'automation'); return { detail: `${names(some)} ${some.length > 1 ? 'follow' : 'follows'} them now` } } }
+  },
 
   create_opportunity: c => {
     const { config, run } = c, { index, name: stage } = stageOf(config.pipelineId, config.stageId)
@@ -652,7 +732,7 @@ export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
     const open = config.duplicates ? undefined : listOpportunities({ contactId: run.contactId!, pipelineId: config.pipelineId, status: 'open' })[0]
     const shown = open ? open.name : name
     const pretend = { 'opportunity.name': shown, 'opportunity.stage_id': config.stageId, 'opportunity.pipeline_id': config.pipelineId, 'opportunity.stage_name': stage, 'opportunity.status': 'open', ...(valueCents != null && { 'opportunity.value': valueCents / 100 }) }
-    if (!open) return { would: `add the opportunity "${name}" in ${stage}`, output: { id: 'new' }, pretend, act: () => { const o = createOpportunity({ contactId: run.contactId, pipelineId: config.pipelineId, stageId: config.stageId, name, valueCents, source: 'Automation' }); return { detail: `Added the opportunity "${o.name}" in ${stage}`, output: { id: o.id }, run: { opportunityId: o.id } } } }
+    if (!open) return { would: `add the opportunity "${name}" in ${stage}`, output: { id: 'new' }, pretend, act: () => { const o = createOpportunity({ contactId: run.contactId, pipelineId: config.pipelineId, stageId: config.stageId, name, valueCents, source: 'Automation', ...(!alone() && { assignedId: whom(config.for ?? { kind: 'assigned' }, idsOf(c))[0] ?? null }) }); return { detail: `Added the opportunity "${o.name}" in ${stage}`, output: { id: o.id }, run: { opportunityId: o.id } } } }
     // A deal that is already further along is not pulled back.
     const forward = index > stageOf(config.pipelineId, open.stageId).index
     return {
@@ -689,9 +769,10 @@ export const HANDLERS: Record<string, (c: Visit) => Plan | Promise<Plan>> = {
   },
 
   wait: waitStep, wait_reply: waitReply, wait_call: waitCall, wait_until: waitUntil,
-  if_else: c => { const all = c.step.branches!, hit = all.slice(0, -1).find(b => matches(c.ctx, b.filters)) ?? all.at(-1)!; return { detail: `Took "${hit.name}"`, branch: hit.id } },
+  if_else: c => { const all = c.step.branches!, hit = all.slice(0, -1).find(b => holds(c.w, c.ctx, b.filters)) ?? all.at(-1)!; return { detail: `Took "${hit.name}"`, branch: hit.id } },
   split: c => {
     const all = c.step.branches!
+    if (c.config.turns && !c.test) { const id = nextPerson(`${c.w.id}/${c.step.id}`, all.map(b => ({ id: b.id, share: 1 }))), hit = all.find(b => b.id === id)!; return { detail: `Took "${hit.name}", whose turn it was`, branch: hit.id } }
     let left = Math.random() * 100
     const hit = all.find(b => (left -= b.percent ?? 0) < 0) ?? all.at(-1)!
     return { detail: `Took "${hit.name}"`, branch: hit.id }

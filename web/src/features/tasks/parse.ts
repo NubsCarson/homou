@@ -1,4 +1,5 @@
 import { addDays, addHours, addMinutes, addMonths, addWeeks, format, getHours, getMinutes, isThisYear, nextMonday, set, startOfDay, startOfWeek } from 'date-fns'
+import type { MemberLite } from '@shared/team'
 import type { Task, TaskRepeat, TaskView } from '@shared/types'
 import { dayLabel, timeLabel } from '@/lib/format'
 
@@ -123,14 +124,25 @@ export function readDue(text: string, now = new Date()) {
   return title === 'X' && dueAt ? { dueAt, repeat } : null
 }
 
+/** "@kim" is for that teammate, and goes out of the words. Only when it can be nobody else, or it stays as it was typed. */
+export function forWhom(text: string, team: Pick<MemberLite, 'id' | 'name' | 'status'>[]): { rest: string; assignedId?: string } {
+  for (const m of text.matchAll(/(?<=^|\s)@([\p{L}'’-]+)(?:\s+(\p{L}[\p{L}'’-]*))?/gu)) {
+    const first = m[1].toLowerCase(), here = team.filter(p => p.status === 'active' || p.status === 'invited').map(p => ({ id: p.id, words: p.name.toLowerCase().split(/\s+/) })), fits = here.filter(p => p.words[0] === first)
+    // Two Kims: "@kim lee" says which.
+    const full = m[2] && fits.find(p => p.words.at(-1) === m[2].toLowerCase()), found = full || (fits.length === 1 ? fits[0] : undefined)
+    if (found) return { rest: `${text.slice(0, m.index)}${text.slice(m.index + (full ? m[0].length : m[1].length + 1))}`.replace(/\s+/g, ' ').trim(), assignedId: found.id }
+  }
+  return { rest: text }
+}
+
 /** What a new task is made of, apart from its words. */
-export type Filled = Partial<Pick<TaskView, 'contactId' | 'contactName' | 'companyName' | 'opportunityId' | 'opportunityName' | 'dueAt' | 'type' | 'priority' | 'repeat' | 'description'>> & { /** Someone who is not in the CRM yet. */ typed?: string }
+export type Filled = Partial<Pick<TaskView, 'contactId' | 'contactName' | 'companyName' | 'opportunityId' | 'opportunityName' | 'dueAt' | 'type' | 'priority' | 'repeat' | 'description' | 'assignedId'>> & { /** Someone who is not in the CRM yet. */ typed?: string }
 /**
  * Fills in the rest of a new task from its words. What was filled in by hand stays, and a part that was emptied by hand
  * goes back into the title: "Watch Tomorrow Never Dies" is not due tomorrow. `start` is what the row began with.
  */
-export function understand(text: string, hand: Filled, start: Filled = {}, now = new Date()) {
-  const p = parseTask(text, now, [...(hand.dueAt === null ? ['date' as const] : []), ...(hand.repeat === null ? ['repeat' as const] : []), ...(hand.priority === 'none' ? ['priority' as const] : [])])
+export function understand(text: string, hand: Filled, start: Filled = {}, now = new Date(), team: Pick<MemberLite, 'id' | 'name' | 'status'>[] = []) {
+  const { rest, assignedId } = forWhom(text, team), p = parseTask(rest, now, [...(hand.dueAt === null ? ['date' as const] : []), ...(hand.repeat === null ? ['repeat' as const] : []), ...(hand.priority === 'none' ? ['priority' as const] : [])])
   const chosen = { ...start, ...hand }, byHand = hand.contactId !== undefined || !!hand.typed || !!start.contactId
   return {
     ...chosen, title: p.title,
@@ -138,6 +150,7 @@ export function understand(text: string, hand: Filled, start: Filled = {}, now =
     repeat: hand.repeat !== undefined ? hand.repeat : p.repeat,
     type: hand.type ?? (p.type === 'todo' ? start.type : p.type) ?? 'todo',
     priority: hand.priority ?? (p.priority === 'none' ? start.priority : p.priority) ?? 'none',
+    ...((hand.assignedId !== undefined || assignedId) && { assignedId: hand.assignedId !== undefined ? hand.assignedId : assignedId }),
     /** Whom the words name, to look up. */
     who: !byHand && p.who && p.who.length > 1 ? p.who : null,
   }

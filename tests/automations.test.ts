@@ -26,6 +26,9 @@ import { getRun, getWorkflow, logsOf } from '../server/workflows/runs.ts'
 import { counts, createWorkflow, listSummaries, pauseWorkflow, publish, saveWorkflow, summaryOf, unpublish } from '../server/workflows/store.ts'
 import { at, box, clean, DAY, fakeProvider, flow, goTo, HOUR, leadOf, local, MIN, person, reply, restart, run, runDays, tick, world, ZONE } from './campaign-world.ts'
 
+/** These are about other things, so they send whatever the time is. */
+const ANY_HOUR = { window: null }
+
 vi.mock('../server/providers/google-sync.ts', async original => ({
   ...await original<object>(), refreshMailbox: (id: string) => world.refresh(id),
   accountHealth: (id: string) => ({ connected: !world.offline.has(id), lastSyncAt: null, problem: null }),
@@ -73,7 +76,7 @@ const lines = (w: { id: string }, c: { id: string }) => logsOf(leadOf(w.id, c.id
 const textsTo = (c: { id: string }) => listMessages({ contactId: c.id }).filter(m => m.channel === 'sms' && m.direction === 'out').map(m => m.body)
 const texted = (c: { id: string; phone: string | null }, body: string) => receiveMessage({ channel: 'sms', from: c.phone!, body, provider: 'practice', providerId: crypto.randomUUID(), createdAt: Date.now() })
 const rowsOf = (w: { id: string }) => db.select().from(emailSends).where(eq(emailSends.workflowId, w.id)).all()
-const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api/workflows${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api/workflows${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: r.status, body: await r.json() as any } }
 const opened = async (contactId: string, n = 0) => { noteEvent(world.sent.filter(x => x.contactId === contactId)[n].id, { type: 'open' }); await settled() }
 
 // ---- Emails with everything else in between ----
@@ -108,6 +111,7 @@ describe('a list with more than emails', () => {
   it('gives someone a trigger brings everything right away, while a list waits in line', async () => {
     box('a', { gapMin: 8, dailyLimit: 200 })
     const list = Array.from({ length: 200 }, () => person()), w = on([mail(1), pause(3), mail(2)], list, {}, [{ id: 't1', type: 'tag_added', config: {} }])
+    saveWorkflow(w.id, { settings: ANY_HOUR })
     await run(at(2027, 6, 7, 9, 10), MIN)
     expect(world.sent.length).toBeLessThanOrEqual(2)
     // At night, and on a day without any sending hours.
@@ -252,7 +256,7 @@ describe('answers', () => {
   })
   it('stops a list, not a reminder, for a call, a customer and do not disturb', async () => {
     box('a', { gapMin: 1 })
-    const all = [reachable(), reachable(), reachable()], [calls_, buys, quiet] = all, w = on([mail(1), pause(3), mail(2)], all), reminder = publish(createWorkflow({ name: 'Reminder', graph: { triggers: [], steps: [text('Hi'), pause(3), text('Again', 2)] } }).id)
+    const all = [reachable(), reachable(), reachable()], [calls_, buys, quiet] = all, w = on([mail(1), pause(3), mail(2)], all), reminder = publish(createWorkflow({ name: 'Reminder', settings: ANY_HOUR, graph: { triggers: [], steps: [text('Hi'), pause(3), text('Again', 2)] } }).id)
     for (const c of all) enrollAs(reminder, { contactId: c.id }, { type: 'manual' })
     await run(at(2027, 6, 7, 10), MIN)
     saveCall({ contactId: calls_.id, direction: 'in', status: 'missed', startedAt: Date.now() }); updateContact(buys.id, { type: 'customer' }); setDnd(quiet.id, { email: true }); await settled()
@@ -291,7 +295,7 @@ describe('people on the list', () => {
   })
   it('starts at the time that was picked, on or off a list', async () => {
     box('a', { gapMin: 1 })
-    const w = on([mail(1)], [person()], {}, [], {}, { start: { at: at(2027, 6, 9, 14) } }), texts = publish(createWorkflow({ name: 'Texts', graph: { triggers: [], steps: [text('Hi')] } }).id), c = reachable()
+    const w = on([mail(1)], [person()], {}, [], {}, { start: { at: at(2027, 6, 9, 14) } }), texts = publish(createWorkflow({ name: 'Texts', settings: ANY_HOUR, graph: { triggers: [], steps: [text('Hi')] } }).id), c = reachable()
     addPeople(texts.id, { contactIds: [c.id], start: { at: at(2027, 6, 9, 3) } })
     expect(leadOf(w.id, db.select().from(workflowPeople).all()[0].contactId)).toMatchObject({ status: 'waiting', where: 'Starts Wed 2:00 PM', nextAt: at(2027, 6, 9, 14) })
     await runDays(2, 10 * MIN); expect([world.sent.length, textsTo(c).length]).toEqual([0, 0])
@@ -342,7 +346,7 @@ describe('people on the list', () => {
     expect(into([s('add_note_1', { body: 'x' })])).toEqual([4, {}])
   })
   it('finds people of a file by email, or else by phone', () => {
-    const known = reachable(), w = createWorkflow({ name: 'x', graph: { triggers: [], steps: [text('x'), mail(1)] } })
+    const known = reachable(), w = createWorkflow({ name: 'x', settings: ANY_HOUR, graph: { triggers: [], steps: [text('x'), mail(1)] } })
     const got = addPeople(w.id, { source: 'a.csv', rows: [{ firstName: 'Zed', phone: known.phone!, jobTitle: 'Boss' }, { firstName: 'New', phone: '(415) 555-0177' }, { firstName: 'New too', phone: '(415) 555-0177' }, { firstName: 'Gone' }] })
     expect([got.added, got.skipped, got.contactIds[0]]).toEqual([2, [{ reason: 'Already in it', count: 1 }, { reason: 'No email address or phone number', count: 1 }], known.id])
     expect(getContact(known.id)).toMatchObject({ firstName: known.firstName, jobTitle: 'Boss' })
@@ -460,7 +464,7 @@ describe('settings', () => {
   })
   it('spreads emails to customers in an automation that never had a list, and refuses nobody', async () => {
     box('a', { gapMin: 5 })
-    const old = publish(createWorkflow({ name: 'News', graph: { triggers: [{ id: 't', type: 'contact_created', config: {} }], steps: [s('send_email_1', { subject: 'News for {{contact.first_name}}', html: '<p>Hello</p>' })] } }).id), people = Array.from({ length: 50 }, (_, i) => person({ type: 'customer', email: `c${i}@same.example` })); await settled(); world.sent.length = 0
+    const old = publish(createWorkflow({ name: 'News', settings: ANY_HOUR, graph: { triggers: [{ id: 't', type: 'contact_created', config: {} }], steps: [s('send_email_1', { subject: 'News for {{contact.first_name}}', html: '<p>Hello</p>' })] } }).id), people = Array.from({ length: 50 }, (_, i) => person({ type: 'customer', email: `c${i}@same.example` })); await settled(); world.sent.length = 0
     db.delete(workflowRuns).run(); db.delete(workflowPeople).run()
     expect(addPeople(old.id, { contactIds: people.map(x => x.id) })).toMatchObject({ added: 50, skipped: [], spread: true })
     expect(getWorkflow(old.id).settings).toMatchObject({ email: { mailboxes: ['a'], optOut: 'none' }, sending: { includeCustomers: true, stopForCompany: false, sharedAddresses: true, perCompanyDay: 0 } })
@@ -469,7 +473,7 @@ describe('settings', () => {
     expect(world.sent[0]).toMatchObject({ subject: expect.stringMatching(/^News for/), body: 'Hello' })
     // Ten or fewer just go.
     unpublish(old.id, true)
-    const few = Array.from({ length: 3 }, () => person()), w = publish(createWorkflow({ name: 'Few', graph: { triggers: [], steps: [mail(1)] } }).id)
+    const few = Array.from({ length: 3 }, () => person()), w = publish(createWorkflow({ name: 'Few', settings: ANY_HOUR, graph: { triggers: [], steps: [mail(1)] } }).id)
     expect(addPeople(w.id, { contactIds: few.map(x => x.id) }).spread).toBe(false)
     vi.setSystemTime(at(2027, 6, 7, 23)); await tick(); expect(few.map(x => said(x.id).length)).toEqual([1, 1, 1])
   })
@@ -496,7 +500,7 @@ describe('settings', () => {
 // ---- What sets off what ----
 
 describe('"Something in an automation"', () => {
-  const listen = (what: string, workflowId = '', more = {}) => publish(createWorkflow({ name: `On ${what}`, graph: { triggers: [{ id: 't', type: 'automation_event', config: { what, workflowId, ...more } }], steps: [s('add_note_1', { body: what })] } }).id)
+  const listen = (what: string, workflowId = '', more = {}) => publish(createWorkflow({ name: `On ${what}`, settings: ANY_HOUR, graph: { triggers: [{ id: 't', type: 'automation_event', config: { what, workflowId, ...more } }], steps: [s('add_note_1', { body: what })] } }).id)
   it('starts on everything that happens, once, and never by itself', async () => {
     box('a', { gapMin: 1 })
     const all = ['started', 'opened', 'clicked', 'replied', 'interested', 'not_interested', 'bounced', 'unsubscribed', 'finished'].map(what => [what, listen(what, '', { lists: true })] as const), pricing = listen('clicked', '', { contains: 'pricing', lists: true })
@@ -525,7 +529,7 @@ describe('"Something in an automation"', () => {
   })
   it('adds people to a list from another automation, also while that one is off', async () => {
     box('a', { gapMin: 1 })
-    const list = flow([mail(1), pause(1), mail(2)]), feeder = publish(createWorkflow({ name: 'Feeder', graph: { triggers: [], steps: [s('add_to_workflow_1', { workflowId: list.id }), s('add_note_1', { body: 'x' })] } }).id), [early, late, buyer] = [person(), person(), person({ type: 'customer' })]
+    const list = flow([mail(1), pause(1), mail(2)]), feeder = publish(createWorkflow({ name: 'Feeder', settings: ANY_HOUR, graph: { triggers: [], steps: [s('add_to_workflow_1', { workflowId: list.id }), s('add_note_1', { body: 'x' })] } }).id), [early, late, buyer] = [person(), person(), person({ type: 'customer' })]
     for (const c of [early, buyer]) enrollAs(feeder, { contactId: c.id }, { type: 'manual' }); await settled()
     expect(leadOf(list.id, early.id)).toMatchObject({ status: 'waiting', runId: null, source: '"Feeder"' })
     expect(lines(feeder, buyer)[0]).toBe(`Skipped: not added to "${list.name}". Already a customer`)

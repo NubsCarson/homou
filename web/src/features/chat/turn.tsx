@@ -30,7 +30,7 @@ export function Question({ prompt, files, onEdit, editing, setEditing }: Questio
     <Message align="end">
       <MessageContent className="gap-1">
         {files.length > 0 && <Files files={files} />}
-        {prompt && <Bubble variant="muted" align="end" className="max-w-[85%]"><BubbleContent className="whitespace-pre-wrap [overflow-wrap:anywhere]">{prompt}</BubbleContent></Bubble>}
+        {prompt && <Bubble variant="muted" align="end" className="max-w-[min(85%,38rem)]"><BubbleContent className="whitespace-pre-wrap [overflow-wrap:anywhere]">{prompt}</BubbleContent></Bubble>}
         <MessageFooter className={cn('-mb-1.5 h-7 gap-0.5 px-0 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100', !prompt && 'hidden')}>
           <CopyButton text={prompt} size="icon-xs" label="Copy question" />
           {onEdit && <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Edit question" title="Edit and ask again" onClick={() => setEditing(true)}><Pencil /></Button>}
@@ -43,7 +43,7 @@ function Edit({ prompt, onCancel, onSend }: { prompt: string; onCancel: () => vo
   const [text, setText] = useState(prompt)
   const send = () => { if (text.trim()) onSend(text.trim()) }
   return (
-    <form className="rounded-xl border bg-card shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20" onSubmit={e => { e.preventDefault(); send() }}>
+    <form className="ml-auto max-w-3xl rounded-xl border bg-card shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20" onSubmit={e => { e.preventDefault(); send() }}>
       <TextareaAutosize autoFocus minRows={1} maxRows={12} aria-label="Edit question" value={text} onChange={e => setText(e.target.value)} onFocus={e => e.currentTarget.setSelectionRange(text.length, text.length)}
         onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel() } if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }} className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 leading-relaxed outline-none" />
       <div className="flex justify-end gap-1.5 p-1.5"><Button type="button" variant="ghost" size="sm" onClick={onCancel}>Cancel</Button><Button size="sm" disabled={!text.trim()}>Ask again</Button></div>
@@ -119,7 +119,7 @@ export const Answer = memo(function Answer({ steps, text, working, live, problem
   const quiet = parts.at(-1)?.type === 'steps' && working && !text
   return (
     <Message>
-      <MessageContent className="gap-3">
+      <MessageContent className="max-w-3xl gap-3">
         {parts.map((p, i) => p.type === 'text' ? <Markdown key={i} text={p.text} onNavigate={onNavigate} />
           : p.type === 'pending' ? <Pending key={p.id} id={p.id} active={p === firstPending} />
           : p.type === 'decided' ? <Step key={i} step={p.step} onNavigate={onNavigate} />

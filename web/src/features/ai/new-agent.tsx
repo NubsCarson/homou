@@ -39,7 +39,7 @@ export function NewAgent() {
   const busy = create.isPending || draft.isPending
   return (
     <div className="space-y-6">
-      <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (wish.trim() && !busy) draft.mutate() }}>
+      <form className="max-w-5xl space-y-2" onSubmit={e => { e.preventDefault(); if (wish.trim() && !busy) draft.mutate() }}>
         <label htmlFor="agent-wish" className="flex items-center gap-1.5 text-[13px] font-medium"><Sparkles className="size-3.5 text-brand" />Say what it should do</label>
         {connected === false ? <AiNotice problem={NOT_CONNECTED} use="have agents written for you" className="rounded-lg border px-3 py-2.5" /> : (
           <>
@@ -51,7 +51,7 @@ export function NewAgent() {
       </form>
       <section aria-labelledby="agent-ready" className="space-y-2">
         <div className="flex items-center justify-between gap-2"><h3 id="agent-ready" className="text-[13px] font-medium">Or start from one of these</h3><Button variant="ghost" size="sm" className="-mr-2 text-muted-foreground" disabled={busy} onClick={() => create.mutate({ tools: START })}><Plus />Start empty</Button></div>
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="cols-72 gap-2">
           {!templates ? [0, 1, 2, 3].map(i => <Skeleton key={i} className="h-20" />) : templates.map((t, i) => <StartCard key={t.key} face={<AgentFace look={faceOf(i)} className="size-11" />} name={t.name} description={t.description} note={startsText(t, names)} disabled={busy} onClick={() => create.mutate({ ...t, look: agents?.some(a => a.look.color === faceOf(i).color && a.look.face === faceOf(i).face) ? undefined : faceOf(i) })} />)}
         </div>
       </section>

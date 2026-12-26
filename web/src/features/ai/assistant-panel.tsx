@@ -15,13 +15,13 @@ import { windowRoom } from '@/lib/window-room'
 
 const MAX = 720
 
-/** Opens and closes the panel. It is part of the frame and not of a screen, so it stays put wherever you go, and the panel opens underneath it. Top bars keep its place free with `--top-end`. */
+/** Opens and closes the panel. */
 export function AskButton({ open, onClick }: { open: boolean; onClick: () => void }) {
   const label = open ? 'Close Ask AI' : 'Ask AI about this'
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" data-ask-button aria-label={label} aria-expanded={open} className="absolute top-1.5 right-[calc(0.5rem+var(--room-right))] z-41 sm:right-[calc(0.75rem+var(--room-right))] text-brand hover:text-brand aria-expanded:text-brand lg:aria-expanded:bg-brand-soft print:hidden" onClick={onClick}>
+        <Button variant="ghost" size="icon-sm" data-ask-button aria-label={label} aria-expanded={open} className="text-brand hover:text-brand aria-expanded:text-brand lg:aria-expanded:bg-brand-soft" onClick={onClick}>
           {/* Where the panel covers the screen, what you look for is a way out. */}
           <Sparkles className={cn(open && 'hidden lg:block')} />{open && <X className="text-foreground lg:hidden" />}
         </Button>
@@ -43,8 +43,8 @@ export function AssistantPanel({ open, onOpenChange }: { open: boolean; onOpenCh
   const onNavigate = useCallback(() => { if (innerWidth < 1024) close.current(false) }, [])
   const [width, setWidth] = usePref('ai_panel_width', 384)
   const [drag, setDrag] = useState<number | null>(null)
-  // Its bar also has to hold the window's own buttons, where they are on this side.
-  const [min] = useState(() => Math.max(320, 236 + windowRoom('right')))
+  // Its bar also has to hold the buttons at the top right, and the window's own where they are on this side.
+  const [min] = useState(() => Math.max(320, 308 + windowRoom('right')))
   // The screen behind got wider or narrower. Boxes that grow with their text only look again when they hear this.
   useEffect(() => { window.dispatchEvent(new Event('resize')) }, [open, width])
   const size = Math.min(MAX, Math.max(min, drag ?? width))
@@ -64,7 +64,7 @@ export function AssistantPanel({ open, onOpenChange }: { open: boolean; onOpenCh
       <div role="separator" aria-orientation="vertical" aria-label="Panel width" aria-valuenow={size} aria-valuemin={min} aria-valuemax={MAX} tabIndex={0} className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 hover:after:bg-brand/40 focus-visible:after:bg-brand md:block"
         onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); setDrag(size) }} onPointerMove={e => { if (drag !== null) setDrag(innerWidth - e.clientX) }}
         onPointerUp={() => { if (drag !== null) { setWidth(size); setDrag(null) } }} onKeyDown={e => { const step = { ArrowLeft: 24, ArrowRight: -24 }[e.key]; if (step) { e.preventDefault(); setWidth(Math.min(MAX, Math.max(min, size + step))) } }} />
-      <header className="top-row flex h-(--top-h) shrink-0 items-center gap-0.5 border-b pr-[calc(2.75rem+var(--room-right))] pl-[max(1rem,var(--room-left))] sm:pr-[calc(3rem+var(--room-right))] md:pl-4">
+      <header className="top-row flex h-(--top-h) shrink-0 items-center gap-0.5 border-b pr-[calc(0.75rem+var(--top-buttons)*2rem+var(--room-right))] pl-[max(1rem,var(--room-left))] sm:pr-[calc(1.5rem+var(--top-buttons)*2rem+var(--room-right))] md:pl-4">
         {past ? <Button variant="ghost" size="icon-sm" aria-label="Back to the chat" className="mr-1 -ml-2" onClick={() => setPast(false)}><ArrowLeft /></Button> : null}
         <h2 className="mr-auto font-semibold">{past ? 'Past chats' : 'Ask AI'}</h2>
         {!past && <Button variant="ghost" size="icon-sm" aria-label="Past chats" title="Past chats" onClick={() => setPast(true)}><History /></Button>}

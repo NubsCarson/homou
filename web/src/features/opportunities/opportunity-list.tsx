@@ -3,6 +3,7 @@ import type { OpportunityView } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCompany } from '@/features/companies/data'
+import { useMay } from '@/features/records/assign'
 import { useSheet } from '@/features/records/sheets'
 import { cn } from '@/lib/utils'
 import { statusOf, useDealsFor, useMoney } from './deals'
@@ -12,7 +13,7 @@ export function OpportunityList({ contactId, companyId }: { contactId?: string; 
   const { rows, isPending } = useDealsFor({ contactId, companyId: contactId ? undefined : companyId })
   const { data: company } = useCompany(contactId ? null : companyId ?? null)
   const { open, add } = useSheet()
-  const money = useMoney()
+  const money = useMoney(), may = useMay()
   const sorted = rows?.toSorted((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.createdAt - a.createdAt)
   const row = (o: OpportunityView) => (
     <li key={o.id}>
@@ -28,7 +29,7 @@ export function OpportunityList({ contactId, companyId }: { contactId?: string; 
       {isPending ? <div className="space-y-2"><Skeleton className="h-10" /><Skeleton className="h-10" /></div> : sorted?.length ? <ul className="-mx-2">{sorted.map(row)}</ul> : (
         <p className="flex items-center gap-2 py-1 text-[13px] text-muted-foreground"><KanbanSquare className="size-4" />No opportunities yet</p>
       )}
-      <Button variant="ghost" size="sm" className="mt-1 -ml-2 text-muted-foreground" onClick={() => add('deal', contactId ? { contactId } : { companyId, companyName: company?.name })}><Plus />Add opportunity</Button>
+      {may('write') && <Button variant="ghost" size="sm" className="mt-1 -ml-2 text-muted-foreground" onClick={() => add('deal', contactId ? { contactId } : { companyId, companyName: company?.name })}><Plus />Add opportunity</Button>}
     </div>
   )
 }

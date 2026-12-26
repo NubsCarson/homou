@@ -11,7 +11,7 @@ const step = (id: string, config: Record<string, any> = {}, more: { name?: strin
   return { ...s, id, config: { ...s.config, ...config }, ...(more.name && { name: more.name }), ...(s.branches && { branches: s.branches.map((b, i) => ({ ...b, steps: more.paths?.[i] ?? [] })) }) }
 }
 const EVERY_DAY: DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
-const settings = (more: SettingsPatch = {}): SettingsPatch => ({ ...DEFAULT_WORKFLOW_SETTINGS, window: { start: '08:00', end: '20:00', days: EVERY_DAY }, ...more })
+const settings = (more: SettingsPatch = {}): SettingsPatch => ({ ...DEFAULT_WORKFLOW_SETTINGS, ...more })
 const days = (amount: number) => ({ amount, unit: 'days' }), hours = (amount: number) => ({ amount, unit: 'hours' }), minutes = (amount: number) => ({ amount, unit: 'minutes' })
 
 /** One email as [days after the one before, subject, paragraphs]. Without a subject it is a reply in the same thread. */
@@ -20,6 +20,27 @@ const list = (steps: WorkflowStep[]): Pick<WorkflowTemplate, 'graph' | 'list'> =
 /** For people who know the owner: customers are not left out, and it comes from the mailbox they know. */
 const KNOWN: SettingsPatch = { sending: { includeCustomers: true, includeBusy: true, stopForCompany: false }, email: { mailboxes: [], textOnly: 'off' } }
 
+/** Only with a team. */
+export const TEAM_TEMPLATES: WorkflowTemplate[] = [
+  {
+    key: 'share_out', name: 'Share out new leads', icon: 'user-check', description: 'Answer within 5 minutes, or the next one gets it',
+    settings: settings({ allowReentry: false }),
+    graph: {
+      triggers: [on('contact_created', {}, { match: 'all', conditions: [{ field: 'contact.type', op: 'includes_any', value: ['lead'] }] })],
+      steps: [
+        step('assign_1'),
+        step('notify_me_1', { to: { kind: 'assigned' }, mail: true, title: 'New lead: {{contact.name}}', body: 'Answer within 5 minutes, or somebody else gets them.' }),
+        { ...step('wait_reply_1', { from: 'teammate', timeout: minutes(5) }), branches: [
+          { id: 'replied', name: 'Answered', steps: [] },
+          { id: 'timeout', name: 'No answer', steps: [
+            step('assign_2', { onlyFree: false }, { name: 'Give them to the next one' }),
+            step('notify_me_2', { to: { kind: 'assigned' }, mail: true, title: '{{contact.name}} is yours now', body: 'Nobody answered within 5 minutes.' }),
+          ] },
+        ] },
+      ],
+    },
+  },
+]
 /** Ready-made automations to start from. Whatever only the owner can know is left empty or in [square brackets], so it cannot be turned on without it. */
 export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
   {

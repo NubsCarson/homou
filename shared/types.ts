@@ -4,7 +4,9 @@ import type {
   tags, tasks, templates, workflowLogs, workflowRuns, workflows, workflowVersions,
 } from '../server/db/schema.ts'
 
+import type { Writing } from './calls.ts'
 import type { Interest } from './campaigns.ts'
+import type { SendAs } from './team.ts'
 
 export type Channel = 'sms' | 'email' | 'call' | 'comment'
 export type Actor = 'me' | 'workflow' | 'agent' | 'sync' | 'contact' | 'campaign'
@@ -63,6 +65,8 @@ export type EmailSettings = {
   optOutHeader: boolean
   /** Drops the weaker wordings by itself once there is enough to go by. */
   autoPick: 'replies' | 'opens' | 'clicks' | null
+  /** The mailbox of a person instead of the ones above. Left out or `usual`: those. */
+  sendAs?: SendAs
 }
 export type Sending = {
   /** When emails may go out, "HH:MM" in `timezone`. One or more, and where they overlap they are one. */
@@ -117,7 +121,7 @@ export type Schedule = { every: 'hour' | 'day' | 'week' | 'month'; time?: string
 /** Something an agent may send to people. Either a file from Files or a link. */
 export type AgentShare = { id: string; title: string; when: string; fileId?: string; url?: string }
 /** Which messages an agent answers. Empty means every text and email a person wrote. */
-export type AgentScope = { channels?: ('sms' | 'email')[]; /** Only people from these email campaigns. An empty list is any of them. */ workflowIds?: string[]; /** Leaves people from email campaigns to other agents. */ skipCampaigns?: boolean; /** Also answers out-of-office and other automatic replies. */ automatic?: boolean; /** Your numbers its texts go out from: one, or several that take turns. Left out, it is the one they know, or else the default. */ fromNumbers?: string[] }
+export type AgentScope = { channels?: ('sms' | 'email')[]; /** Only people from these email campaigns. An empty list is any of them. */ workflowIds?: string[]; /** Leaves people from email campaigns to other agents. */ skipCampaigns?: boolean; /** Also answers out-of-office and other automatic replies. */ automatic?: boolean; /** Your numbers its texts go out from: one, or several that take turns. Left out, it is the one they know, or else the default. */ fromNumbers?: string[]; /** The number and mailbox of a person instead. */ sendAs?: SendAs }
 /** Where a knowledge source comes from. `pages`: also read the pages below that address. `folders`: only these parts of the repository. */
 export type KnowledgeConfig = { url?: string; pages?: boolean; fileId?: string; repo?: string; branch?: string; folders?: string[]; commit?: string; skipped?: number }
 
@@ -162,21 +166,21 @@ export type ContactView = Contact & { name: string; companyName: string | null; 
 export type CompanyView = Company & { contactCount: number; openValueCents: number }
 export type OpportunityView = Opportunity & { contactName: string | null; contactEmail: string | null; contactPhone: string | null; companyName: string | null; stageName: string; stageColor: string; pipelineName: string }
 /** `staleDays`: an open deal that sits in the stage this long is marked as stale. Null means never. */
-export type PipelineView = Pipeline & { stages: (Stage & { staleDays?: number | null })[] }
+export type PipelineView = Pipeline & { stages: (Stage & { staleDays?: number | null })[]; /** Who of the team sees it, besides owners and admins. Left out: everybody. */ people?: string[] }
 /** `lastFailed` is only filled in by the inbox list. */
 /** `waiting`: their last message has no answer yet, not counting an automatic one. Only on a single conversation. */
 /** `campaign`: the email campaign they answered last, and what that answer means. */
 /** `stranger`: got in touch without being in the CRM, and the owner has not said yet who it is. Only on a single conversation. */
-export type ConversationView = Conversation & { contact: ContactView; lastFailed?: boolean; waiting?: boolean; stranger?: boolean; campaign?: { id: string; name: string; personId: string; interest: Interest | null } }
+export type ConversationView = Conversation & { contact: ContactView; lastFailed?: boolean; /** Whose the last words were, when they are not from the contact. Only with a team. */ lastMemberId?: string | null; /** In the list of who waits for an answer: since when. */ waitingSince?: number | null; waiting?: boolean; stranger?: boolean; campaign?: { id: string; name: string; personId: string; interest: Interest | null } }
 /** `sentBy`: the workflow or agent that wrote it, and where to see what it did. */
 /** `writer`: who wrote an email, or got it, when that is somebody else than the person whose conversation it is in. */
-export type MessageView = Message & { call: Call | null; files: FileRow[]; sentBy?: { name: string; link: string | null }; writer?: { name: string; contactId: string | null } }
+export type MessageView = Message & { call: (Call & { writing?: Writing }) | null; files: FileRow[]; sentBy?: { name: string; link: string | null }; writer?: { name: string; contactId: string | null } }
 export type TaskRepeat = { every: 'day' | 'weekday' | 'week' | 'month' | 'year'; n: number }
 /** `companyName`: the company it is about, or else the one the contact works for. */
 export type TaskView = Task & { contactName: string | null; companyName: string | null; opportunityName: string | null; repeat?: TaskRepeat | null }
 export type NoteView = Note & { contactName: string | null }
 export type FileView = FileRow & { contactName: string | null }
-export type AppointmentView = Appointment & { contactName: string | null; calendarName: string; calendarColor: string }
+export type AppointmentView = Appointment & { contactName: string | null; /** Google can only write to somebody with an email address. */ hasEmail: boolean; calendarName: string; calendarColor: string }
 export type ActivityView = Activity & { contactName: string | null }
 
 export type AccountSettings = {

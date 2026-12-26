@@ -5,7 +5,10 @@ import type { FileRow } from '@shared/types'
 import { optimistic } from '@/features/tasks/optimistic'
 import { api, qs, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { putBack, queryClient as qc } from '@/lib/queries'
+import { putBack, queryClient as qc, TEAM_DOOR, useMe } from '@/lib/queries'
+
+/** The Downloads folder and the app are only at the computer the CRM runs on. */
+export function useAtHome() { const me = useMe(); return me ? me.door === 'home' : !TEAM_DOOR }
 
 export const people = (n: number) => plural(n, 'person', 'people')
 
@@ -20,7 +23,7 @@ export async function saveSites(sites: LeadSite[], typed = false) {
   try { qc.setQueryData(SITES, await api.put<LeadSite[]>('/leads/sites', { sites })); return true } catch (err) { putBack('leads')(err); return false }
 }
 export const useSiteCheck = (url: string) => useQuery({ queryKey: ['leads-check', url], queryFn: () => api.get<SiteCheck>(`/leads/sites/check${qs({ url })}`) })
-export const useAppInfo = () => useQuery({ queryKey: ['leads', 'app'], queryFn: () => api.get<AppInfo>('/leads/app') })
+export const useAppInfo = () => useQuery({ queryKey: ['leads', 'app'], queryFn: () => api.get<AppInfo>('/leads/app'), enabled: useAtHome() })
 
 // ---- Exports ----
 
@@ -39,7 +42,7 @@ export async function bringIn(files: Iterable<File>) {
     try { await api.post<FileRow>(`/leads/files${qs({ name: file.name })}`, new Blob([file], { type: 'text/csv' })) } catch (err) { showError(err) }
   }
 }
-export const useDownloads = () => useQuery({ queryKey: ['leads', 'downloads'], queryFn: () => api.get<DownloadsWatch>('/leads/downloads') })
+export const useDownloads = () => useQuery({ queryKey: ['leads', 'downloads'], queryFn: () => api.get<DownloadsWatch>('/leads/downloads'), enabled: useAtHome() })
 export async function watchDownloads(on: boolean) {
   qc.setQueryData<DownloadsWatch>(['leads', 'downloads'], old => old && { ...old, on, problem: null })
   try { qc.setQueryData(['leads', 'downloads'], await api.post<DownloadsWatch>('/leads/downloads', { on })) } catch (err) { putBack('leads')(err) }

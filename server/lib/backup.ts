@@ -9,6 +9,45 @@ import { holdIn } from './hold.ts'
 import { BACKUP_DIR, DATA_DIR, DB_FILE } from './paths.ts'
 
 const KEEP = 14
+/** How people get in. An old copy must never let somebody back in who left. */
+const SIGN_INS = ['member_logins', 'sessions', 'links', 'sign_in_steps', 'sign_in_tries']
+/** Deleted rows stay in a file until something else is written there, so it is written anew. Somebody alone has none of it, and then nothing is done. */
+function withoutSignIns(file: string) {
+  const copy = new Database(file)
+  try {
+    if (!copy.prepare('select 1 from members union all select 1 from member_logins limit 1').get()) return
+    for (const t of SIGN_INS) copy.exec(`delete from ${t}`)
+    copy.exec('vacuum')
+  } finally { copy.close() }
+}
+/**
+ * Going back changes the records, and not who works here: whoever left since stays gone, whoever joined is still there, and what somebody may do is what it is
+ * today. Nobody needs a new link for it. A copy from before there were teams has no place for any of this.
+ */
+function keepPeople(copy: Database.Database) {
+  const has = (t: string) => (copy.pragma(`table_info(${t})`) as { name: string }[]).map(c => c.name)
+  if (!has('members').length) return
+  copy.transaction(() => {
+    const here = sqlite.prepare('select id from members').pluck().all()
+    // Somebody who is not in the team at all today was only ever invited.
+    copy.prepare(`update members set status = 'left' where id not in (select value from json_each(?))`).run(JSON.stringify(here))
+    for (const t of ['members', 'audit', ...SIGN_INS]) {
+      const known = has(t)
+      for (const row of sqlite.prepare(`select * from ${t}`).all() as Record<string, unknown>[]) {
+        const names = Object.keys(row).filter(c => known.includes(c))
+        copy.prepare(`insert or replace into ${t} (${names.map(n => `"${n}"`).join()}) values (${names.map(n => `@${n}`).join()})`).run(row)
+      }
+    }
+    copy.exec(`update members set status = 'left', leaving = null where status = 'leaving'`)
+  })()
+}
+/** An online copy knows in there whether it is open and under which address. That is about now, whenever the backup is from. */
+function keepPlace(copy: Database.Database) {
+  if (!process.env.CRM_HOST) return
+  copy.exec('create table if not exists host_state (key text primary key, value text not null)')
+  for (const row of sqlite.prepare('select key, value from host_state').all()) copy.prepare('insert or replace into host_state (key, value) values (@key, @value)').run(row)
+  for (const row of sqlite.prepare(`select * from settings where key = 'team_address'`).all()) copy.prepare('insert or replace into settings (key, value, secret, updated_at) values (@key, @value, @secret, @updated_at)').run(row)
+}
 export const listBackups = () => fs.readdirSync(BACKUP_DIR).filter(f => f.endsWith('.db')).sort().reverse().map(name => ({ name, size: fs.statSync(path.join(BACKUP_DIR, name)).size, createdAt: fs.statSync(path.join(BACKUP_DIR, name)).mtimeMs })).sort((a, b) => b.createdAt - a.createdAt)
 export async function backupNow() {
   const name = `crm-${format(new Date(), 'yyyy-MM-dd-HH-mm-ss')}.db`
@@ -20,6 +59,7 @@ export async function backupNow() {
     throw err
   }
   fs.chmodSync(file, 0o600)
+  withoutSignIns(file)
   for (const old of listBackups().slice(KEEP)) fs.rmSync(path.join(BACKUP_DIR, old.name))
   return name
 }
@@ -32,7 +72,7 @@ export async function backupIfDue() {
 const NEXT = path.join(DATA_DIR, 'crm-next.db')
 /** Windows cannot start a program in the place of a running one, so there you start the CRM yourself. The desktop app does it for you everywhere. */
 const inApp = !!process.env.CRM_APP, startsAgain = inApp || process.platform !== 'win32'
-let waiting = false
+let waiting = false, anew = false
 /** Goes back to a backup. So much of the data is in use that only a fresh start can do it. What is here now is saved first. */
 export async function putBack(name: string) {
   const to = listBackups().find(b => b.name === name)
@@ -49,14 +89,21 @@ export async function putBack(name: string) {
     throw new AppError(/newer version/.test(String(err)) ? 'That backup is from a newer version of the CRM. Update the CRM first.' : 'That backup is damaged. Nothing was changed.')
   }
   const undo = await backupNow(), copy = new Database(NEXT)
-  try { holdIn(copy, to, undo) } finally { copy.close() }
+  try { holdIn(copy, to, undo); keepPeople(copy); keepPlace(copy) } finally { copy.close() }
   waiting = true
   return { startsAgain }
 }
-/** Right after the database was closed at the end. */
+/** Ends the way it does when you close it, and starts again, where the system lets it. */
+export function startAnew() {
+  anew = true
+  setTimeout(() => process.emit('SIGTERM'), 100)
+}
+/** Right after the database was closed at the end. Online the host starts it again (host/online.ts). */
 export function finishPutBack() {
-  if (!waiting) return
-  for (const end of ['-wal', '-shm']) fs.rmSync(DB_FILE + end, { force: true })
-  fs.renameSync(NEXT, DB_FILE)
-  if (startsAgain && !inApp) process.execve!(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env)
+  if (!waiting && !anew) return
+  if (waiting) {
+    for (const end of ['-wal', '-shm']) fs.rmSync(DB_FILE + end, { force: true })
+    fs.renameSync(NEXT, DB_FILE)
+  }
+  if (startsAgain && !inApp && !process.env.CRM_HOST) process.execve!(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env)
 }

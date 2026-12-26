@@ -12,6 +12,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { EmailEditor } from '@/features/conversations/email-editor'
 import { askFor } from '@/features/needs/ask'
 import { NeedNote, NeedsLine, WaitingNotes } from '@/features/needs/line'
+import { useOnline } from '@/features/needs/sleep'
 import { needsOfTags, useNeed, useWaiting } from '@/features/needs/use-need'
 import { SendFrom, useCanPick } from '@/features/phone/numbers'
 import { OfferHint } from '@/features/phone/offer-hint'
@@ -25,7 +26,7 @@ type Check = { ready: string[]; optedOut: number; noAddress: number; notAgreed: 
 /** One text or email to many people, each with their own name filled in. */
 export function MessageManyDialog({ channel, ids, open, onOpenChange }: { channel: 'sms' | 'email'; ids: string[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const sms = channel === 'sms'
-  const confirm = useConfirm()
+  const confirm = useConfirm(), online = useOnline()
   const fields = useMergeFields()
   const [subject, setSubject] = useState('')
   // One for each channel: an email is saved as HTML, and that must never end up in a text.
@@ -75,7 +76,7 @@ export function MessageManyDialog({ channel, ids, open, onOpenChange }: { channe
   const quick = n - (check?.night?.count ?? 0), minutes = Math.ceil(quick / 60)
   /** How long it takes and who waits, said before anything goes out. */
   const when = [n > 30 && quick > 0 && `One goes out every second, so ${quick === n ? 'all of them take' : `${quick.toLocaleString()} take`} about ${minutes < 2 ? 'a minute' : minutes < 90 ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`}.`, check?.night && `${check.night.count === n ? 'It is night where they are' : `For ${plural(check.night.count, 'person', 'people')} it is night`}, so ${check.night.count === 1 ? 'theirs waits' : 'theirs wait'} until 8 in the morning there, the first one ${dateTime(check.night.first).replace(/^To/, 'to')} your time.`,
-    n > 30 && 'If this computer sleeps or the CRM is closed, it goes on later where it stopped.', sms && !allPractice && n > 500 && 'T-Mobile takes only so many texts a day from one business. What is over that goes out the next day by itself.'].filter(Boolean)
+    n > 30 && !online && 'If this computer sleeps or the CRM is closed, it goes on later where it stopped.', sms && !allPractice && n > 500 && 'T-Mobile takes only so many texts a day from one business. What is over that goes out the next day by itself.'].filter(Boolean)
   const blanks = check?.blanks.filter(b => !needsOfTags([b.tag]).length).map(b => `${b.count} without "${fields.find(f => f.path === b.tag)?.label ?? b.tag}"`) ?? []
   const empty = !text.trim() || (!sms && !subject.trim())
   return (

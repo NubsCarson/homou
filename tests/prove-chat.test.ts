@@ -188,7 +188,7 @@ describe('what goes wrong at Claude', () => {
   it('is passed on to the chat with everything the owner needs', async () => {
     const until = Date.now() + 3_600_000
     useFakeModel(async () => { throw new ClaudeProblem('plan_limit', "You have reached your Claude plan's limit for now.", until) })
-    const res = await app.request('http://localhost:4747/api/ai/chat', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Hi' }) }), last = (await res.text()).trim().split('\n\n').at(-1)!
+    const res = await app.request('http://localhost:4747/api/ai/chat', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Hi' }) }, { door: 'home' }), last = (await res.text()).trim().split('\n\n').at(-1)!
     expect(last).toMatch(/^event: error/); expect(JSON.parse(last.split('data: ')[1])).toMatchObject({ code: 'ai_limit', data: { until } })
   })
 })

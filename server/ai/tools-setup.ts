@@ -5,6 +5,7 @@ import { calendarInput, conditionGroup, day, fieldInput, sendInput, tagInput, ta
 import type { AgentToolSetting, Availability, Condition, ToolMode } from '../../shared/types.ts'
 import { sells } from '../../shared/widget.ts'
 import { activities, contacts, db } from '../db/index.ts'
+import { asSeen } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { setAccount } from '../lib/settings.ts'
 import { createCalendar, deleteCalendar, getBookingRules, listCalendars, saveBookingRules, updateCalendar } from '../services/calendars.ts'
@@ -12,7 +13,7 @@ import { checkMany, messageMany } from '../services/contact-bulk.ts'
 import { findContact, getContact, listContacts, mergeContacts } from '../services/contacts.ts'
 import { getMessage, listScheduled } from '../services/conversations.ts'
 import { listMany } from '../services/many.ts'
-import { createField, deleteField, deleteValue, listFields, listValues, updateField, usersOf } from '../services/fields.ts'
+import { createField, deleteField, deleteValue, listFields, listValues, updateField } from '../services/fields.ts'
 import { deleteFile, getFile, listFiles } from '../services/files.ts'
 import { deleteSmartList, deleteTemplate, listSmartLists, listTemplates, saveSmartList, saveTemplate } from '../services/lists.ts'
 import { cancelScheduled } from '../services/messages.ts'
@@ -25,9 +26,10 @@ import { deleteWorkflow, listWorkflows } from '../workflows/store.ts'
 import { deleteAgent, draftAgent, getAgent, listAgents, saveAgent, startAgent } from './agents.ts'
 import { fileText } from './attach.ts'
 import { contactLink } from './context.ts'
-import { contactId, findTool, id, isOffer, lines, own, ref, short, usedBy, who } from './registry.ts'
+import { contactId, findTool, id, isOffer, lines, own, ref, short, who } from './registry.ts'
 import { agentText, filterText } from './screens.ts'
 import { isGone, isScreen, lookAt } from './screen.ts'
+import { users } from './tools.ts'
 import { fence, inline, when } from './voice.ts'
 
 /** How the CRM itself is set up, and work on many records at once. Only Ask AI has these, because there the owner is right there to see it. */
@@ -41,13 +43,15 @@ export function pick<T extends { id: string; name: string }>(rows: T[], value: s
   if (!found) throw new AppError(`There is no ${what} called "${value}".${rows.length ? ` There is: ${rows.slice(0, 40).map(r => r.name).join(', ')}` : ''}`, { status: 404, code: 'not_found' })
   return found
 }
+/** A list or a template of a teammate's own is not known here, not even by its name. */
+const myLists = () => asSeen(() => listSmartLists('contact')), myTemplates = () => asSeen(() => listTemplates())
 export const flow = (value: string) => pick(listWorkflows(), value, 'automation')
 /** Templates and signatures for email are kept as simple HTML. */
 const asHtml = (text: string) => (/<(p|br|div|a|ul|table)\b/i.test(text) ? text : text.trim().split(/\n{2,}/).map(p => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>')}</p>`).join(''))
 
 own({
   name: 'open_screen', label: 'Open a screen', group: 'Set up', risk: 'read',
-  description: 'Takes the owner to a screen when they ask to see, open or go to something. Addresses: / (home), /contacts, /companies, /conversations?view=needs_reply, /opportunities?deal=<id>, /calendar?date=2026-03-04, /tasks?open=<id>, /leads (find leads), /workflows (automations; its tabs are ?tab=email-stats, ?tab=mailboxes and ?tab=never-email), /workflows/new, /agents, /review (waiting for a yes), /reports?range=30d (or month, last_month, year), /files?open=<id>, /settings/<business, connections, tags, fields, values, pipelines, calendars, templates, knowledge or data>. Add /<id> for one contact, company, automation, agent or dashboard (/reports/<id>). Contact lists: /contacts?list=<id>.',
+  description: 'Takes the owner to a screen when they ask to see, open or go to something. Addresses: / (home), /contacts, /companies, /conversations?view=needs_reply, /opportunities?deal=<id>, /calendar?date=2026-03-04, /tasks?open=<id>, /leads (find leads), /workflows (automations; its tabs are ?tab=email-stats, ?tab=mailboxes and ?tab=never-email), /workflows/new, /agents, /review (waiting for a yes), /reports?range=30d (or month, last_month, year), /files?open=<id>, /settings/<profile (their name, signature, and own email and calendar), business, connections, tags, fields, values, pipelines, calendars, templates, knowledge or data>. Add /<id> for one contact, company, automation, agent or dashboard (/reports/<id>). Contact lists: /contacts?list=<id>.',
   input: z.object({ path: z.string().min(1).max(2000) }), title: a => `Open ${lookAt(a.path).label || a.path}`,
   run: ({ path }) => { if (!isScreen(path) || isGone(path) || (!/^\/chat/.test(path) && !lookAt(path).text)) throw new AppError('There is no such screen, or that record is gone'); return 'It is open on the screen now.' },
 })
@@ -56,12 +60,12 @@ own({
 
 type Who = { contactIds?: string[]; list?: string; filters?: z.infer<typeof conditionGroup> }
 const withTags = (g: z.infer<typeof conditionGroup>) => ({ ...g, conditions: g.conditions.map((c): Condition => (c.field === 'contact.tag_ids' ? { ...c, value: [c.value].flat().map(v => listTags().find(t => t.id === v || same(t.name, String(v)))?.id ?? String(v)) } : c)) })
-export function people({ contactIds, list, filters }: Who): string[] {
+export const people = ({ contactIds, list, filters }: Who): string[] => asSeen(() => {
   if (contactIds?.length) return [...new Set(contactIds)].filter(i => findContact(i))
-  if (list) { const l = pick(listSmartLists('contact'), list, 'contact list'); return listContacts({ filters: l.filters, limit: 0 }).ids }
+  if (list) { const l = pick(myLists(), list, 'contact list'); return listContacts({ filters: l.filters, limit: 0 }).ids }
   if (filters?.conditions.length) return listContacts({ filters: withTags(filters), limit: 0 }).ids
   throw new AppError('Say who: contactIds, a list or filters')
-}
+})
 const crowd = (w: Who) => { const all = people(w); if (!all.length) throw new AppError('Nobody fits that'); return all.length === 1 ? findContact(all[0])!.name : `${all.length.toLocaleString('en-US')} people` }
 /** Past this many a mistake is a lot of work to put right, also because tags can start automations. */
 const MANY = 25
@@ -178,15 +182,15 @@ own({
 own({
   name: 'save_template', label: 'Save a template', group: 'Set up', risk: 'write', description: 'Writes or changes a text or email template, in plain text. {{contact.first_name}}, {{contact.company_name}}, {{user.first_name}} and {{location.name}} are filled in when it is used.',
   input: z.object({ templateId: ref('Template').optional().describe('Leave out for a new one'), name: z.string().min(1).max(200).optional(), channel: sendInput.shape.channel.exclude(['comment']).optional(), subject: z.string().max(300).optional(), body: z.string().min(1).max(20_000).optional() }),
-  title: a => (a.templateId ? `Change the template "${pick(listTemplates(), a.templateId, 'template').name}"${a.name ? `, call it "${a.name}"` : ''}` : `Save the ${a.channel === 'email' ? 'email' : 'text'} template "${a.name ?? 'New template'}"`),
-  run: ({ templateId, ...a }) => { const old = templateId ? pick(listTemplates(), templateId, 'template') : null, channel = old?.channel ?? a.channel ?? 'sms', t = saveTemplate({ ...(old ? { id: old.id } : { name: a.name ?? 'New template', channel }), ...(a.name ? { name: a.name } : {}), ...(a.subject !== undefined ? { subject: a.subject } : {}), ...(a.body ? { body: channel === 'email' ? asHtml(a.body) : a.body } : {}) }); return `Saved ${link(t.name, `/settings/templates?template=${t.id}`)}` },
+  title: a => (a.templateId ? `Change the template "${pick(myTemplates(), a.templateId, 'template').name}"${a.name ? `, call it "${a.name}"` : ''}` : `Save the ${a.channel === 'email' ? 'email' : 'text'} template "${a.name ?? 'New template'}"`),
+  run: ({ templateId, ...a }) => { const old = templateId ? pick(myTemplates(), templateId, 'template') : null, channel = old?.channel ?? a.channel ?? 'sms', t = saveTemplate({ ...(old ? { id: old.id } : { name: a.name ?? 'New template', channel }), ...(a.name ? { name: a.name } : {}), ...(a.subject !== undefined ? { subject: a.subject } : {}), ...(a.body ? { body: channel === 'email' ? asHtml(a.body) : a.body } : {}) }); return `Saved ${link(t.name, `/settings/templates?template=${t.id}`)}` },
 })
 const TEXTS: Record<string, string> = { businessName: 'your business name', ownerName: 'your name', website: 'your website', address: 'your address', emailSignature: 'your email signature', aboutBusiness: 'the text about your business', aiVoice: 'how AI writes' }
 own({
   name: 'update_business', label: 'Change your business details', group: 'Set up', risk: 'write', description: 'Changes what the CRM knows about the business. aboutBusiness is what every AI reads, aiVoice how AI writes. Send the whole new text.',
   input: z.object({ businessName: z.string().max(200), ownerName: z.string().max(200), website: z.string().max(300), address: z.string().max(500), emailSignature: z.string().max(5000), aboutBusiness: z.string().max(20_000), aiVoice: z.string().max(5000) }).partial(),
   // All of it goes out to people or into every AI prompt.
-  careful: () => true, title: a => `Change ${Object.keys(a).map(k => TEXTS[k]).join(' and ') || 'nothing'}`, run: a => { setAccount(a); return 'Saved. It is under [Your business](/settings/business)' },
+  careful: () => true, title: a => `Change ${Object.keys(a).map(k => TEXTS[k]).join(' and ') || 'nothing'}`, run: a => { setAccount(a); return `Saved. It is under ${a.ownerName ?? a.emailSignature ? '[My profile](/settings/profile)' : '[Your business](/settings/business)'}` },
 })
 own({
   name: 'save_tag', label: 'Make or change a tag', group: 'Set up', risk: 'write', description: 'Makes a tag, renames it, gives it a color or description, or merges it into another one, which moves everyone over.', input: z.object({ tag: z.string().min(1).max(100).describe('Its name now, or the name of a new one'), newName: z.string().min(1).max(100).optional(), color, description: z.string().max(300).optional(), mergeInto: z.string().min(1).max(100).optional() }),
@@ -203,7 +207,7 @@ own({
 
 const stageInput = z.object({ name: z.string().min(1).max(100), was: z.string().max(100).optional().describe('Its name now, when you rename it'), chance: z.number().int().min(0).max(100).optional().describe('How likely a deal in it is won, in percent. The forecast uses it, so give every stage of a new pipeline one'), color, staleDays: z.number().int().min(1).max(365).optional().describe('Days without a move before a deal counts as quiet') })
 type StageChange = z.infer<typeof stageInput>
-const pipe = (value: string) => pick(listPipelines(), value, 'pipeline')
+const pipe = (value: string) => pick(asSeen(listPipelines), value, 'pipeline')
 const dropped = (p: ReturnType<typeof pipe>, stages: StageChange[]) => p.stages.filter(s => !stages.some(n => same(n.was ?? n.name, s.name)))
 own({
   name: 'save_pipeline', label: 'Make or change a pipeline', group: 'Set up', risk: 'write', description: 'Makes a pipeline, renames it, or sets its stages. stages is the whole list in order: a stage that is not in it is removed, and its deals go where moveTo says.',
@@ -223,7 +227,7 @@ own({
 })
 const field = (value: string) => { const f = listFields().find(x => x.id === value || `${x.object}.${x.key}` === value || same(x.name, value)); if (!f) throw new AppError(`There is no field "${value}". There is: ${listFields().map(x => `${x.object}.${x.key}`).join(', ')}`); return f }
 own({
-  name: 'save_field', label: 'Make or change a field', group: 'Set up', risk: 'write', description: 'Makes a custom field on contacts, companies or opportunities, or renames one or changes its choices.', input: z.object({ field: z.string().max(200).optional().describe('Leave out for a new one. Otherwise like contact.industry'), object: fieldInput.shape.object.optional(), name: z.string().min(1).max(200).optional(), type: fieldInput.shape.type.optional(), options: fieldInput.shape.options.optional().describe('The choices, for select and multiselect') }),
+  name: 'save_field', label: 'Make or change a field', group: 'Set up', risk: 'write', description: 'Makes a custom field on contacts, companies or opportunities, or renames one or changes its choices.', input: z.object({ field: z.string().max(200).optional().describe('Leave out for a new one. Otherwise like contact.industry'), object: fieldInput.shape.object.optional(), name: z.string().min(1).max(200).optional(), type: fieldInput.shape.type.exclude(['member']).optional(), options: fieldInput.shape.options.optional().describe('The choices, for select and multiselect') }),
   title: a => (a.field ? `Change the field "${field(a.field).name}"${a.name ? `, call it "${a.name}"` : ''}${a.options ? `, choices: ${a.options.join(', ')}` : ''}` : `Add the ${a.object ?? 'contact'} field "${a.name ?? ''}"${a.options?.length ? `: ${a.options.join(', ')}` : ''}`),
   run: a => {
     const { field: at, object = 'contact', name, type, options } = a
@@ -235,8 +239,8 @@ own({
 })
 own({
   name: 'save_list', label: 'Save a contact list', group: 'Set up', risk: 'write', description: 'Saves a list of contacts that keeps itself up to date from filters, or changes one. The filters are the same as in find_contacts.', input: z.object({ list: ref('List').optional().describe('Leave out for a new one'), name: z.string().min(1).max(200).optional(), filters: conditionGroup.optional() }),
-  title: a => `${a.list ? `Change the list "${pick(listSmartLists('contact'), a.list, 'contact list').name}"${a.name ? `, call it "${a.name}"` : ''}` : `Save the list "${a.name ?? 'New list'}"`}${a.filters ? `: ${filterText(withTags(a.filters), 'contact')}` : ''}`,
-  run: a => { const old = a.list ? pick(listSmartLists('contact'), a.list, 'contact list') : null, l = saveSmartList({ ...(old ? { id: old.id } : { object: 'contact', name: a.name ?? 'New list' }), ...(a.name ? { name: a.name } : {}), ...(a.filters ? { filters: withTags(a.filters) } : {}) }); return `Saved ${link(l.name, `/contacts?list=${l.id}`)} with ${listContacts({ filters: l.filters, limit: 0 }).total} people in it` },
+  title: a => `${a.list ? `Change the list "${pick(myLists(), a.list, 'contact list').name}"${a.name ? `, call it "${a.name}"` : ''}` : `Save the list "${a.name ?? 'New list'}"`}${a.filters ? `: ${filterText(withTags(a.filters), 'contact')}` : ''}`,
+  run: a => { const old = a.list ? pick(myLists(), a.list, 'contact list') : null, l = saveSmartList({ ...(old ? { id: old.id } : { object: 'contact', name: a.name ?? 'New list' }), ...(a.name ? { name: a.name } : {}), ...(a.filters ? { filters: withTags(a.filters) } : {}) }); return `Saved ${link(l.name, `/contacts?list=${l.id}`)} with ${asSeen(() => listContacts({ filters: l.filters, limit: 0 }).total)} people in it` },
 })
 const hours = z.partialRecord(day, z.string().max(100)).describe('Open hours per day, like { "mon": "09:00-12:00, 13:00-17:00", "sat": "closed" }. Days you leave out stay as they are')
 function openHours(given: Partial<Record<string, string>>): Availability {
@@ -274,11 +278,11 @@ own({
 const tables = {
   workflow: { say: (v: string) => { const w = flow(v); return `the automation "${w.name}"${w.status === 'published' ? ', which is on now' : ''}` }, remove: (v: string) => deleteWorkflow(flow(v).id) },
   agent: { say: (v: string) => `the agent "${bot(v).name}" and everything it did`, remove: (v: string) => deleteAgent(bot(v).id) },
-  template: { say: (v: string) => `the template "${pick(listTemplates(), v, 'template').name}"`, remove: (v: string) => deleteTemplate(pick(listTemplates(), v, 'template').id) },
-  list: { say: (v: string) => { const l = pick(listSmartLists('contact'), v, 'contact list'); return `the list "${l.name}"${usedBy(usersOf(l.id))}. The people in it stay` }, remove: (v: string) => deleteSmartList(pick(listSmartLists('contact'), v, 'contact list').id) },
-  field: { say: (v: string) => { const f = field(v); return `the field "${f.name}" and what is in it everywhere${usedBy(usersOf(`${f.object}.${f.key}`))}` }, remove: (v: string) => { deleteField(field(v).id) } },
-  custom_value: { say: (v: string) => { const x = pick(listValues(), v, 'custom value'); return `the custom value "${x.name}"${usedBy(usersOf(`custom_values.${x.key}`))}` }, remove: (v: string) => { deleteValue(pick(listValues(), v, 'custom value').id) } },
-  pipeline: { say: (v: string) => { const p = pipe(v), n = listOpportunities({ pipelineId: p.id }).length; return `the pipeline "${p.name}"${n ? ` and the ${n} ${n === 1 ? 'opportunity' : 'opportunities'} in it` : ''}${usedBy(usersOf(p.id, ...p.stages.map(s => s.id)))}` }, remove: (v: string) => deletePipeline(pipe(v).id) },
+  template: { say: (v: string) => `the template "${pick(myTemplates(), v, 'template').name}"`, remove: (v: string) => deleteTemplate(pick(myTemplates(), v, 'template').id) },
+  list: { say: (v: string) => { const l = pick(myLists(), v, 'contact list'); return `the list "${l.name}"${users(l.id)}. The people in it stay` }, remove: (v: string) => deleteSmartList(pick(myLists(), v, 'contact list').id) },
+  field: { say: (v: string) => { const f = field(v); return `the field "${f.name}" and what is in it everywhere${users(`${f.object}.${f.key}`)}` }, remove: (v: string) => { deleteField(field(v).id) } },
+  custom_value: { say: (v: string) => { const x = pick(listValues(), v, 'custom value'); return `the custom value "${x.name}"${users(`custom_values.${x.key}`)}` }, remove: (v: string) => { deleteValue(pick(listValues(), v, 'custom value').id) } },
+  pipeline: { say: (v: string) => { const p = pipe(v), n = listOpportunities({ pipelineId: p.id }).length; return `the pipeline "${p.name}"${n ? ` and the ${n} ${n === 1 ? 'opportunity' : 'opportunities'} in it` : ''}${users(p.id, ...p.stages.map(s => s.id))}` }, remove: (v: string) => deletePipeline(pipe(v).id) },
   calendar: { say: (v: string) => `the calendar "${pick(listCalendars(), v, 'calendar').name}" and its past appointments`, remove: (v: string) => deleteCalendar(pick(listCalendars(), v, 'calendar').id) },
   file: { say: (v: string) => `the file "${getFile(v).name}"`, remove: (v: string) => deleteFile(v) },
 }

@@ -19,7 +19,13 @@ vi.hoisted(() => { vi.stubGlobal('window', { addEventListener() {} }); vi.stubGl
 const WEB = path.join(import.meta.dirname, '../web/src')
 const files = readdirSync(WEB, { recursive: true, encoding: 'utf8' }).filter(f => /\.tsx?$/.test(f)).map(f => ({ f, code: readFileSync(path.join(WEB, f), 'utf8') }))
 
-describe('the button at the top right', () => {
+describe('the buttons at the top right', () => {
+  it('are the dialer, light or dark, and Ask AI, on every screen, and Settings is the last line of the menu', () => {
+    const shell = files.find(({ f }) => f.endsWith('shell.tsx'))!.code, [, top] = shell.split('<div data-top-buttons'), order = ["'Close dialer' : 'Open dialer'", "'Light mode' : 'Dark mode'", '<AskButton'].map(what => top.indexOf(what))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    expect(order[0]).toBeGreaterThan(0)
+    expect(shell).toMatch(/<NavItem to="\/settings"[^>]*\/><\/SidebarMenu>\s*<\/SidebarFooter>/)
+  })
   it('says what it does and whether the panel is open', async () => {
     const { AskButton } = await import('../web/src/features/ai/assistant-panel')
     const html = (open: boolean) => renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TooltipProvider, null, createElement(AskButton, { open, onClick: () => {} }))))

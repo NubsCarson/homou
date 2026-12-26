@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { CircleCheckBig, Mail, MessageSquare, Phone, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
+import type { Me } from '@shared/team'
 import type { Task, TaskView } from '@shared/types'
 import { api, qs } from '@/lib/api'
 import { queryClient } from '@/lib/queries'
@@ -13,16 +14,17 @@ export const narrowest = ({ contactId, companyId, opportunityId }: Links): Links
 
 const store = optimistic<TaskView>('tasks')
 export const { patch: patchTask, patchMany: patchTasks, remove: removeTask, useRows: useTaskRows } = store
-export function useTasks(q: Links & { done?: boolean }, enabled = true) {
+export function useTasks(q: Links & { done?: boolean; who?: string }, enabled = true) {
   const query = useQuery({ queryKey: ['tasks', 'list', q], queryFn: () => api.get<TaskView[]>(`/tasks${qs(q)}`), enabled })
   return { ...query, rows: store.useRows(query.data) }
 }
 /** The new one is in every list it belongs to at once. The server's own news of it comes a moment later. */
 export async function addTask(input: object) {
+  const me = queryClient.getQueryData<Me>(['me'])?.id
   const task = await api.post<TaskView>('/tasks', input)
   for (const [key, rows] of queryClient.getQueriesData<TaskView[]>({ queryKey: ['tasks', 'list'] })) {
-    const { done, ...links } = key[2] as Links & { done?: boolean }
-    if (rows && !done && !rows.some(t => t.id === task.id) && Object.entries(links).every(([k, v]) => task[k as keyof Links] === v)) queryClient.setQueryData(key, [task, ...rows])
+    const { done, who, ...links } = key[2] as Links & { done?: boolean; who?: string }, a = task.assignedId, theirs = !who || (who === 'none' ? !a : who === 'both' ? !a || a === me : a === (who === 'me' ? me : who))
+    if (theirs && rows && !done && !rows.some(t => t.id === task.id) && Object.entries(links).every(([k, v]) => task[k as keyof Links] === v)) queryClient.setQueryData(key, [task, ...rows])
   }
   return task
 }

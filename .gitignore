@@ -16,3 +16,4 @@ release
 *.p8
 .key
 crm*.db*
+host/cloudflare/out

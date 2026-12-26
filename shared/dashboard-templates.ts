@@ -65,3 +65,15 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     ],
   },
 ]
+/** What each of them did and won, side by side. Also on the overview, as soon as there is a team. */
+export const TEAMMATES: Query = { source: 'team', measures: m('calls', 'texts', 'emails', 'answers', 'reply_time', 'meetings', 'won', 'won_value'), groupBy: { field: 'team.member_id' }, limit: 200 }
+/** Only offered with a team. */
+export const TEAM_TEMPLATE: DashboardTemplate = {
+  key: 'team', name: 'Team', description: 'What each teammate did and won: calls, texts, emails, answers, meetings and money', icon: 'users', range: '30d',
+  widgets: [
+    number('Answers', 'team', 'answers'), number('Usual reply time', 'team', 'reply_time'), number('Meetings', 'team', 'meetings'), number('Won', 'team', 'won_value'),
+    { title: 'Teammates', type: 'table', w: 12, h: 5, query: TEAMMATES },
+    { title: 'Won value per teammate', type: 'bar', w: 6, h: 5, query: { source: 'team', measures: m('won_value'), groupBy: { field: 'team.member_id' }, limit: 10 } },
+    { title: 'Answers over time', type: 'bar', w: 6, h: 5, query: { source: 'team', measures: m('answers'), ...over, splitBy: 'team.member_id' } },
+  ],
+}

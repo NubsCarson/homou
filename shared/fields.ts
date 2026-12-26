@@ -1,14 +1,20 @@
+import { ME } from './conditions.ts'
+import type { MemberLite } from './team.ts'
 import type { Calendar, CustomField, Operator, PipelineView, Tag } from './types.ts'
 
-export type FieldKind = 'text' | 'longtext' | 'number' | 'money' | 'date' | 'select' | 'multiselect' | 'checkbox' | 'url' | 'email' | 'phone'
+export type FieldKind = 'text' | 'longtext' | 'number' | 'money' | 'date' | 'select' | 'multiselect' | 'checkbox' | 'url' | 'email' | 'phone' | 'member'
 /** `path` is used both in filters and in merge tags: contact.first_name, {{contact.first_name}}. */
 export type FieldDef = { path: string; label: string; kind: FieldKind | 'time'; options?: { value: string; label: string }[]; filterOnly?: boolean; mergeOnly?: boolean }
-export type FieldSources = { customFields: CustomField[]; tags: Tag[]; pipelines: PipelineView[]; calendars?: (Pick<Calendar, 'id' | 'name'> & Partial<Pick<Calendar, 'slug' | 'active' | 'booking'>>)[] }
+export type FieldSources = { customFields: CustomField[]; tags: Tag[]; pipelines: PipelineView[]; calendars?: (Pick<Calendar, 'id' | 'name'> & Partial<Pick<Calendar, 'slug' | 'active' | 'booking'>>)[]; /** Everybody, for fields that hold a person. Left out or empty while you work alone, and then there are none. */ team?: MemberLite[] }
 
 const f = (path: string, label: string, kind: FieldDef['kind'] = 'text', extra: Partial<FieldDef> = {}): FieldDef => ({ path, label, kind, ...extra })
 const opts = (...values: string[]) => values.map(v => ({ value: v, label: (v[0].toUpperCase() + v.slice(1)).replaceAll('_', ' ') }))
-const custom = (object: CustomField['object'], prefix: string, all: CustomField[]) =>
-  all.filter(c => c.object === object).map(c => f(`${prefix}.${c.key}`, c.name, c.type, c.options.length ? { options: c.options.map(o => ({ value: o, label: o })) } : {}))
+const custom = (object: CustomField['object'], prefix: string, s: FieldSources) =>
+  s.customFields.filter(c => c.object === object).map(c => (c.type === 'member' ? f(`${prefix}.${c.key}`, c.name, 'member', { options: people(s) }) : f(`${prefix}.${c.key}`, c.name, c.type, c.options.length ? { options: c.options.map(o => ({ value: o, label: o })) } : {})))
+/** Whoever is asking first, then everybody. Who left is still found, or an old filter would show an id. */
+const people = (s: FieldSources) => [{ value: ME, label: 'Me' }, ...(s.team ?? []).map(p => ({ value: p.id, label: p.status === 'left' ? `${p.name} (left)` : p.name }))]
+/** Whose it is. Only there with a team. */
+const assigned = (s: FieldSources, on: string, label: string) => (s.team?.length ? [f(`${on}.assigned_id`, label, 'member', { options: people(s), filterOnly: true })] : [])
 
 export const contactFields = (s: FieldSources): FieldDef[] => [
   f('contact.name', 'Full name'), f('contact.first_name', 'First name'), f('contact.last_name', 'Last name'),
@@ -26,12 +32,12 @@ export const contactFields = (s: FieldSources): FieldDef[] => [
   f('contact.created_at', 'Added on', 'date'), f('contact.last_activity_at', 'Last activity', 'date'),
   f('contact.last_inbound_at', 'Last heard from', 'date', { filterOnly: true }), f('contact.last_outbound_at', 'Last contacted', 'date', { filterOnly: true }),
   f('contact.open_opportunities', 'Open opportunities', 'number', { filterOnly: true }),
-  ...custom('contact', 'contact', s.customFields),
+  ...assigned(s, 'contact', 'Assigned to'), ...(s.team?.length ? [f('contact.follower_ids', 'Followers', 'member', { options: people(s), filterOnly: true })] : []), ...custom('contact', 'contact', s),
 ]
 export const companyFields = (s: FieldSources): FieldDef[] => [
   f('company.name', 'Company name'), f('company.website', 'Company website', 'url'), f('company.phone', 'Company phone', 'phone'), f('company.email', 'Company email', 'email'),
   f('company.industry', 'Company industry'), f('company.city', 'Company city'), f('company.state', 'Company state'), f('company.created_at', 'Company added on', 'date'),
-  ...custom('company', 'company', s.customFields),
+  ...assigned(s, 'company', 'Company assigned to'), ...custom('company', 'company', s),
 ]
 export const opportunityFields = (s: FieldSources): FieldDef[] => [
   f('opportunity.name', 'Opportunity name'),
@@ -42,7 +48,7 @@ export const opportunityFields = (s: FieldSources): FieldDef[] => [
   f('opportunity.value', 'Opportunity value', 'money'), f('opportunity.source', 'Opportunity source'),
   f('opportunity.expected_close_at', 'Expected close', 'date'), f('opportunity.created_at', 'Opportunity created', 'date'), f('opportunity.stage_changed_at', 'Stage changed', 'date', { filterOnly: true }),
   f('opportunity.closed_at', 'Closed on', 'date', { filterOnly: true }), f('opportunity.lost_reason', 'Lost reason', 'text', { filterOnly: true }),
-  ...custom('opportunity', 'opportunity', s.customFields),
+  ...assigned(s, 'opportunity', 'Opportunity assigned to'), ...custom('opportunity', 'opportunity', s),
 ]
 export const appointmentFields = (s: FieldSources): FieldDef[] => [
   f('appointment.title', 'Appointment title'),
@@ -52,6 +58,7 @@ export const appointmentFields = (s: FieldSources): FieldDef[] => [
   f('appointment.guest_date', 'Appointment date, on their clock', 'text', { mergeOnly: true }), f('appointment.guest_time', 'Appointment time, on their clock', 'text', { mergeOnly: true }),
   f('appointment.meeting_location', 'Meeting location', 'text', { mergeOnly: true }), f('calendar.name', 'Calendar name', 'text', { mergeOnly: true }),
   f('appointment.manage_link', 'Link to move or cancel', 'url', { mergeOnly: true }), f('appointment.answers', 'Answers from the booking page', 'longtext', { mergeOnly: true }),
+  ...assigned(s, 'appointment', 'Appointment with'),
 ]
 /** The link to every booking page that is on. */
 export const bookingFields = (s: FieldSources): FieldDef[] => (s.calendars ?? []).filter(c => c.slug && c.active && c.booking?.on).map(c => f(`booking.${c.slug}`, `Booking link: ${c.name}`, 'url', { mergeOnly: true }))
@@ -64,6 +71,14 @@ export const nowFields: FieldDef[] = [
   f('right_now.clock', 'Time of day', 'time', { filterOnly: true }),
   f('right_now.weekday', 'Day of the week', 'select', { options: [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']].map(([value, label]) => ({ value, label })), filterOnly: true }),
 ]
+const person = (on: string, label: string): FieldDef[] => [
+  f(`${on}.name`, label, 'text', { mergeOnly: true }), f(`${on}.first_name`, `${label}: first name`, 'text', { mergeOnly: true }), f(`${on}.email`, `${label}: email`, 'email', { mergeOnly: true }), f(`${on}.phone`, `${label}: own phone`, 'phone', { mergeOnly: true }),
+  f(`${on}.number`, `${label}: number`, 'phone', { mergeOnly: true }), f(`${on}.title`, `${label}: job title`, 'text', { mergeOnly: true }), f(`${on}.signature`, `${label}: signature`, 'longtext', { mergeOnly: true }), f(`${on}.booking_link`, `${label}: booking link`, 'url', { mergeOnly: true }),
+]
+/** The contact's teammate. Only with a team. */
+export const assignedFields = (s: FieldSources): FieldDef[] => (s.team?.length ? person('assigned', 'Assigned person') : [])
+/** The teammate a meeting is with. Only with a team. */
+export const hostFields = (s: FieldSources): FieldDef[] => (s.team?.length ? person('host', 'Person of the meeting') : [])
 export const accountFields: FieldDef[] = [
   f('user.name', 'Your name', 'text', { mergeOnly: true }), f('user.first_name', 'Your first name', 'text', { mergeOnly: true }), f('user.email', 'Your email', 'email', { mergeOnly: true }), f('user.phone', 'Your phone', 'phone', { mergeOnly: true }),
   f('location.name', 'Business name', 'text', { mergeOnly: true }), f('location.website', 'Business website', 'url', { mergeOnly: true }), f('location.address', 'Business address', 'text', { mergeOnly: true }),
@@ -80,6 +95,7 @@ export const OPERATORS: Record<FieldDef['kind'], Operator[]> = {
   money: ['is', 'gt', 'gte', 'lt', 'lte', 'is_empty', 'is_not_empty'],
   date: ['in_last_days', 'not_in_last_days', 'in_next_days', 'before', 'after', 'is_empty', 'is_not_empty'],
   select: ['includes_any', 'includes_none', 'is_empty', 'is_not_empty'],
+  member: ['includes_any', 'includes_none', 'is_empty', 'is_not_empty'],
   multiselect: ['includes_any', 'includes_all', 'includes_none', 'is_empty', 'is_not_empty'],
   checkbox: ['is_true', 'is_false'],
   time: ['between', 'not_between'],

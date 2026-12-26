@@ -3,7 +3,9 @@ import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { FileView } from '@shared/types'
 import { hasWords } from '@shared/words'
+import { FIRST_ID } from '@shared/team'
 import { ContactLink } from '@/components/app/contact'
+import { PersonName, usePeople } from '@/components/app/person'
 import { EmptyState, Page } from '@/components/app/page'
 import { SearchInput } from '@/components/app/search-input'
 import { Button } from '@/components/ui/button'
@@ -15,6 +17,7 @@ import { DropZone, FileThumb, UploadButton, UploadProgress } from '@/features/fi
 import { FilePreview, RenameInput } from '@/features/files/file-preview'
 import { downloadUrl, folderOf, FROM_MESSAGES, GENERAL, patchFile, removeFile, uploadFiles, useFiles } from '@/features/files/files'
 import { MoveMenu, useFolders } from '@/features/files/move-menu'
+import { useMay, useMine } from '@/features/records/assign'
 import { useGone } from '@/hooks/use-gone'
 import { useMore } from '@/hooks/use-more'
 import { useSearchParams } from '@/hooks/use-search-params'
@@ -27,6 +30,7 @@ const SORTS = [{ value: 'newest', label: 'Newest first' }, { value: 'name', labe
 const DRAG = 'application/x-crm-file'
 
 export default function FilesPage() {
+  const may = useMay()
   const [params, setParams] = useSearchParams()
   const set = (patch: Record<string, string | null>, replace = false) => setParams(prev => { const p = new URLSearchParams(prev); for (const [k, v] of Object.entries(patch)) if (v) p.set(k, v); else p.delete(k); return p }, { replace })
   const [view, setView] = usePref<'grid' | 'list'>('files_view', 'grid')
@@ -71,7 +75,7 @@ export default function FilesPage() {
         <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={v => v && setView(v as 'grid' | 'list')} aria-label="View">
           <ToggleGroupItem value="grid" aria-label="Grid" title="Grid" className="px-2"><Grid2x2 /></ToggleGroupItem><ToggleGroupItem value="list" aria-label="List" title="List" className="px-2"><List /></ToggleGroupItem>
         </ToggleGroup>
-        <UploadButton target={target} size="sm">Upload</UploadButton>
+        {may('write') && <UploadButton target={target} size="sm">Upload</UploadButton>}
       </>
     )}>
       <div className="flex h-full flex-col md:flex-row">
@@ -136,7 +140,7 @@ function FolderItem({ name, label, icon, count, active, onOpen, onRename, onRemo
 }
 
 function FileMenu({ file, onOpen, onRename, className }: { file: FileView; onOpen: () => void; onRename: () => void; className?: string }) {
-  const [moving, setMoving] = useState(false)
+  const [moving, setMoving] = useState(false), mine = useMine()(file.memberId)
   // Runs once the menu is gone. Any sooner and the menu takes the focus back, which closes what was just opened.
   const after = useRef<(() => void) | null>(null)
   return (
@@ -149,8 +153,8 @@ function FileMenu({ file, onOpen, onRename, className }: { file: FileView; onOpe
           <DropdownMenuItem onSelect={() => { after.current = onRename }}><PencilLine />Rename</DropdownMenuItem>
           {!file.messageId && <DropdownMenuItem onSelect={() => { after.current = () => setMoving(true) }}><FolderInput />Move to</DropdownMenuItem>}
           <DropdownMenuItem asChild><a href={downloadUrl(file)} download={file.name}><Download />Download</a></DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={() => removeFile(file.id, `${file.name} deleted`)}><Trash2 />Delete</DropdownMenuItem>
+          {mine && <><DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => removeFile(file.id, `${file.name} deleted`)}><Trash2 />Delete</DropdownMenuItem></>}
         </DropdownMenuContent>
       </DropdownMenu>
     </span>
@@ -175,12 +179,13 @@ function GridItem({ file: f, onOpen }: ItemProps) {
   )
 }
 function ListItem({ file: f, onOpen, showFolder }: ItemProps & { showFolder: boolean }) {
-  const [renaming, setRenaming] = useState(false)
+  const [renaming, setRenaming] = useState(false), team = usePeople().team.length > 0
   return (
     <li {...draggable(f)} className="flex items-center gap-3 px-3 py-1.5 text-[13px] hover:bg-muted/40">
       <button type="button" tabIndex={-1} aria-hidden onClick={onOpen}><FileThumb file={f} className="size-9" /></button>
       <div className="min-w-0 flex-1">{renaming ? <RenameInput file={f} autoFocus onDone={() => setRenaming(false)} /> : <button type="button" onClick={onOpen} className="block max-w-full truncate rounded-sm text-sm font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{f.name}</button>}</div>
       <span className="hidden w-36 truncate text-muted-foreground lg:block">{f.contactId && <ContactLink id={f.contactId} name={f.contactName} />}</span>
+      {team && <span className="hidden w-28 text-muted-foreground lg:block" title="Added by">{!f.messageId && <PersonName id={f.memberId ?? FIRST_ID} />}</span>}
       {showFolder && <span className="hidden w-32 truncate text-muted-foreground sm:block">{folderOf(f)}</span>}
       <span className="w-16 text-right text-muted-foreground tabular-nums">{fileSize(f.size)}</span>
       <span className="hidden w-24 text-right text-muted-foreground tabular-nums sm:block">{dayLabel(f.createdAt)}</span>

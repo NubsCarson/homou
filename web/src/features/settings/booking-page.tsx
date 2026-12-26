@@ -24,7 +24,7 @@ import { SortableList, SortableRow } from '@/features/contacts/sortable'
 import { NeedNote, NeedsLine } from '@/features/needs/line'
 import { useNeed } from '@/features/needs/use-need'
 import { api } from '@/lib/api'
-import { useAccount, useFieldSources, usePipelines, useTags } from '@/lib/queries'
+import { useAccount, useFieldSources, useMe, usePipelines, useTags } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { Reminders } from './booking-reminders'
 import { blurOnEnter, Line, Stack, useSave } from './calendar-rows'
@@ -179,7 +179,7 @@ function Questions({ type, b, set }: { type: Calendar; b: BookingSettings; set: 
 function TextBoxes() {
   const { data } = useWidget(), words = 'text-brand underline-offset-4 hover:underline'
   if (!data || data.onBooking === 'no_phone') return null
-  return <p className="text-[13px] text-pretty text-muted-foreground">{data.onBooking === 'asks' ? <>With the phone number come two empty boxes to agree to texts. Reminders by text only go to people who tick one. <Link to="/settings/widget" className={words}>Change the words</Link></> : <>People cannot agree to texts here yet, so they get no reminders by text. <Link to="/settings/business" className={words}>Add the name of your business and your email</Link></>}</p>
+  return <p className="text-[13px] text-pretty text-muted-foreground">{data.onBooking === 'asks' ? <>With the phone number come two empty boxes to agree to texts. Reminders by text only go to people who tick one. <Link to="/settings/widget" className={words}>Change the words</Link></> : <>People cannot agree to texts here yet, so they get no reminders by text. Add <Link to="/settings/business#businessName" className={words}>the name of your business</Link> and <Link to="/settings/profile#ownerEmail" className={words}>your email</Link>.</>}</p>
 }
 function Question({ f, places, forced, onChange }: { f: BookingField; places: FieldDef[]; forced: boolean; onChange: (change: Partial<BookingField>) => void }) {
   const [label, setLabel] = useState(f.label)
@@ -234,7 +234,8 @@ function InCrm({ b, set }: { b: BookingSettings; set: (patch: Partial<BookingSet
 
 // ---- Preview ----
 
-export const useWidget = () => useQuery({ queryKey: ['settings', 'widget'], queryFn: () => api.get<WidgetView>('/widget') })
+/** Part of the setup, so whoever only has a page of their own does not get it. */
+export const useWidget = () => useQuery({ queryKey: ['settings', 'widget'], queryFn: () => api.get<WidgetView>('/widget'), enabled: useMe()?.rights.setup !== false })
 
 const SHOW = [['pick', 'Times'], ['form', 'Questions'], ['done', 'Booked']] as const
 /** The real page, next to its settings. A new version loads behind the one on screen, so it never goes blank. */

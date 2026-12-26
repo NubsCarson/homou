@@ -9,7 +9,7 @@ import { createTask, listTasks } from '../server/services/tasks.ts'
 import { GROUPS, groupByDue, groupOf, sortTasks, startDue, type GroupKey } from '../web/src/features/tasks/groups.ts'
 import { dueLabel, endOfDay, named, readDue, understand } from '../web/src/features/tasks/parse.ts'
 
-const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: await r.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: r.status, json: await r.json() as any } }
 // Thursday
 const now = new Date(2026, 11, 24, 10, 30)
 const at = (month: number, date: number, h?: number, m = 0, year = 2026) => (h === undefined ? endOfDay(new Date(year, month - 1, date)) : new Date(year, month - 1, date, h, m).getTime())

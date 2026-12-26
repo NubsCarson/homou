@@ -12,7 +12,7 @@ import { syncNow } from '../server/providers/twilio-sync.ts'
 import type { WebReply } from '../server/providers/web.ts'
 import { heldBack, noteConsent } from '../server/services/consent.ts'
 import { checkMany } from '../server/services/contact-bulk.ts'
-import { createContact, deleteContacts } from '../server/services/contacts.ts'
+import { createContact, eraseContacts } from '../server/services/contacts.ts'
 import { deliverDue, receiveMessage, sendMessage } from '../server/services/messages.ts'
 import { runAs } from '../server/lib/bus.ts'
 import { saveAiSettings, useFakeModel } from '../server/ai/client.ts'
@@ -23,7 +23,7 @@ import { createWorkflow, publish } from '../server/workflows/store.ts'
 import * as reg from '../server/services/registration.ts'
 import { splitAddress } from '../server/services/registration-texts.ts'
 import { optInFacts, saveWidget, takeWidget, widgetPreview } from '../server/services/widget.ts'
-import { BUSINESS_TYPES, EMPTY_FORM, FEES, INDUSTRIES, KNOWN_CODES, nextStep, priceOf, problemsIn, reasonFor, showTaxId, SOLE_INDUSTRIES, STEPS, taxIdProblem, type RegistrationForm, type RegistrationView } from '../shared/registration.ts'
+import { BUSINESS_TYPES, EMPTY_FORM, FEES, INDUSTRIES, KNOWN_CODES, nextStep, priceOf, problemsIn, reasonFor, showTaxId, SOLE_INDUSTRIES, STEPS, taxIdProblem, type RegistrationForm, type RegistrationView, outcome } from '../shared/registration.ts'
 import { readLetter } from '../web/src/features/settings/registration/irs-letter.ts'
 import { SID, startFakeTwilio, TOKEN } from './fake-twilio.ts'
 
@@ -37,12 +37,12 @@ vi.mock('../server/providers/web.ts', async original => {
   } }
 })
 
-const deleteContact = (id: string) => deleteContacts([id])
+const deleteContact = (id: string) => eraseContacts([id])
 let fake: Awaited<ReturnType<typeof startFakeTwilio>>
 const PAGE = 'https://chat.northwind.example', SITE = 'https://northwind.example', TAX_ID = '12-3456789'
 const LOCAL = '+14155550101', SECOND = '+14155550102', US = '+13125550147', CANADIAN = '+16045550123'
-const call = async (method: string, path = '', body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone/registration${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: res.status, ...(await res.json() as RegistrationView & { error?: string; code?: string; data?: any }) } }
-const phone = async (method: string, path: string, body?: unknown) => (await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })).json() as any
+const call = async (method: string, path = '', body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone/registration${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }); return { status: res.status, ...(await res.json() as RegistrationView & { error?: string; code?: string; data?: any }) } }
+const phone = async (method: string, path: string, body?: unknown) => (await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' })).json() as any
 const paid = () => fake.charged.map(c => `${c.what} ${c.cents}`)
 const news = () => db.select().from(notifications).all().map(n => n.title)
 const asked = (re: RegExp) => fake.requests.filter(r => re.test(`${r.method} ${r.path}`))
@@ -276,6 +276,25 @@ describe('the 24 checks', () => {
     web.pages.set(`${SITE}/contact`, { body: '<h1>Contact Northwind Studio LLC</h1><p>Write to us.</p>' })
     expect(await run()).toEqual(expect.arrayContaining(['form', 'boxes', 'policy_links']))
   })
+  it('read a form that another service puts on the page', async () => {
+    online(); policies()
+    const there = 'https://api.leadconnectorhq.com/widget/form/abc', frame = (boxes: string) => { web.pages.set(there, { body: `<form><label>Phone <input type="tel" name="phone"></label>${boxes}</form>` }) }
+    web.pages.set(`${SITE}/contact`, { body: `<h1>Contact Northwind Studio LLC</h1><p>Write to us.</p><iframe src="${there}"></iframe><a href="/privacy">Privacy policy</a> <a href="/terms">Terms</a>` })
+    frame(box('reminder') + box('marketing'))
+    expect(await run()).toEqual([])
+    frame(box('reminder', 'checked') + box('marketing'))
+    expect(await run()).toEqual(['boxes'])
+    // Nobody can read this one, which is no reason to say that there is none.
+    web.pages.set(there, { body: '<script src="/form.js"></script>' })
+    expect(await run()).toEqual([])
+  })
+  it('want a second box only when there are offers', async () => {
+    online(); policies(); contact(box('reminder'))
+    const plain = { volume: 'low' as const, usecase: '', samples: ['Northwind: Hi [First name], we got your question and will answer shortly. Reply STOP to opt out.', 'Northwind: Hi [First name], your visit is on [date] at [time]. Reply STOP to opt out.'], description: 'Northwind Studio LLC, known as Northwind, sends reminders and answers to people who agreed to get them on our contact page.', flow: `People visit ${SITE}/contact, enter their number and tick an empty box: "I agree to receive reminder text messages from Northwind Studio LLC. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out."`, confirmation: 'Northwind: You are signed up for reminders and answers by text. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out.' }
+    expect(await run(plain)).toEqual([])
+    expect(await run({ ...plain, description: `${plain.description} That includes but is not limited to questions about a visit.` })).toEqual([])
+    expect(await run({ ...plain, confirmation: plain.confirmation.replace('answers', 'offers') })).toEqual(['offers'])
+  })
   it('read what is written', async () => {
     online(); policies(); contact(box('reminder') + box('marketing'))
     const [offer, visit] = MANUAL.samples!
@@ -353,10 +372,13 @@ describe('sending it for the owner', () => {
     expect(paid()).toEqual([])
     const sent = await call('POST', '/send', { price: 1950 })
     expect(sent).toMatchObject({ status: 200, business: { stage: 'waiting', says: 'Being registered' }, campaign: { says: 'Goes out when your business is approved' }, agreed: { once: 1950, monthly: 150 } })
+    expect(outcome(sent)).toBe('waiting')
     expect(paid()).toEqual(['business 450'])
     const posts = asked(/^POST /).map(r => r.path.replace(/(BU|IT|MG|BN)\w{10,}/g, '$1'))
-    expect(posts).toEqual(['/trusthub/v1/TrustProducts/BU/Evaluations', '/messaging/v1/a2p/BrandRegistrations'])
-    expect(Object.fromEntries(asked(/POST .*BrandRegistrations$/).at(-1)!.form)).toEqual({ CustomerProfileBundleSid: fake.profiles[0].sid, A2PProfileBundleSid: fake.products[0].sid, BrandType: 'STANDARD', SkipAutomaticSecVet: 'true' })
+    // The rehearsal has used up the first container, and Twilio takes each only once.
+    expect(posts).toEqual(['/trusthub/v1/TrustProducts', '/trusthub/v1/EndUsers', '/trusthub/v1/TrustProducts/BU/EntityAssignments', '/trusthub/v1/TrustProducts/BU/EntityAssignments', '/trusthub/v1/TrustProducts/BU/Evaluations', '/trusthub/v1/TrustProducts/BU', '/messaging/v1/a2p/BrandRegistrations'])
+    expect(fake.products).toHaveLength(2)
+    expect(Object.fromEntries(asked(/POST .*BrandRegistrations$/).at(-1)!.form)).toEqual({ CustomerProfileBundleSid: fake.profiles[0].sid, A2PProfileBundleSid: fake.products[1].sid, BrandType: 'STANDARD', SkipAutomaticSecVet: 'true' })
 
     fake.requests = []
     fake.decideBrand('APPROVED')
@@ -368,9 +390,13 @@ describe('sending it for the owner', () => {
     expect(f.getAll('MessageSamples')).toEqual(texts.samples)
     expect(Object.fromEntries(f)).toMatchObject({ UsAppToPersonUsecase: 'LOW_VOLUME', Description: texts.description, MessageFlow: texts.flow, PrivacyPolicyUrl: `${PAGE}/privacy`, TermsAndConditionsUrl: `${PAGE}/terms`, OptInMessage: texts.confirmation, HasEmbeddedLinks: 'true', HasEmbeddedPhone: 'false', AgeGated: 'false', DirectLending: 'false' })
     expect(news()).toEqual(expect.arrayContaining(['Your business is registered for texting', 'Your campaign is with the reviewers']))
+    const half = await call('GET')
+    expect([half.business.stage, outcome(half)]).toEqual(['approved', 'waiting'])
+    expect(outcome({ ...half, campaign: { ...half.campaign, stage: 'failed' } })).toBe('failed')
 
     fake.decideCampaign('VERIFIED')
     await minute(31)
+    expect(outcome(await call('GET'))).toBe('approved')
     expect(await call('GET')).toMatchObject({ campaign: { stage: 'approved' }, numbers: [{ number: LOCAL, state: 'getting_ready' }] })
     expect(news()).toContain('Your registration is approved')
     expect(paid()).toEqual(['business 450', 'campaign 1500'])
@@ -716,7 +742,7 @@ describe('texts from numbers that are not registered', () => {
 
   it('are stopped before they leave, by hand and by themselves', async () => {
     const maya = person()
-    const no = await app.request('http://localhost:4747/api/messages', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ contactId: maya.id, channel: 'sms', body: 'Hello' }) })
+    const no = await app.request('http://localhost:4747/api/messages', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ contactId: maya.id, channel: 'sms', body: 'Hello' }) }, { door: 'home' })
     expect(no.status).toBe(409)
     expect(await no.json()).toMatchObject({ code: 'not_registered', error: expect.stringContaining('until your registration is approved'), data: { link: '/settings/phone/registration' } })
     // Planned before, due now.

@@ -6,7 +6,7 @@ import { db, mailboxes, syncState } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { eventsSettled, onEvent } from '../server/lib/bus.ts'
 import { setAccount, setSetting } from '../server/lib/settings.ts'
-import { deleteContacts, mergeContacts } from '../server/services/contacts.ts'
+import { mergeContacts, eraseContacts } from '../server/services/contacts.ts'
 import { noteEvent } from '../server/services/email-log.ts'
 import { filePath, saveFile } from '../server/services/files.ts'
 import { deliverDue, sendMessage } from '../server/services/messages.ts'
@@ -67,7 +67,7 @@ it('never writes to an address again that unsubscribed, also when the CRM closes
   noteEvent(sent(now), { type: 'unsubscribe' })
   expect(blockedAs(now.email!)).toBe('unsubscribed')
   // The owner clears out the list, and then someone on it clicks the link in the email.
-  const id = sent(gone); deleteContacts([gone.id, late.id]); await settled()
+  const id = sent(gone); eraseContacts([gone.id, late.id]); await settled()
   expect(blockedAs(gone.email!)).toBeNull()
   noteEvent(id, { type: 'unsubscribe' }); await settled()
   expect([blockedAs(gone.email!), blockedAs(late.email!)]).toEqual(['unsubscribed', null])

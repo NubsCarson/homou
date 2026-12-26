@@ -90,7 +90,7 @@ describe('a text is a reminder or an answer, or an offer', () => {
   it('to many at once', async () => {
     const people = [ticked(true, false), ticked(false, true), ticked(true, true), ticked(false, false)], ids = people.map(c => c.id), many = (offer?: boolean) => checkMany({ ids, channel: 'sms', body: 'Hi', offer })
     expect([many(), many(true)]).toMatchObject([{ ready: [ids[0], ids[2]], notAgreed: 2 }, { ready: [ids[1], ids[2]], notAgreed: 2 }])
-    const ask = async (path: string, body: object) => (await app.request(`http://localhost:4747/api/contacts/message${path}`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ ids, channel: 'sms', body: 'Hi', ...body }) })).json() as any
+    const ask = async (path: string, body: object) => (await app.request(`http://localhost:4747/api/contacts/message${path}`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ ids, channel: 'sms', body: 'Hi', ...body }) }, { door: 'home' })).json() as any
     expect((await ask('/check', { offer: true })).ready).toEqual([ids[1], ids[2]])
     const { messageIds } = await ask('', { offer: true })
     expect(db.select().from(messages).all().filter(m => messageIds.includes(m.id)).map(m => [m.contactId, m.offer])).toEqual([[ids[1], true], [ids[2], true]])

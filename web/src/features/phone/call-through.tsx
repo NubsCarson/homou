@@ -150,7 +150,7 @@ export function CallThrough({ tasks, stamp, onExit }: { tasks: TaskView[]; stamp
         : !row ? <TheEnd sitting={sitting} q={q} onExit={leave} onSkipped={() => { change(s => ({ ...s, skipped: [] })); goOn() }} onAgain={ids => { begin({ only: ids }); justStarted(); setSitting(loadSitting()!); setLast(null); goOn() }} /> : (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto border-t lg:flex-row lg:overflow-hidden">
             <section aria-label={mine ? 'Current call' : 'Next call'} className="flex flex-1 flex-col p-5 lg:overflow-y-auto lg:p-10">
-              <div className="mx-auto w-full max-w-lg space-y-5 lg:pt-10">
+              <div className="w-full max-w-lg space-y-5">
                 <Who row={row} now={now} />
                 {task && (task.title !== `Call ${row.name}` || task.description || task.opportunityId) && (
                   <div>{task.title !== `Call ${row.name}` && <p className="font-medium text-pretty">{task.title}</p>}{task.description && <p className="mt-1 text-pretty whitespace-pre-wrap text-muted-foreground">{task.description}</p>}{task.opportunityId && <Link to={`/opportunities?deal=${task.opportunityId}`} className="mt-1 inline-flex items-center gap-1.5 text-[13px] text-muted-foreground underline-offset-4 hover:underline"><KanbanSquare className="size-3.5" />{task.opportunityName}</Link>}</div>

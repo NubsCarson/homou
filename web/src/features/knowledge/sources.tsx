@@ -8,12 +8,13 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Progress } from '@/components/ui/progress'
 import { Switch } from '@/components/ui/switch'
-import { useAgents } from '@/features/ai/data'
+import { useAgents, useOwnsAi } from '@/features/ai/data'
 import { DropZone, UploadProgress } from '@/features/files/file-parts'
 import { FilePicker } from '@/features/files/file-picker'
 import { uploadFiles, useFiles } from '@/features/files/files'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api, showError } from '@/lib/api'
+import { useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { AddCode } from './add-code'
 import { AddLink } from './add-link'
@@ -46,7 +47,8 @@ export function Sources({ sources, agentIds, kinds = ['link', 'file', 'repo', 'n
   const [adding, setAdding] = useState<Kind | null>(null), input = useRef<HTMLInputElement>(null)
   // Without anything to pick from, the way there goes straight to this computer.
   const { rows: files } = useFiles()
-  const adds = ADDS.filter(a => kinds.includes(a.kind)), target = { folder: 'Knowledge' }
+  // Only owners connect GitHub, and only whoever sets things up changes what AI knows.
+  const owner = useOwnsAi(), may = useMayTeach(), adds = ADDS.filter(a => may && kinds.includes(a.kind) && (a.kind !== 'repo' || owner)), target = { folder: 'Knowledge' }
   // What the whole company has already is not read a second time for one agent.
   const added = (k: KnowledgeView) => { if (agentIds && !k.agentIds) toast(`Every agent knows "${k.title}" already`, { description: 'It is under Company knowledge.' }) }
   const take = (fileId: string) => addSource({ kind: 'file', config: { fileId }, agentIds }).then(added, showError)
@@ -57,7 +59,7 @@ export function Sources({ sources, agentIds, kinds = ['link', 'file', 'repo', 'n
       <input ref={input} type="file" multiple hidden accept={ACCEPT} aria-label="Choose files" onChange={e => { const files = [...e.target.files ?? []]; e.target.value = ''; void read(files) }} />
       {!sources.length ? (
         <>
-          <p className="text-pretty text-muted-foreground">{empty}</p>
+          <p className="text-pretty text-muted-foreground">{may ? empty : 'Nothing here yet. An admin can add to it.'}</p>
           <div className="grid gap-2 @lg:grid-cols-2">{adds.map(({ kind, icon: Icon, label, hint }) => (
             <button key={kind} type="button" onClick={() => start(kind)} className="flex items-center gap-3 rounded-lg border p-3 text-left transition-colors outline-none hover:border-foreground/25 hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40"><span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted"><Icon className="size-4 text-foreground/80" /></span><span className="min-w-0"><span className="block font-medium">Add a {label === 'GitHub' ? 'GitHub repository' : label.toLowerCase()}</span><span className="block truncate text-[13px] text-muted-foreground">{hint}</span></span></button>
           ))}</div>
@@ -72,9 +74,10 @@ export function Sources({ sources, agentIds, kinds = ['link', 'file', 'repo', 'n
     </DropZone>
   )
 }
+const useMayTeach = () => useMe()?.rights.setup !== false
 
 function Source({ source: k, showUsers, onOpen }: { source: KnowledgeView; showUsers: boolean; onOpen: () => void }) {
-  const { data: agents } = useAgents()
+  const { data: agents } = useAgents(), may = useMayTeach()
   const { icon: Icon, label } = KINDS[k.kind], working = k.status === 'working', failed = k.status === 'failed'
   const again = () => { void api.post(`/knowledge/${k.id}/sync`).catch(showError) }
   const total = k.progress?.total ?? 0
@@ -89,7 +92,7 @@ function Source({ source: k, showUsers, onOpen }: { source: KnowledgeView; showU
         {showUsers && (k.agentIds?.length ?? 0) > 1 && <p className="flex items-start gap-1 text-[13px] text-pretty text-muted-foreground"><Users className="mt-0.75 size-3.5 shrink-0" />Shared by {usersText(k.agentIds, agents)}</p>}
         {working && <Progress aria-label={`Reading ${k.title}`} value={total > 1 ? (k.progress!.done / total) * 100 : undefined} className={cn('mt-2 h-1 max-w-72 bg-muted', total <= 1 && 'animate-pulse')} />}
       </div>
-      <div className="relative z-10 flex shrink-0 items-center gap-1">
+      {may && <div className="relative z-10 flex shrink-0 items-center gap-1">
         {failed ? <Button size="xs" variant="outline" onClick={again}>Try again</Button> : k.kind !== 'note' && <Button size="icon-xs" variant="ghost" disabled={working} aria-label={`Read ${k.title} again`} title="Read it again" className="text-muted-foreground max-sm:hidden" onClick={again}><RefreshCw className={cn(working && 'animate-spin')} /></Button>}
         <Switch size="sm" aria-label={`AI uses ${k.title}`} title={k.enabled ? 'AI uses this' : 'AI ignores this'} checked={k.enabled} onCheckedChange={enabled => void patchSource(k.id, { enabled })} />
         <DropdownMenu>
@@ -101,7 +104,7 @@ function Source({ source: k, showUsers, onOpen }: { source: KnowledgeView; showU
             <DropdownMenuItem variant="destructive" onSelect={() => removeSource(k.id, `Removed "${k.title}"`)}><Trash2 />Remove</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-      </div>
+      </div>}
     </li>
   )
 }

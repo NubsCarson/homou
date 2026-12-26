@@ -1,6 +1,9 @@
 import { duty } from './duty.ts'
 
 const timers: NodeJS.Timeout[] = []
+let going = 0
+/** How many jobs are in the middle of something. */
+export const jobsGoing = () => going
 
 /**
  * Repeats a job in the background. A slow run is never overlapped, and an error never stops the next run.
@@ -10,9 +13,10 @@ const timers: NodeJS.Timeout[] = []
 export function every(ms: number, name: string, job: () => unknown | Promise<unknown>, { everywhere = false, quiet = false } = {}) {
   let busy = false
   const run = async () => {
-    if (busy || !(everywhere || (quiet ? duty.mine() : duty.here()))) return
+    if (busy || duty.closing || duty.asleep() || !(everywhere || (quiet ? duty.mine() : duty.here()))) return
     busy = true
-    try { await job() } catch (err) { console.error(`[${name}]`, err instanceof Error ? err.message : err) } finally { busy = false }
+    going++
+    try { await job() } catch (err) { console.error(`[${name}]`, err instanceof Error ? err.message : err) } finally { busy = false; going-- }
   }
   timers.push(setInterval(run, ms))
   return run

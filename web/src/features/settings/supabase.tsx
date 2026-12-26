@@ -3,9 +3,10 @@ import { Check, ChevronRight, CircleAlert, Copy, ExternalLink, Plus, Table2 } fr
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import type { FoundCrm, Keep, Project, ProjectList, ProjectLook, SupabaseStatus } from '@shared/sync'
+import { TOKEN_RIGHTS, type FoundCrm, type Keep, type Project, type ProjectList, type ProjectLook, type SupabaseStatus } from '@shared/sync'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
@@ -13,12 +14,15 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { useOnline } from '@/features/needs/sleep'
 import { Stored } from '@/features/needs/stored'
 import { ApiError, api } from '@/lib/api'
 import { ago, dateTime, fileSize, plural } from '@/lib/format'
+import { useTeam } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { STATUS, useRunHere, useSupabase } from './supabase-work'
 
+const NEW_PROJECT = 'https://supabase.com/dashboard/new/_'
 const textLink = 'font-medium text-foreground underline-offset-4 hover:underline'
 const REGIONS: Record<string, string> = {
   'us-east-1': 'US East', 'us-east-2': 'US East', 'us-west-1': 'US West', 'us-west-2': 'US West', 'ca-central-1': 'Canada', 'sa-east-1': 'Brazil', 'eu-west-1': 'Ireland', 'eu-west-2': 'London', 'eu-west-3': 'Paris', 'eu-north-1': 'Stockholm',
@@ -26,19 +30,23 @@ const REGIONS: Record<string, string> = {
 }
 
 export function SupabaseSettings() {
-  const { data, error, refetch } = useSupabase(true)
+  const { data, error, refetch } = useSupabase(true), team = useTeam().length > 1
   if (error && !data) return <div className="flex items-center gap-3"><p className="flex-1 text-muted-foreground">{error.message}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button></div>
   if (!data) return <Skeleton className="h-40" />
   if (data.project) return <Connected status={data} />
-  return <div className="space-y-5">{data.work.state === 'off' && <Work status={data} />}<Stored className="text-sm" /><Setup tokenUrl={data.tokenUrl} /></div>
+  return <div className="space-y-5">{data.work.state === 'off' && <Work status={data} />}<Stored className="text-sm" />{team && <p className="text-[13px] text-muted-foreground">Only for your own computers. Teammates sign in instead.</p>}<Setup tokenUrl={data.tokenUrl} /></div>
 }
 
 // ---- Connecting ----
 
 const Problem = ({ children, action }: { children: ReactNode; action?: ReactNode }) => <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]"><p className="flex min-w-0 flex-1 items-start gap-1.5 text-pretty text-destructive"><CircleAlert className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 break-words">{children}</span></p>{action}</div>
 const Rights = ({ children }: { children: ReactNode }) => <b className="font-medium text-foreground">{children}</b>
-/** By the names on the page where the token is made. */
-const Permissions = () => <>Set <Rights>Database</Rights> and <Rights>Data API config</Rights> to “Read and write”, and <Rights>API keys</Rights>, <Rights>API key secrets</Rights> and <Rights>Projects (account-wide)</Rights> to “Read only”.</>
+/** To tick off while they are set on the page where the token is made. Nothing remembers the ticks. */
+const Permissions = () => (
+  <ul aria-label="Permissions" className="max-w-lg divide-y rounded-lg border">
+    {TOKEN_RIGHTS.map(([name, how]) => <li key={name}><label className="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 text-[13px] hover:bg-muted/50"><Checkbox /><span className="min-w-0 flex-1 font-medium">{name}<span className="sr-only">: </span></span><span className="text-muted-foreground">{how}</span></label></li>)}
+  </ul>
+)
 
 function Setup({ tokenUrl }: { tokenUrl: string }) {
   const [token, setToken] = useState(''), [list, setList] = useState<ProjectList | null>(null), [ref, setRef] = useState<string | null>(null), [making, setMaking] = useState(false)
@@ -49,22 +57,29 @@ function Setup({ tokenUrl }: { tokenUrl: string }) {
   useEffect(() => { if (!starting) return; const t = setInterval(() => load(token), 5_000); return () => clearInterval(t) }, [starting, load, token])
   return (
     <ol className="space-y-5">
-      <Step n={1} title="Get a token from Supabase" done={!!list}>
+      <Step n={1} title="Make a project" done={!!list}>
         {!list && <>
-          <p className="text-pretty text-muted-foreground">Choose <Rights>Generate new token</Rights> and the project you want to use, or all of them. <Permissions /> No account yet? <a href="https://supabase.com/dashboard/sign-up" target="_blank" rel="noreferrer" className={textLink}>Make a free one first</a>.</p>
-          <Button asChild variant="outline" size="sm"><a href={tokenUrl} target="_blank" rel="noreferrer">Open Supabase<ExternalLink /></a></Button>
+          <p className="text-pretty text-muted-foreground">Any name will do, and the free plan is enough. Where it asks for a database password, choose <Rights>Generate a password</Rights>. You will not need it. Have a project already? Go on with step 2.</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><Button asChild variant="outline" size="sm"><a href={NEW_PROJECT} target="_blank" rel="noreferrer">Make a project<ExternalLink /></a></Button><p className="text-[13px] text-muted-foreground">No account yet? <a href="https://supabase.com/dashboard/sign-up" target="_blank" rel="noreferrer" className={textLink}>Make a free one</a> with your email. GitHub is not needed.</p></div>
         </>}
       </Step>
-      <Step n={2} title="Paste it here" done={!!list}>
+      <Step n={2} title="Get a token for that project" done={!!list}>
+        {!list && <>
+          <p className="text-pretty text-muted-foreground">Choose <Rights>Generate new token</Rights>, pick only that project, and allow these six. Leave the rest as it is.</p>
+          <Permissions />
+          <Button asChild variant="outline" size="sm"><a href={tokenUrl} target="_blank" rel="noreferrer">Get a token<ExternalLink /></a></Button>
+        </>}
+      </Step>
+      <Step n={3} title="Paste it here" done={!!list}>
         {list ? <p className="text-muted-foreground">Accepted. It is forgotten once you are connected. <button type="button" className={cn(textLink, 'rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50')} onClick={() => { projects.reset(); setList(null); setToken(''); setRef(null); setMaking(false) }}>Use another one</button></p>
           : <TokenField value={token} onChange={t => { setToken(t); if (projects.isError) projects.reset() }} onSubmit={() => projects.mutate(token)} busy={projects.isPending} error={projects.error?.message} action="Show my projects" hint="It is only used to set things up, and never saved." />}
       </Step>
       {list && (
-        <Step n={3} title="Pick a project">
+        <Step n={4} title="Pick a project">
           {list.projects.length > 0 && <Projects list={list.projects} value={making ? null : ref} onChange={r => { setRef(r); setMaking(false) }} />}
           {making ? <NewProject token={token} organizations={list.organizations ?? []} onCancel={list.projects.length ? () => setMaking(false) : undefined} onMade={p => { setMaking(false); setRef(p.ref); load(token) }} />
             : list.organizations ? <Button type="button" variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={() => setMaking(true)}><Plus />New project</Button>
-            : <p className="text-[13px] text-pretty text-muted-foreground">{!list.projects.length && 'There is no project in your account yet. '}To make a new project from here, the token also needs Organizations with “Read only” and Organization projects with “Read and write”.</p>}
+            : <p className="text-[13px] text-pretty text-muted-foreground">{list.projects.length ? 'Not the one you want? A token only shows the projects it was made for.' : <>This token does not reach a project. <a href={NEW_PROJECT} target="_blank" rel="noreferrer" className={textLink}>Make one</a>, then a token for it.</>}</p>}
         </Step>
       )}
       {project && !making && <Create key={project.ref} token={token} project={project} />}
@@ -111,7 +126,7 @@ const nearby = () => { const zone = Intl.DateTimeFormat().resolvedOptions().time
 function NewProject({ token, organizations, onCancel, onMade }: { token: string; organizations: { slug: string; name: string }[]; onCancel?: () => void; onMade: (p: Project) => void }) {
   const [name, setName] = useState('Homou'), [organization, setOrganization] = useState(organizations[0]?.slug ?? ''), [region, setRegion] = useState(nearby)
   const make = useMutation({ mutationFn: () => api.post<Project>('/supabase/projects/new', { token, name, organization, region }), onError: () => {}, onSuccess: onMade })
-  if (!organizations.length) return <p className="text-[13px] text-pretty text-muted-foreground">You have no organization in Supabase yet. <a href="https://supabase.com/dashboard/new" target="_blank" rel="noreferrer" className={textLink}>Make one there</a>, then paste the token again.</p>
+  if (!organizations.length) return <p className="text-[13px] text-pretty text-muted-foreground">You have no organization in Supabase yet. <a href={NEW_PROJECT} target="_blank" rel="noreferrer" className={textLink}>Make one there</a>, then paste the token again.</p>
   return (
     <form className="space-y-4 rounded-lg bg-muted/50 p-4" onSubmit={e => { e.preventDefault(); if (name.trim() && !make.isPending) make.mutate() }}>
       <div className="grid gap-3 sm:grid-cols-3">
@@ -141,12 +156,12 @@ function Create({ token, project }: { token: string; project: Project }) {
     mutationFn: (choice: { keep?: Keep; confirm?: string }) => api.post<SupabaseStatus>('/supabase/connect', { token, ref: project.ref, ...choice }), onError: err => { if (err instanceof ApiError && err.code === 'has_crm') void look.refetch() },
     onSuccess: s => { qc.setQueryData(STATUS, s); toast.success(`Connected to ${project.name}`, { id: 'connected' }) },
   })
-  if (look.isPending) return <Step n={4} title="Create the tables"><p className="flex items-center gap-2 text-muted-foreground"><Spinner className="size-3.5" />Looking at the project</p></Step>
-  if (look.error) return <Step n={4} title="Create the tables"><Problem action={<Button size="xs" variant="outline" onClick={() => void look.refetch()}>Try again</Button>}>{look.error.message}</Problem></Step>
+  if (look.isPending) return <Step n={5} title="Create the tables"><p className="flex items-center gap-2 text-muted-foreground"><Spinner className="size-3.5" />Looking at the project</p></Step>
+  if (look.error) return <Step n={5} title="Create the tables"><Problem action={<Button size="xs" variant="outline" onClick={() => void look.refetch()}>Try again</Button>}>{look.error.message}</Problem></Step>
   const { tables, found } = look.data
-  if (found) return <Step n={4} title="Choose which data to keep"><Choose found={found} busy={connect.isPending} error={connect.error?.message} onPick={(keep, confirm) => connect.mutate({ keep, confirm })} /></Step>
+  if (found) return <Step n={5} title="Choose which data to keep"><Choose found={found} busy={connect.isPending} error={connect.error?.message} onPick={(keep, confirm) => connect.mutate({ keep, confirm })} /></Step>
   return (
-    <Step n={4} title="Create the tables">
+    <Step n={5} title="Create the tables">
       <p className="text-pretty text-muted-foreground">This makes {plural(tables.length, 'table')} in a part of their own called <b className="font-medium text-foreground">crm</b>, and a private place for files. Nothing else in the project is read or changed, and only this CRM gets in. Then everything you have here goes there, and every change from now on.</p>
       <Collapsible>
         <CollapsibleTrigger className="group -mx-1 flex items-center gap-1 rounded-md px-1 text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"><ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />See what is made</CollapsibleTrigger>
@@ -207,8 +222,8 @@ function Connected({ status: s }: { status: SupabaseStatus }) {
       {problem?.fix === 'token' && pasting && <Renew tokenUrl={s.tokenUrl} onDone={() => setPasting(false)} />}
       {problem?.fix === 'choose' && <ChooseAgain />}
 
-      <div className="flex items-center gap-3 rounded-lg border px-3 py-2.5">
-        <div className="min-w-0 flex-1"><p className="truncate font-medium" title={project.name}>{project.name}</p><p className="truncate text-[13px] text-muted-foreground">{project.organization || 'Supabase'}</p></div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5">
+        <div className="min-w-52 flex-1"><p className="truncate font-medium" title={project.name}>{project.name}</p><p className="text-[13px] text-pretty text-muted-foreground">{project.organization && `${project.organization}. `}To see your tables in the Table Editor there, choose <Rights>crm</Rights> instead of public.</p></div>
         <Button asChild variant="outline" size="sm"><a href={project.tablesUrl} target="_blank" rel="noreferrer">Open the tables<ExternalLink /></a></Button>
       </div>
 
@@ -251,8 +266,8 @@ function Command({ children }: { children: string }) {
 }
 /** Which computer sends and runs the automations. By itself there is only this one, and nothing to say. */
 function Work({ status: s }: { status: SupabaseStatus }) {
-  const run = useRunHere(), { state, computer, seenAt } = s.work, other = computer ?? 'Another computer'
-  if (state === 'here') return <p className="text-[13px] text-pretty text-muted-foreground">Messages go out and automations run on this computer. {s.work.alone ? 'Connect another one to the same project, and it can look and edit too.' : 'What you send on another one goes out from here.'}</p>
+  const run = useRunHere(), online = useOnline(), { state, computer, seenAt } = s.work, other = computer ?? 'Another computer'
+  if (state === 'here') return <p className="text-[13px] text-pretty text-muted-foreground">Messages go out and automations run {online ? 'in your online CRM' : 'on this computer'}. {s.work.alone ? `Connect ${online ? 'a computer' : 'another one'} to the same project, and it can look and edit too.` : 'What you send on another one goes out from here.'}</p>
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-muted/60 px-3 py-2.5">
       <p className="min-w-48 flex-1 text-pretty">
@@ -270,7 +285,8 @@ function Renew({ tokenUrl, onDone }: { tokenUrl: string; onDone: () => void }) {
   const renew = useMutation({ mutationFn: () => api.post<SupabaseStatus>('/supabase/token', { token }), onError: () => {}, onSuccess: s => { qc.setQueryData(STATUS, s); if (!s.problem) toast.success('Connected again'); onDone() } })
   return (
     <div className="space-y-3 rounded-lg bg-muted/50 p-4">
-      <p className="text-pretty text-muted-foreground">Make a new token that reaches this project. <Permissions /> <a href={tokenUrl} target="_blank" rel="noreferrer" className={textLink}>Open Supabase</a></p>
+      <p className="text-pretty text-muted-foreground"><a href={tokenUrl} target="_blank" rel="noreferrer" className={textLink}>Make a new token</a> for this project and allow these six.</p>
+      <Permissions />
       <TokenField value={token} onChange={t => { setToken(t); if (renew.isError) renew.reset() }} onSubmit={() => renew.mutate()} busy={renew.isPending} error={renew.error?.message} action="Connect again" hint="It is used once and never saved." />
     </div>
   )

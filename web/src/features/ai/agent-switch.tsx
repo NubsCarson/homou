@@ -12,7 +12,7 @@ import { api, showError } from '@/lib/api'
 import { powers, startsText, toolNames } from './agent-text'
 import { useTools } from './data'
 
-export type AgentPatch = Partial<Pick<Agent, 'name' | 'description' | 'instructions' | 'model' | 'tools' | 'trigger' | 'maxSteps' | 'monthlyCapUsd' | 'enabled' | 'tone' | 'length' | 'shares' | 'scope'>> & { look?: AgentLook }
+export type AgentPatch = Partial<Pick<Agent, 'name' | 'description' | 'instructions' | 'model' | 'tools' | 'trigger' | 'maxSteps' | 'monthlyCapUsd' | 'enabled' | 'tone' | 'length' | 'shares' | 'scope' | 'handTo'>> & { look?: AgentLook }
 /** Saves part of an agent, on screen first. */
 export function useSaveAgent() {
   const qc = useQueryClient()
@@ -45,12 +45,12 @@ export function useFlip() {
           {asks.length > 0 && <span className={line}>Asks you first: {toolNames(asks)}. Those wait under For review.</span>}
           {twice && <span className={`${line} text-warning`}>The automation "{twice.name}" starts then too and also writes to people. With both on, they may hear from you twice.</span>}
           {off.length > 0 && <span className={line}>{off.join('. ')}. Until then nobody really gets what it writes.</span>}
-          {ai.missing && <span className={`${line} text-warning`}>It needs {ai.name}, and none is connected yet. It waits until then.</span>}
+          {agent.waits && <span className={`${line} text-warning`}>{agent.why ?? `It needs ${ai.name}, and none is connected yet.`} It waits until then.</span>}
         </>
       ),
     })
     if (!ok || !await save(agent.id, { enabled: true })) return
-    if (ai.missing) toast(`${agent.name} is on, and waits for AI`, { duration: 10_000, action: { label: ai.action, onClick: () => go('agents') } })
+    if (agent.waits) toast(`${agent.name} is on, and waits for AI`, { duration: 10_000, ...(!agent.why && { action: { label: ai.action, onClick: () => go('agents') } }) })
     else toast.success(`${agent.name} is on`, { description: sleep('automation') })
   }
 }

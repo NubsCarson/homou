@@ -2,6 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider, useTheme } from 'next-themes'
 import { useEffect, useLayoutEffect } from 'react'
 import { createBrowserRouter, isRouteErrorResponse, Link, Navigate, RouterProvider, useLocation, useRouteError } from 'react-router'
+import type { Right } from '@shared/team'
 import { ConfirmProvider } from '@/components/app/confirm'
 import { Shell } from '@/components/app/shell'
 import { Button } from '@/components/ui/button'
@@ -9,6 +10,8 @@ import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PhoneProvider } from '@/features/phone/phone-provider'
 import { FirstRun } from '@/features/setup/first-run'
+import { Gate, guarded, joining } from '@/features/team/door'
+import { AWAY } from '@/features/settings/online-away'
 import { START_IT } from '@/lib/keys'
 import { showLook } from '@/lib/look'
 import { askForBasics, queryClient } from '@/lib/queries'
@@ -34,8 +37,8 @@ function RouteError() {
 type Load = () => Promise<{ default: React.ComponentType }>
 const loads: Load[] = []
 const lazy = (load: Load) => { loads.push(load); return load }
-/** The router fetches a screen before it leaves the last one, so there is never an empty one or a spinner in between. Without the fallback, one that cannot be fetched stays blank instead of showing the error. */
-const page = (path: string, load: Load) => ({ path, lazy: () => load().then(m => ({ Component: m.default })), hydrateFallbackElement: <></>, errorElement: <RouteError /> })
+/** `rights`: what a teammate needs for it, one of them is enough. The router fetches a screen before it leaves the last one, so there is never an empty one or a spinner in between. Without the fallback, one that cannot be fetched stays blank instead of showing the error. */
+const page = (path: string, load: Load, ...rights: Right[]) => ({ path, lazy: () => load().then(m => ({ Component: rights.length ? guarded(m.default, ...rights) : m.default })), hydrateFallbackElement: <></>, errorElement: <RouteError /> })
 const Home = lazy(() => import('@/pages/home'))
 const Chat = lazy(() => import('@/pages/chat'))
 const FindLeads = lazy(() => import('@/pages/find-leads'))
@@ -70,7 +73,8 @@ function Moved() {
   return <Navigate replace to={params.has('new') ? '/workflows/new' : `/workflows${params.size ? `?${params}` : ''}`} />
 }
 
-askForBasics()
+// Whoever comes with a link is nobody yet.
+if (!joining() && !AWAY) askForBasics()
 /** One by one while nothing else is going on. After that every screen opens at once, also when the CRM stops meanwhile. */
 async function fetchAhead() { for (const load of loads) { await new Promise(done => setTimeout(done, 50)); await load().catch(() => { /* tried again when it is opened */ }) } }
 setTimeout(fetchAhead, 1500)
@@ -78,9 +82,9 @@ setTimeout(fetchAhead, 1500)
 const router = createBrowserRouter([{
   element: <FirstRun><PhoneProvider><Shell /></PhoneProvider></FirstRun>, errorElement: <RouteError />,
   children: [
-    page('/', Home), page('/chat/:id?', Chat), page('/leads', FindLeads), page('/conversations/:id?', Conversations), page('/contacts', Contacts), page('/contacts/:id', Contact), page('/companies', Companies), page('/companies/:id', Company),
-    page('/opportunities', Opportunities), page('/calendar', CalendarPage), page('/tasks', Tasks), page('/workflows', Workflows), page('/workflows/new', NewAutomation), page('/workflows/:id', WorkflowPage), page('/agents', Agents), page('/agents/:id', Agent),
-    page('/review', Approvals), page('/reports/:id?', Reports), page('/files', Files), page('/settings', Settings), page('/settings/phone/registration', Registration), page('/settings/:section', Settings),
+    page('/', Home), page('/chat/:id?', Chat, 'ai'), page('/leads', FindLeads, 'leads'), page('/conversations/:id?', Conversations), page('/contacts', Contacts), page('/contacts/:id', Contact), page('/companies', Companies), page('/companies/:id', Company),
+    page('/opportunities', Opportunities), page('/calendar', CalendarPage), page('/tasks', Tasks), page('/workflows', Workflows, 'automations', 'bulk'), page('/workflows/new', NewAutomation, 'automations'), page('/workflows/:id', WorkflowPage, 'automations'), page('/agents', Agents, 'automations'), page('/agents/:id', Agent, 'automations'),
+    page('/review', Approvals), page('/reports/:id?', Reports, 'reports'), page('/files', Files), page('/settings', Settings), page('/settings/phone/registration', Registration), page('/settings/:section', Settings),
     { path: '/campaigns/*', element: <Moved /> }, { path: '/automations/*', element: <Moved /> },
     // Inside the frame, so the menu stays.
     { path: '*', loader: () => { throw new Response(null, { status: 404 }) }, errorElement: <RouteError /> },
@@ -100,7 +104,7 @@ export function App() {
       <KeepLook />
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={300}>
-          <ConfirmProvider><RouterProvider router={router} /></ConfirmProvider>
+          <ConfirmProvider><Gate><RouterProvider router={router} /></Gate></ConfirmProvider>
           <Toaster position="bottom-right" />
         </TooltipProvider>
       </QueryClientProvider>

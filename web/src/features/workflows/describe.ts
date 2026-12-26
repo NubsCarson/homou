@@ -1,5 +1,6 @@
 import { NO_VALUE_OPERATORS, OPERATOR_LABELS } from '@shared/conditions'
 import type { FieldDef } from '@shared/fields'
+import type { Give, Share, Who } from '@shared/team'
 import type { Condition, ConditionGroup, DayKey, Schedule, WorkflowGraph, WorkflowStep, WorkflowTrigger } from '@shared/types'
 import { ANY_VALUE, eachStep, emailSteps, questionOf, stepDef, threadOf, titleOfStep, triggerDef, type Duration, type ExtractField, type FieldValue } from '@shared/workflows'
 import { firstOf } from './email-text'
@@ -8,6 +9,8 @@ import { firstOf } from './email-text'
 export type Names = {
   of: (kind: 'tag' | 'pipeline' | 'stage' | 'calendar' | 'workflow' | 'agent' | 'smart_list' | 'custom_value' | 'call_result', id: unknown) => string | undefined
   field: (path: string) => FieldDef | undefined
+  /** What to call a teammate. Only there with a team. */
+  person?: (id: string) => string
 }
 export const NO_NAMES: Names = { of: () => undefined, field: () => undefined }
 /** What became of an email of this automation, as a condition: "emails.<step id>.opened". */
@@ -94,6 +97,13 @@ export function conditionText(c: Condition, names: Names): string {
 }
 export const filterText = (group: ConditionGroup | undefined, names: Names) => (group?.conditions ?? []).map((c, i) => (i ? conditionText(c, names).replace(/^[A-Z](?=[a-z ])/, x => x.toLowerCase()) : conditionText(c, names))).join(group?.match === 'any' ? ' or ' : ' and ')
 
+/** "Kim 50%, Lee 30%, Jo 20%", "Kim, Lee and Jo in turn", "8 teammates in turn". */
+function shareText(people: 'everyone' | Share[], name: (id: string) => string) {
+  if (people === 'everyone') return 'Everybody in the team, in turn'
+  const set = people.some(p => p.share !== 1)
+  return people.length > 3 ? `${people.length} teammates ${set ? 'by shares' : 'in turn'}` : set ? people.map(p => `${name(p.id)} ${p.share}%`).join(', ') : `${both(people.map(p => name(p.id)))}${people.length > 1 ? ' in turn' : ''}`
+}
+
 // ---- Triggers ----
 
 /** What sets it off, as a sentence: "Someone texts you and says price". */
@@ -102,6 +112,7 @@ export function triggerText(t: WorkflowTrigger, names: Names): string {
   const channel = c.channel === 'sms' ? 'text' : c.channel === 'email' ? 'email' : null
   const place = () => (any(c.stageId) ? (any(c.pipelineId) ? '' : ` in ${names.of('pipeline', c.pipelineId) ?? 'a deleted pipeline'}`) : ` to ${names.of('stage', c.stageId) ?? 'a deleted stage'}`)
   const calendar = any(c.calendarId) ? '' : ` on ${names.of('calendar', c.calendarId) ?? 'a deleted calendar'}`
+  const people = (ids: unknown) => either(((ids as string[]) ?? []).map(id => names.person?.(id) || 'somebody who left')), staff = `${c.whose?.length ? ` with ${people(c.whose)}` : ''}${c.by?.length ? ` by ${people(c.by)}` : ''}`
   switch (t.type) {
     case 'contact_created': return 'A contact is added'
     case 'contact_changed': return c.fields?.length ? `${either(c.fields.map((f: string) => names.field(f)?.label ?? 'A deleted field'))} changes on a contact` : 'Anything about a contact changes'
@@ -111,7 +122,9 @@ export function triggerText(t: WorkflowTrigger, names: Names): string {
     case 'birthday': return `${Number(c.daysBefore) ? `${plural(Number(c.daysBefore), 'day')} before a birthday` : 'It is someone\'s birthday'}, at ${clockText(c.time)}`
     case 'date_reminder': { const n = Number(c.offsetDays) || 0, field = c.field ? names.field(c.field)?.label ?? 'a deleted field' : 'a date you choose'; return `${n ? `${plural(Math.abs(n), 'day')} ${n < 0 ? 'before' : 'after'} ${field}` : `On the day of ${field}`}, at ${clockText(c.time)}` }
     case 'note_added': return 'A note is added to a contact'
-    case 'task_completed': return 'A task for a contact is done'
+    case 'task_completed': return `A task ${c.whose?.length ? `of ${people(c.whose)} ` : ''}for a contact is done${c.by?.length ? ` by ${people(c.by)}` : ''}`
+    case 'assigned_changed': return c.to === 'nobody' ? 'A contact has nobody any more' : c.to === 'somebody' ? `A contact is given to ${people(c.people) || 'a teammate'}` : 'A contact is given to somebody else'
+    case 'teammate_answered': { const words = String(c.contains ?? '').split(',').map(w => w.trim()).filter(Boolean), who = people(c.people); return `${upper(who || 'a teammate')} ${channel ? (who === 'you' ? channel : `${channel}s`) : who === 'you' ? 'answer' : 'answers'} a contact${words.length ? ` and ${who === 'you' ? 'say' : 'says'} ${either(words.map(w => `"${w}"`))}` : ''}` }
     case 'file_added': return 'A file is added to a contact'
     case 'customer_replied': { const words = String(c.contains ?? '').split(',').map(w => w.trim()).filter(Boolean); return `Someone ${channel ? `${channel}s` : 'texts or emails'} you${words.length ? ` and says ${either(words.map(w => `"${w}"`))}` : ''}` }
     case 'call_ended': {
@@ -128,9 +141,9 @@ export function triggerText(t: WorkflowTrigger, names: Names): string {
     case 'stage_changed': return `An opportunity moves ${any(c.stageId) ? 'to another stage' : `to ${names.of('stage', c.stageId) ?? 'a deleted stage'}`}${any(c.fromStageId) ? '' : ` from ${names.of('stage', c.fromStageId) ?? 'a deleted stage'}`}${any(c.stageId) && !any(c.pipelineId) ? ` in ${names.of('pipeline', c.pipelineId) ?? 'a deleted pipeline'}` : ''}`
     case 'status_changed': return `An opportunity is ${any(c.status) ? 'won, lost or reopened' : c.status === 'open' ? 'reopened' : c.status}${any(c.pipelineId) ? '' : ` in ${names.of('pipeline', c.pipelineId) ?? 'a deleted pipeline'}`}`
     case 'stale_opportunity': return `An opportunity sits ${any(c.stageId) ? 'in one stage' : `in ${names.of('stage', c.stageId) ?? 'a deleted stage'}`} for ${plural(Number(c.days) || 0, 'day')}`
-    case 'appointment_booked': return `An appointment is booked${calendar}`
-    case 'appointment_status': return `${any(c.status) ? 'An appointment\'s status changes' : { confirmed: 'An appointment is confirmed', showed: 'Someone shows up to an appointment', no_show: 'Someone misses an appointment', cancelled: 'An appointment is cancelled' }[c.status as string]}${calendar}`
-    case 'appointment_moved': return `An appointment is moved${calendar}`
+    case 'appointment_booked': return `An appointment is booked${calendar}${staff}`
+    case 'appointment_status': return `${any(c.status) ? 'An appointment\'s status changes' : { confirmed: 'An appointment is confirmed', showed: 'Someone shows up to an appointment', no_show: 'Someone misses an appointment', cancelled: 'An appointment is cancelled' }[c.status as string]}${calendar}${staff}`
+    case 'appointment_moved': return `An appointment is moved${calendar}${staff}`
     case 'schedule': return `${scheduleText(c.schedule)}${any(c.smartListId) ? '' : `, for everyone in ${names.of('smart_list', c.smartListId) ?? 'a deleted list'}`}`
     case 'manual': return 'You add someone by hand'
     case 'automation_event': {
@@ -154,6 +167,9 @@ export function stepText(s: WorkflowStep, graph: WorkflowGraph, names: Names): {
   const quote = (value: unknown, blank: string) => { const text = firstOf(oneLine(value)); return text ? { parts: tagParts(text, graph, names) } : todo(blank) }
   const tags = () => ((c.tagIds as string[]) ?? []).map(id => names.of('tag', id) ?? 'a deleted tag')
   const named = (kind: Parameters<Names['of']>[0], id: unknown, blank: string, before = '') => (id ? say(before + (names.of(kind, id) ?? 'Something that was deleted')) : todo(blank))
+  const person = (id: string) => names.person?.(id) || 'somebody who left'
+  const whom = (who: Who | undefined): { parts: Part[]; todo?: boolean } => (!who || who.kind === 'assigned' ? say('The assigned person') : who.kind === 'members' ? (who.ids.length ? say(who.ids.length > 3 ? `${who.ids.length} teammates` : upper(both(who.ids.map(person)))) : todo('Choose who')) : who.kind === 'field' ? say(names.field(who.path)?.label ?? 'A deleted field') : say({ deal: 'The person of the opportunity', host: 'The person of the meeting', followers: 'Followers', admins: 'Admins', everyone: 'Everybody in the team' }[who.kind]))
+  const give = (to: Give | undefined): { parts: Part[]; todo?: boolean } => (!to ? todo('Choose who gets it') : to.kind === 'nobody' ? say('Nobody any more') : to.kind === 'member' ? (to.id ? say(upper(person(to.id))) : todo('Choose a teammate')) : to.kind === 'field' ? say(to.path === 'call.answered_by' ? 'Whoever took the call' : names.field(to.path)?.label ?? 'A deleted field') : to.people !== 'everyone' && !to.people.length ? todo('Choose who gets it') : say(upper(shareText(to.people, person))))
   switch (s.type) {
     case 'send_sms': return quote(c.body, 'Write the text')
     case 'send_email': {
@@ -161,7 +177,9 @@ export function stepText(s: WorkflowStep, graph: WorkflowGraph, names: Names): {
       const said = quote(c.html, 'Same thread, still empty')
       return 'todo' in said ? said : { parts: [{ text: 'Same thread, ' }, ...said.parts] }
     }
-    case 'notify_me': return quote(c.title, 'Write the alert')
+    case 'notify_me': { const alert = quote(c.title, 'Write the alert'); return c.to && !('todo' in alert) ? whom(c.to) : alert }
+    case 'assign': return give(c.to)
+    case 'followers': { const said = whom(c.who); return said.todo ? said : say(`${c.action === 'remove' ? 'Take away' : 'Add'} ${flat(said.parts).replace(/^(The|You|Everybody|Admins|Followers)\b/, x => x.toLowerCase())}`) }
     case 'add_comment': return quote(c.body, 'Write the comment')
     case 'add_note': return quote(c.body, 'Write the note')
     case 'create_task': return quote(c.title, 'Name the task')
@@ -184,12 +202,12 @@ export function stepText(s: WorkflowStep, graph: WorkflowGraph, names: Names): {
       const what = c.mode === 'appointment' ? 'the appointment' : c.field ? names.field(c.field)?.label ?? 'a deleted field' : null
       return what ? say(`Until ${durationText(c.offset)} ${c.direction === 'after' ? 'after' : 'before'} ${what}`) : todo('Choose a date')
     }
-    case 'wait_reply': return say(`Up to ${durationText(c.timeout)}`)
+    case 'wait_reply': return say(c.from === 'teammate' ? `An answer, or ${durationText(c.timeout)}` : `Up to ${durationText(c.timeout)}`)
     case 'wait_call': return say(`Up to ${durationText(c.timeout)}`)
     case 'wait_until': return c.filters?.conditions?.length ? say(filterText(c.filters, names)) : todo('Say what to wait for')
     case 'if_else': return say('Takes the first path that fits')
-    case 'split': return say((s.branches ?? []).map(b => `${b.percent ?? 0}%`).join(' / '))
-    case 'goal': return c.event === 'tag' ? (tags().length ? say(`When they get the tag ${either(tags())}`) : todo('Choose a tag')) : c.event === 'stage' ? named('stage', c.stageId, 'Choose a stage', 'When an opportunity reaches ') : say(`When ${(pick(s, 'event') ?? '').replace(/^\w/, x => x.toLowerCase())}`)
+    case 'split': return c.turns ? say('One after the other') : say((s.branches ?? []).map(b => `${b.percent ?? 0}%`).join(' / '))
+    case 'goal': return c.event === 'tag' ? (tags().length ? say(`When they get the tag ${either(tags())}`) : todo('Choose a tag')) : c.event === 'stage' ? named('stage', c.stageId, 'Choose a stage', 'When an opportunity reaches ') : c.event === 'answered' ? say('When a teammate answers') : say(`When ${(pick(s, 'event') ?? '').replace(/^\w/, x => x.toLowerCase())}`)
     case 'drip': return say(`${plural(Number(c.batch) || 0, 'person', 'people')} every ${durationText(c.every).replace(/^1 /, '')}`)
     case 'go_to': { let to: string | undefined; eachStep(graph.steps, x => { if (x.id === c.stepId) to = x.name || stepDef(x.type)?.label }); return c.stepId ? (to ? say(`Back to "${to}"`.replace('Back to', isBefore(graph, c.stepId, s.id) ? 'Back to' : 'Ahead to')) : todo('That step was deleted')) : todo('Choose a step') }
     case 'add_to_workflow': return named('workflow', c.workflowId, 'Choose an automation')

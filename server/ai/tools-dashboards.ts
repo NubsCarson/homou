@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { DEFAULT_RANGE, type QueryField, type SourceInfo } from '../../shared/metrics.ts'
+import { asSeen } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { createDashboard, dataText, describeDashboard, describeReports, getDashboard, listDashboards, queryInput, spanWords, updateDashboard, widgetInput, type WidgetInput } from '../services/dashboards.ts'
 import { catalogInfo, runQuery } from '../services/metrics.ts'
@@ -26,6 +27,7 @@ const HOW = `How to ask, with run_report or as the query of a widget. Prefer rea
 - Leads by source this quarter against last: {"source":"contacts","measures":[{"metric":"contacts"}],"groupBy":{"field":"contact.source"},"range":"quarter","compare":true}
 - Average deal value per month for law firms: {"source":"opportunities","measures":[{"metric":"average_won"}],"filters":{"match":"all","conditions":[{"field":"company.industry","op":"contains","value":"law"}]},"groupBy":{"field":"date","by":"month"},"range":"12m"}
 - Share of texts that agents sent: {"source":"messages","measures":[{"label":"Sent by agents","op":"rate","where":{"match":"all","conditions":[{"field":"message.sent_by","op":"is","value":"AI agents"}]},"of":{"match":"all","conditions":[{"field":"message.direction","op":"is","value":"Sent"}]}}],"range":"30d"}`
+const COMPARE = `- Compare teammates: {"source":"team","measures":[{"metric":"calls"},{"metric":"answers"},{"metric":"reply_time"},{"metric":"won_value"}],"groupBy":{"field":"team.member_id"},"range":"30d"}. Every other source has a field for the teammate too, such as call.member_id or opportunity.assigned_id. "me" is whoever asks.`
 const LAYOUT = `How to lay out a dashboard, so it looks designed:
 1. First three or four numbers in one row (type number, w 3 each, or w 4 for three). Pick the ones the owner would check first.
 2. Then one or two trends over time (line, area or bar, w 6 to 8, h 5). Fill the row to 12.
@@ -42,7 +44,7 @@ add({
     if (one) return fence('names of fields and choices in the CRM', sourceText(one, true), 14_000)
     if (source) throw new AppError(`There is no source "${source}". These exist: ${all.map(s => s.key).join(', ')}`, { code: 'invalid' })
     const people = all.find(s => s.key === 'contacts')!, firms = people.fields.filter(f => f.path.startsWith('company.'))
-    return [HOW, dashboard && LAYOUT, fence('names of fields and choices in the CRM', [
+    return [all.some(s => s.key === 'team') ? `${HOW}\n${COMPARE}` : HOW, dashboard && LAYOUT, fence('names of fields and choices in the CRM', [
       ...all.map(s => sourceText(s)), `Every source also has the contact.* fields listed under contacts, and these about the company: ${firms.map(f => `${f.path} [${kindText(f, false)}]`).join(', ')}`,
       'A "choice" without a list has names from this CRM. Names work in filters, or give the source to see them all.',
     ].join('\n\n'), 26_000)].filter(Boolean).join('\n\n')
@@ -60,7 +62,8 @@ add({
 
 // ---- Dashboards ----
 
-const found = (value: string) => { const all = listDashboards(), d = all.find(x => x.id === value) ?? all.find(x => x.name.toLowerCase() === value.trim().toLowerCase()); if (!d) throw new AppError(`There is no dashboard "${value}".${all.length ? ` These exist: ${all.map(x => `${x.name} (${x.id})`).join(', ')}` : ''}`, { code: 'not_found', status: 404 }); return d }
+/** Also in the middle of a change only one of their own or everybody's, or a name would tell what somebody else has. */
+const found = (value: string) => { const all = asSeen(listDashboards), d = all.find(x => x.id === value) ?? all.find(x => x.name.toLowerCase() === value.trim().toLowerCase()); if (!d) throw new AppError(`There is no dashboard "${value}".${all.length ? ` These exist: ${all.map(x => `${x.name} (${x.id})`).join(', ')}` : ''}`, { code: 'not_found', status: 404 }); return d }
 add({
   name: 'list_dashboards', label: 'Look at dashboards', group: 'Reports', risk: 'read', wide: true, description: 'The reporting pages the owner has made, with their links. With dashboardId: everything on that page: the id and query of each widget, and the numbers it shows now.',
   input: z.object({ dashboardId: z.string().max(120).optional().describe('Id or exact name'), range }), title: a => (a.dashboardId ? `Look at the dashboard "${found(a.dashboardId).name}"` : 'Look at your dashboards'),

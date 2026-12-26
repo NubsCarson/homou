@@ -1,15 +1,19 @@
 import { Maximize2 } from 'lucide-react'
 import { Link } from 'react-router'
 import type { ContactView, CustomField } from '@shared/types'
+import { PersonAvatar, PersonName } from '@/components/app/person'
 import { ContactAvatar } from '@/components/app/contact'
 import { TagBadge } from '@/components/app/tags'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { AssignedCell } from '@/features/records/assign'
 import { dateTime, dayLabel, phoneText, shortWhen } from '@/lib/format'
 import { RowMenu } from './contact-menu'
 import { valueText, webLink, webText } from './data'
 import type { RecordColumn } from './record-table'
 
 export const DEFAULT_COLUMNS = ['phone', 'email', 'companyName', 'tags', 'lastActivityAt']
+/** With a team it also says whose they are. */
+export const defaultColumns = (team: boolean) => (team ? ['assignedId', ...DEFAULT_COLUMNS] : DEFAULT_COLUMNS)
 const Quiet = ({ children }: { children: React.ReactNode }) => <span className="text-muted-foreground">{children}</span>
 const text = (id: string, label: string, width: number, get: (c: ContactView) => string | null | undefined): RecordColumn<ContactView> => ({ id, label, width, cell: c => get(c) || null })
 export const WebCell = ({ value }: { value: string | null | undefined }) => { const href = webLink(value); return href ? <a href={href} target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">{webText(value!)}</a> : value || null }
@@ -21,8 +25,8 @@ export function TagCells({ tags }: { tags: ContactView['tags'] }) {
 }
 
 /** `mark` says who is a cold lead, for lists where most people are not. */
-export const nameColumn = (compact: boolean, mark: boolean): RecordColumn<ContactView> => ({
-  id: 'name', label: 'Name', width: compact ? 300 : 236,
+export const nameColumn = (compact: boolean, mark: boolean, team = false): RecordColumn<ContactView> => ({
+  id: 'name', label: 'Name', width: compact ? 300 : team ? 220 : 236,
   cell: c => (
     <span className="relative flex min-w-0 items-center gap-2.5">
       <ContactAvatar name={c.name} className={compact ? 'size-9' : 'size-7'} />
@@ -30,16 +34,18 @@ export const nameColumn = (compact: boolean, mark: boolean): RecordColumn<Contac
         <span className="flex min-w-0 items-center gap-1.5"><a href={`/contacts/${c.id}`} data-open tabIndex={-1} className="block truncate font-medium">{c.name}</a>{mark && !compact && c.type === 'cold' && <span className="shrink-0 rounded border px-1 text-[11px] leading-4 text-muted-foreground">Cold lead</span>}</span>
         {compact && <span className="block truncate text-xs text-muted-foreground">{[mark && c.type === 'cold' && 'Cold lead', c.companyName, phoneText(c.phone) || c.email].filter(Boolean).join(' · ')}</span>}
       </span>
+      {compact && c.assignedId && <PersonAvatar id={c.assignedId} alone />}
       {!compact && <RowMenu contact={c} className="absolute right-0 border bg-background text-muted-foreground opacity-0 group-hover/row:opacity-100 pointer-coarse:opacity-100 data-[state=open]:opacity-100"><DropdownMenuItem asChild><Link to={`/contacts/${c.id}`}><Maximize2 />Open full page</Link></DropdownMenuItem></RowMenu>}
     </span>
   ),
 })
-/** Everything the column menu offers, besides the name which is always first. */
-export const contactColumns = (fields: CustomField[]): RecordColumn<ContactView>[] => [
+/** Everything the column menu offers, besides the name which is always first. The others get a little narrower with a team, so the last activity is still on a small screen. */
+export const contactColumns = (fields: CustomField[], team = false): RecordColumn<ContactView>[] => [
+  ...(team ? [{ id: 'assignedId', label: 'Assigned to', width: 104, cell: (c: ContactView) => <AssignedCell things={{ what: 'contacts', ids: [c.id], name: c.name }} value={c.assignedId} name={`row:${c.id}`} /> }] : []),
   { id: 'phone', label: 'Phone', width: 132, cell: c => <span className="tabular-nums">{phoneText(c.phone)}</span> },
-  text('email', 'Email', 198, c => c.email),
-  { id: 'companyName', label: 'Company', width: 160, cell: c => (c.companyId ? <Link to={`/companies/${c.companyId}`} tabIndex={-1} className="underline-offset-4 hover:underline">{c.companyName}</Link> : null) },
-  { id: 'tags', label: 'Tags', width: 186, cell: c => <TagCells tags={c.tags} /> },
+  text('email', 'Email', team ? 160 : 198, c => c.email),
+  { id: 'companyName', label: 'Company', width: team ? 140 : 160, cell: c => (c.companyId ? <Link to={`/companies/${c.companyId}`} tabIndex={-1} className="underline-offset-4 hover:underline">{c.companyName}</Link> : null) },
+  { id: 'tags', label: 'Tags', width: team ? 140 : 186, cell: c => <TagCells tags={c.tags} /> },
   { id: 'lastActivityAt', label: 'Last activity', width: 112, descFirst: true, cell: c => (c.lastActivityAt ? <span className="text-muted-foreground" title={dateTime(c.lastActivityAt)}>{shortWhen(c.lastActivityAt)}</span> : null) },
   { id: 'createdAt', label: 'Added', width: 112, descFirst: true, cell: c => <span className="text-muted-foreground" title={dateTime(c.createdAt)}>{dayLabel(c.createdAt)}</span> },
   { id: 'type', label: 'Type', width: 100, cell: c => <Quiet>{{ lead: 'Lead', customer: 'Customer', cold: 'Cold lead', other: 'Other' }[c.type]}</Quiet> },
@@ -47,5 +53,5 @@ export const contactColumns = (fields: CustomField[]): RecordColumn<ContactView>
   { id: 'website', label: 'Website', width: 170, cell: c => <WebCell value={c.website} /> },
   text('address1', 'Street address', 180, c => c.address1), text('city', 'City', 120, c => c.city), text('state', 'State', 90, c => c.state), text('postalCode', 'Postal code', 110, c => c.postalCode), text('country', 'Country', 110, c => c.country),
   text('timezone', 'Timezone', 150, c => c.timezone), text('dateOfBirth', 'Birthday', 110, c => valueText('date', c.dateOfBirth)),
-  ...fields.filter(f => f.object === 'contact').map((f): RecordColumn<ContactView> => ({ id: `custom.${f.key}`, label: f.name, width: 160, right: f.type === 'number' || f.type === 'money', cell: c => (f.type === 'url' ? <WebCell value={c.custom[f.key] as string} /> : valueText(f.type, c.custom[f.key]) || null) })),
+  ...fields.filter(f => f.object === 'contact').map((f): RecordColumn<ContactView> => ({ id: `custom.${f.key}`, label: f.name, width: 160, right: f.type === 'number' || f.type === 'money', cell: c => (f.type === 'member' ? <PersonName id={c.custom[f.key] as string} /> : f.type === 'url' ? <WebCell value={c.custom[f.key] as string} /> : valueText(f.type, c.custom[f.key]) || null) })),
 ]

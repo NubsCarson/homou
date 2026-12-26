@@ -84,7 +84,7 @@ export function companyFull(contactId: string, keys: string[], now = Date.now(),
   const most = own?.most ?? protection().perCompany
   if (!most || !keys.length) return null
   const list = sql`(select value from json_each(${JSON.stringify(keys)}))`
-  const { n } = db.get<{ n: number }>(sql`select count(distinct s.contact_id) n from email_sends s join contacts c on c.id = s.contact_id
+  const { n } = db.get<{ n: number }>(sql`select count(distinct s.contact_id) n from email_sends s join all_contacts c on c.id = s.contact_id
     where ${own?.most != null ? sql`s.workflow_id = ${own.workflowId}` : sql`s.workflow_id is not null`} and s.practice = 0 and s.sent_at >= ${startOfDay(now, getAccount().timezone)} and s.contact_id <> ${contactId} and (c.company_id in ${list} or substr(c.email, instr(c.email, '@')) in ${list})`)
   return n >= most ? most : null
 }

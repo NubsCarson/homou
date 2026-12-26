@@ -5,11 +5,13 @@ export type ToolRisk = 'read' | 'write' | 'outbound' | 'destructive'
 /** What the UI needs to list a tool on the agent screen. */
 export type ToolInfo = { name: string; label: string; description: string; risk: ToolRisk; group: string; defaultMode: ToolMode }
 /** What runs when a tool call was held for a yes. `args` is exactly what will run. `stale`: they have written again since this message was drafted. `sentSince`: what else went out to them since it was started. `workflow`: the one that asked, when no agent did. */
-export type ApprovalView = { id: string; tool: string; toolLabel: string; risk: ToolRisk; title: string; args: Record<string, any>; status: string; result: string | null; stale: boolean; sentSince: string | null; workflow: { id: string; name: string; runId: string } | null; contactId: string | null; contactName: string | null; agentId: string | null; agentName: string | null; runId: string | null; createdAt: number; decidedAt: number | null }
+export type ApprovalView = { id: string; tool: string; toolLabel: string; risk: ToolRisk; title: string; args: Record<string, any>; status: string; result: string | null; stale: boolean; sentSince: string | null; /** Whether whoever looks may say yes to it. */ may: boolean; workflow: { id: string; name: string; runId: string } | null; /** With a team: who a message goes out from, where that is settled. */ from: string | null; /** Whom it asks. Null: whoever may decide. */ askedId: string | null; /** Who said yes or no. */ decidedId: string | null; contactId: string | null; contactName: string | null; agentId: string | null; agentName: string | null; runId: string | null; createdAt: number; decidedAt: number | null }
 
 export type AiStatus = {
-  /** Any company at all. shared/models.ts has all of them one by one. */
+  /** Any company at all, for whoever asks. shared/models.ts has all of them one by one. */
   connected: boolean
+  /** Why there is none for them, when they cannot change it themselves. */
+  why: string | null
   /** How Claude is connected. */
   mode: 'signin' | 'key' | null
   /** A sign-in to Claude Code exists on this computer, so connecting is one click. */
@@ -18,8 +20,11 @@ export type AiStatus = {
   paused: boolean
   /** Added to messages an agent sends without a yes, so people know they are talking to AI. */
   disclosure: string
+  /** For everybody together. A teammate who is no owner gets their own limit and what they used. Zero: no limit. */
   monthlyCapUsd: number
   spentThisMonthUsd: number
+  /** For owners: the limit of each teammate, and what they used this month. Null: no limit of their own. Empty while you work alone. */
+  people: { id: string; capUsd: number | null; spentUsd: number }[]
   /** Set while calls to the default model are failing for a reason the user can fix or wait out. */
   problem: { code: 'plan_limit' | 'credits' | 'signin' | 'key' | 'offline' | 'overloaded'; message: string; until: number | null } | null
 }
@@ -28,7 +33,7 @@ export type AiStatus = {
 export type AgentLook = { color: number; face: number }
 export const LOOKS = { colors: 5, faces: 12 }
 /** `last30`: the last 30 days, oldest first. Only messages that went out count as replies, and tests are not runs. `working`: busy right now, with a test too. `latest`: the last run that ended, with what the agent said about it, or why it failed. `missed`: people it could not look at because no AI was connected or it did not answer, and has not seen since. */
-export type AgentView = Agent & { look: AgentLook; working: boolean; missed: { id: string; name: string }[]; latest: { at: number; text: string | null; failed: boolean; contactName: string | null } | null; runsThisMonth: number; spentThisMonthUsd: number; pendingApprovals: number; last30: { replies: number; conversations: number; runs: number; repliesByDay: number[]; runsByDay: number[] } }
+export type AgentView = Agent & { /** There is no AI it could work with. It goes by who made it, and not by who looks. */ waits: boolean; /** Why, when there is one and it does not work for whoever made it. */ why: string | null; look: AgentLook; working: boolean; missed: { id: string; name: string }[]; latest: { at: number; text: string | null; failed: boolean; contactName: string | null } | null; runsThisMonth: number; spentThisMonthUsd: number; pendingApprovals: number; last30: { replies: number; conversations: number; runs: number; repliesByDay: number[]; runsByDay: number[] } }
 /** Something an agent left for the owner. Gone once it is marked as done or the owner has answered the person. */
 export type AgentHandOver = { runId: string; at: number; title: string; body: string | null; contactId: string | null; contactName: string | null; conversationId: string | null }
 export type AgentReport = {

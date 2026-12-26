@@ -15,7 +15,7 @@ export function AskBox({ agentId, onOpen, className }: { agentId?: string; onOpe
     <section aria-label="Ask what it knows" className={cn('rounded-lg border p-4', className)}>
       <h3 className="flex items-center gap-1.5 font-medium"><SearchCheck className="size-4 text-brand" />Ask what it knows</h3>
       <p className="mb-3 text-[13px] text-pretty text-muted-foreground">Type a question a customer could ask. You see what AI finds for it, before it writes an answer.</p>
-      <form className="flex gap-2" onSubmit={e => { e.preventDefault(); setAsked(text.trim()) }}>
+      <form className="flex max-w-2xl gap-2" onSubmit={e => { e.preventDefault(); setAsked(text.trim()) }}>
         <Input aria-label="Question" placeholder="Can I get my money back?" value={text} onChange={e => { setText(e.target.value); if (!e.target.value.trim()) setAsked('') }} />
         <Button type="submit" variant="outline" disabled={!text.trim()}>Look<CornerDownLeft /></Button>
       </form>

@@ -13,11 +13,12 @@ import { checkGoogle, refreshMailbox, startGoogle } from '../server/providers/go
 import { onAnswer } from '../server/workflows/answers.ts'
 import { checkWorkflow } from '../server/workflows/check.ts'
 import { createWorkflow, deleteWorkflow } from '../server/workflows/store.ts'
-import { createContact, deleteContacts, findByAddress } from '../server/services/contacts.ts'
+import { createContact, findByAddress } from '../server/services/contacts.ts'
 import { ensureConversation, getConversation, listMessages } from '../server/services/conversations.ts'
 import { pace, resumeInboxChecks } from '../server/services/inbox-check.ts'
 import { dns, listMailboxes, mailboxEmails } from '../server/services/mailboxes.ts'
 import { deliverDue, recoverStuck, retryMessage, sendMessage } from '../server/services/messages.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { APP, FakeGoogle, googleError, type FakeAccount } from './google-fake.ts'
 
 const DAY = 86_400_000, FAST = { retryMs: 2, requestMs: 3000, sendMs: 3000, lookupMs: 2, paceMs: 0 }
@@ -27,7 +28,7 @@ const ann = fake.add('ann@work-one.test'), bob = fake.add('bob@work-two.test')
 const events: CrmEvent[] = []
 let n = 0, A = '', B = ''
 const person = (email = `lead${++n}@client.test`) => createContact({ name: 'Maya Chen', email, type: 'cold' })
-const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 const json = async (method: string, path: string, body?: unknown) => (await req(method, path, body)).json()
 const list = (): Promise<MailboxView[]> => json('GET', '/mailboxes')
 /** Adds a mailbox, or signs `account` in again. Says how it went. */
@@ -361,7 +362,7 @@ describe('trouble with one mailbox', () => {
     expect([mailOf(c.id).length, mailOf(d.id).length]).toEqual([1, 2])
     const [main, annBox, bobBox] = await list()
     expect([main.problem, annBox.problem, annBox.fix, bobBox.problem]).toEqual([null, expect.stringMatching(/sign in again/), 'sign_in', null])
-    expect(db.select().from(notifications).all().filter(x => /sign in again/.test(x.title))).toMatchObject([{ title: 'ann@work-one.test needs you to sign in again', link: '/workflows?tab=mailboxes' }])
+    expect(db.select().from(notifications).all().filter(x => /sign in again/.test(x.title))).toMatchObject([{ title: 'ann@work-one.test needs you to sign in again', link: `/workflows?tab=mailboxes&box=${A}` }])
     // What is written meanwhile waits, but not for someone who answered before it could go out.
     const quiet = person(), held = await campaign(quiet.id, A), late = await campaign(c.id, A, { subject: 'Re: Quick question', threadId: one.threadId })
     expect([held.error, late.error]).toEqual([expect.stringMatching(/goes out by itself/), expect.stringMatching(/goes out by itself/)])
@@ -393,7 +394,8 @@ describe('trouble with one mailbox', () => {
     await Promise.all([refreshMailbox(B, 0), refreshMailbox(B, 0)])
     expect(sendOf(m.id).repliedAt).not.toBeNull()
     pointAtFakeGoogle(gone.url)
-    await expect(refreshMailbox(B, 0)).rejects.toThrow(/Could not reach Google/)
+    // Not 0: read within the same millisecond, it would be fresh enough.
+    await expect(refreshMailbox(B, -1)).rejects.toThrow(/Could not reach Google/)
     pointAtFakeGoogle(fake.url, FAST)
     await check()
   })
@@ -558,16 +560,15 @@ describe('removing a mailbox', () => {
     expect(await connect(ann, A)).toBe('connected')
     expect((await list()).find(m => m.id === A)).toMatchObject({ connected: true, problem: null })
   })
-  it('stays out of the way of deleted people', async () => {
+  it('brings a deleted person back when they answer, with everything there was', async () => {
     const c = person(), m = await campaign(c.id, B), before = people()
     deleteContacts([c.id])
+    expect(people()).toBe(before - 1)
     bob.write(c.email!, 'Yes', { subject: 'Re: Quick question', threadId: m.threadId!, headers: `In-Reply-To: ${m.rfcMessageId}` })
     await check()
-    // Whoever writes to this mailbox comes in, and starts over as somebody new.
-    expect(findByAddress({ email: c.email! })).toMatchObject({ type: 'other', source: 'Email' })
-    expect(findByAddress({ email: c.email! })!.id).not.toBe(c.id)
+    expect(findByAddress({ email: c.email! })!.id).toBe(c.id)
     expect(people()).toBe(before)
-    expect(sendOf(m.id)).toMatchObject({ contactId: c.id, repliedAt: null })
+    expect(sendOf(m.id)).toMatchObject({ contactId: c.id, repliedAt: expect.any(Number) })
   })
 })
 

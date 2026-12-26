@@ -15,7 +15,7 @@ import { Stored } from '@/features/needs/stored'
 import { tellApp, useAppAbout } from '@/features/leads/app'
 import { Currency, TimeZone } from '@/features/settings/business'
 import { ConnectCards } from '@/features/setup/connect'
-import { useSetup } from '@/features/setup/first-run'
+import { usePending, useSetup } from '@/features/setup/first-run'
 import { PipelineChoice } from '@/features/setup/pipeline'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api, showError } from '@/lib/api'
@@ -32,10 +32,10 @@ type Details = Pick<AccountSettings, 'ownerName' | 'businessName' | 'aboutBusine
 
 export default function SetupPage() {
   useLiveUpdates()
-  const { data: setup, error } = useSetup(), { data: account } = useAccount()
+  const { data: setup, error } = useSetup(), { data: account } = useAccount(), pending = usePending()
   if (error) return <div className="grid h-svh place-items-center p-6 text-center"><p className="text-muted-foreground">{error.message}</p></div>
   if (!setup || !account) return null
-  if (!setup.pending) return <Navigate to="/" replace />
+  if (!pending) return <Navigate to="/" replace />
   return <Setup setup={setup} account={account} />
 }
 

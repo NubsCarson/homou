@@ -30,7 +30,7 @@ const person = (extra: Parameters<typeof createContact>[0] = {}) => createContac
 const toCall = (contactId: string, dueAt: number | null = la(10, 23, 59)) => createTask({ title: 'Call them', type: 'call', contactId, dueAt })
 const row = (taskId: string) => listCalls().find(r => r.taskId === taskId)
 const said = (c: { id: string; phone: string | null }, outcome?: string, more = {}) => logCall({ phone: c.phone!, contactId: c.id, direction: 'out', outcome, ...more })
-const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, body: await res.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: res.status, body: await res.json() as any } }
 async function online() {
   const line = fake.addNumber(LINE)
   await req('POST', '/connect', { accountSid: SID, authToken: TOKEN })

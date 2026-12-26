@@ -141,7 +141,8 @@ function byDay(which: Which, span: Span, days: string[], starts: number[]): DayS
   const found = rows<{ k: keyof typeof HIT; slot: number; n: number }>(sql`select k, at ${PER_SLOT} slot, count(*) n from (
     select 'sent' k, s.sent_at at from ${sends(which)} where ${within('s.sent_at', span)}
     union all select 'contacted', min(s.sent_at) from ${sends(which)} where ${within('s.sent_at', span)} group by ${PERSON}
-    ${first('open', 'open', PERSON)} ${first('click', 'click', PERSON)} ${first('reply', 'reply', PERSON)} ${first('reply', 'good', PERSON, sql`s.positive`)} ${first('unsubscribe', 'unsubscribe', PERSON)} ${first('bounce', 'bounce', sql`s.message_id`)}
+    ${first('open', 'open', PERSON)} ${first('click', 'click', PERSON)}
+    union all select * from (select null k, null at where 0 ${first('reply', 'reply', PERSON)} ${first('reply', 'good', PERSON, sql`s.positive`)} ${first('unsubscribe', 'unsubscribe', PERSON)} ${first('bounce', 'bounce', sql`s.message_id`)})
   ) group by 1, 2`)
   for (const r of found) {
     let lo = 0, hi = starts.length - 1
@@ -157,7 +158,7 @@ function byDay(which: Which, span: Span, days: string[], starts: number[]): DayS
 export const removedMailboxes = () => { const known = mailboxEmails(); return rows<{ id: string | null }>(sql`select distinct mailbox_id id from email_sends where sent_at > 0 and not practice`).flatMap(({ id }) => (id && id !== 'main' && !known.has(id) ? [{ id, email: addressOf(id) }] : [])) }
 /** A mailbox that was removed is still known by what it sent. */
 const addressOf = (id: string) => mailboxEmails().get(id)
-  ?? rows<{ email: string }>(sql`select from_address email from messages where id in (select message_id from email_sends where mailbox_id = ${id} and sent_at > 0 order by sent_at desc limit 20) and from_address like '%@%' limit 1`)[0]?.email ?? (id === 'main' ? 'Practice' : 'A mailbox that was removed')
+  ?? rows<{ email: string }>(sql`select from_address email from all_messages where id in (select message_id from email_sends where mailbox_id = ${id} and sent_at > 0 order by sent_at desc limit 20) and from_address like '%@%' limit 1`)[0]?.email ?? (id === 'main' ? 'Practice' : 'A mailbox that was removed')
 
 function report(which: Which, { from, to, before: earlier }: StatsRange, steps?: (span: Span | null, credited: Credit[]) => StepStats[]): EmailReport {
   const { timezone } = getAccount(), today = dayAt(Date.now(), timezone), ranged = !!(from || to)
@@ -182,7 +183,7 @@ function report(which: Which, { from, to, before: earlier }: StatsRange, steps?:
     // The label belongs to the automation they answered last. Someone who only sent an automatic reply shows as out of office.
     interests: rows<{ interest: Interest | null; count: number }>(sql`
       select l.interest, count(*) count from (select max(e.at + (e.type = 'reply') * 1e15), total(e.type = 'reply') real, s.workflow_id, s.contact_id from ${events(which, span)} where e.type in ('reply', 'auto_reply') group by ${PERSON}) a
-      left join workflow_people l on l.workflow_id = a.workflow_id and l.contact_id = a.contact_id where a.real or l.interest = 'out_of_office' group by 1 order by 2 desc`),
+      left join all_workflow_people l on l.workflow_id = a.workflow_id and l.contact_id = a.contact_id where a.real or l.interest = 'out_of_office' group by 1 order by 2 desc`),
   }
 }
 /** Over every email campaign, or over every automation. */
@@ -195,7 +196,7 @@ export function reportOne(w: Pick<Workflow, 'id' | 'draft' | 'wordingsOff'>, ran
     const gone = rows<{ step: string; variant: string; last: string }>(sql`select coalesce(s.step_id, '') step, coalesce(s.variant_id, 'a') variant, max(s.message_id) last from ${sends(w.id)} group by 1, 2 order by min(s.sent_at)`)
       .filter(g => !now.some(e => e.step.id === g.step && e.wordings.some(v => v.id === g.variant)))
     const numbers = (stepId: string, wordingId: string) => byVariant.get(`${stepId}/${wordingId}`) ?? NO_STATS
-    const removed = (stepId: string, from: number): StepStats['variants'] => gone.filter(g => g.step === stepId).map((g, i) => ({ ...numbers(stepId, g.variant), variantId: g.variant, letter: wordingLetter(from + i), subject: rows<{ subject: string | null }>(sql`select subject from messages where id = ${g.last}`)[0]?.subject ?? '', off: true, removed: true }))
+    const removed = (stepId: string, from: number): StepStats['variants'] => gone.filter(g => g.step === stepId).map((g, i) => ({ ...numbers(stepId, g.variant), variantId: g.variant, letter: wordingLetter(from + i), subject: rows<{ subject: string | null }>(sql`select subject from all_messages where id = ${g.last}`)[0]?.subject ?? '', off: true, removed: true }))
     const steps = now.map(({ step: { id }, name, wordings }): StepStats => ({
       ...(byStep.get(id) ?? NO_STATS), stepId: id, name,
       variants: [...wordings.map((v, n) => ({ ...numbers(id, v.id), variantId: v.id, letter: wordingLetter(n), subject: v.subject, off: w.wordingsOff.includes(`${id}/${v.id}`) })), ...removed(id, wordings.length)],

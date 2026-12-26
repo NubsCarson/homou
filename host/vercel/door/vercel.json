@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": null,
+  "installCommand": "",
+  "skipMiddlewareRequestBody": true,
+  "functions": { "api/homou-door.js": { "maxDuration": 800 } },
+  "crons": [{ "path": "/api/homou-door", "schedule": "* * * * *" }]
+}

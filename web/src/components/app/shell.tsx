@@ -3,6 +3,7 @@ import { Bot, Building2, ScanSearch, CalendarDays, ChartNoAxesColumn, CircleChec
 import { useTheme } from 'next-themes'
 import { createContext, use, useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router'
+import type { Right } from '@shared/team'
 import { Letters, Mark } from '@/components/app/logo'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
@@ -12,6 +13,7 @@ import { AskButton, AssistantPanel } from '@/features/ai/assistant-panel'
 import { ask, chatModel, chatPath, currentThread, openThread, setDraft, useCurrentThread } from '@/features/chat/store'
 import { CommandPalette } from '@/features/command/command-palette'
 import { NotificationsMenu } from '@/features/command/notifications'
+import { useInboxOf } from '@/features/conversations/actions'
 import { AppEvents } from '@/features/leads/app-events'
 import { WayBack } from '@/features/needs/line'
 import { Screens } from '@/features/needs/screens'
@@ -21,10 +23,13 @@ import { RecordSheets } from '@/features/records/record-sheets'
 import { HoldLine } from '@/features/settings/hold'
 import { SupabaseLine } from '@/features/settings/supabase-work'
 import { SetupBar } from '@/features/setup/first-run'
-import { api } from '@/lib/api'
+import { LookingBar } from '@/features/team/door'
+import { PersonMenu } from '@/features/team/menu'
+import { ProveWindow } from '@/features/team/prove'
+import { api, qs } from '@/lib/api'
 import { keys } from '@/lib/keys'
 import { fade } from '@/lib/look'
-import { useAccount, useLiveUpdates } from '@/lib/queries'
+import { useAccount, useLiveUpdates, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
 type ShellActions = {
@@ -38,8 +43,8 @@ const ShellContext = createContext<ShellActions>({ openAssistant: () => {}, open
 export const useShell = () => use(ShellContext)
 
 /** `root` is what lights it up, when that is more than the address it goes to. */
-type Item = { to: string; root?: string; label: string; icon: LucideIcon; brand?: boolean; badge?: number }
-function NavItem({ to, root = to, label, icon: Icon, brand, badge }: Item) {
+type Item = { to: string; root?: string; label: string; icon: LucideIcon; brand?: boolean; badge?: number; /** What a teammate needs to see it, one of them is enough. */ rights?: Right[] }
+function NavItem({ to, root = to, label, icon: Icon, brand, badge }: Omit<Item, 'rights'>) {
   const { pathname } = useLocation()
   const { setOpenMobile } = useSidebar()
   const active = root === '/' ? pathname === '/' : isAt(pathname, root)
@@ -55,9 +60,8 @@ function ChatItem() {
   const { pathname } = useLocation(), last = useCurrentThread()
   return <NavItem to={isAt(pathname, '/chat') ? pathname : chatPath(last)} root="/chat" label="Ask AI" icon={Sparkles} brand />
 }
-function IconAction({ label, icon: Icon, onClick, closesMenu }: { label: string; icon: LucideIcon; onClick: () => void; closesMenu?: boolean }) {
-  const { setOpenMobile } = useSidebar()
-  return <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => { if (closesMenu) setOpenMobile(false); onClick() }}><Icon /></Button></TooltipTrigger><TooltipContent>{label}</TooltipContent></Tooltip>
+function IconAction({ label, icon: Icon, onClick }: { label: string; icon: LucideIcon; onClick: () => void }) {
+  return <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={label} onClick={onClick}><Icon /></Button></TooltipTrigger><TooltipContent>{label}</TooltipContent></Tooltip>
 }
 /** Opens something over the page, so on a small screen the menu gets out of the way. */
 function TopAction({ onOpen, ...props }: { onOpen: () => void } & React.ComponentProps<typeof Button>) {
@@ -76,9 +80,10 @@ export function Shell() {
   const { pathname, search } = useLocation(), navigate = useNavigate()
   // The chat has a page of its own, so there the panel stays away.
   const chatting = isAt(pathname, '/chat')
-  const work = useRef('/')
+  const work = useRef('/'), mayAsk = useRef(true)
   useEffect(() => { if (!chatting) work.current = pathname + search }, [chatting, pathname, search])
   const openAssistant = (text?: string) => {
+    if (!mayAsk.current) return
     const open = threadInView()
     if (!chatting) setAssistantOpen(true)
     // When it is open already, the cursor is all that shows the click did something.
@@ -91,7 +96,7 @@ export function Shell() {
   }
   const openBeside = useCallback((path?: string) => { openThread(threadInView()); if (innerWidth >= 1024) setAssistantOpen(true); void navigate(path ?? work.current) }, [navigate])
   const toggle = useRef(() => {})
-  toggle.current = () => { if (chatting) openAssistant(); else setAssistantOpen(o => !o) }
+  toggle.current = () => { if (chatting) openAssistant(); else if (mayAsk.current) setAssistantOpen(o => !o) }
   // Questions can also come from anywhere through the "crm:ask" event, and AI can take you to a screen.
   const latest = useRef(openAssistant)
   latest.current = openAssistant
@@ -111,9 +116,14 @@ export function Shell() {
     return () => { window.removeEventListener('crm:ask', onAsk); window.removeEventListener('crm:open', onOpen) }
   }, [navigate, openBeside])
   const { resolvedTheme, setTheme } = useTheme()
-  const { openDialer } = usePhone()
+  const { openDialer, dialing } = usePhone()
   const { data: account } = useAccount()
-  const { data: unread } = useQuery({ queryKey: ['conversations', 'unread'], queryFn: () => api.get<{ count: number }>('/conversations/unread') })
+  // Alone, and for owners and admins, everything is there. Looking at it as somebody else, nobody asks AI or calls in their name.
+  const me = useMe(), may = (right: Right) => !me || (me.rights[right] && !(me.lookingAs && (right === 'ai' || right === 'calls')))
+  mayAsk.current = may('ai')
+  const calls = may('calls'), asks = !chatting && may('ai')
+  // As many as the list there shows, which goes by whose it is set to.
+  const { who } = useInboxOf(), { data: unread } = useQuery({ queryKey: ['conversations', 'unread', who], queryFn: () => api.get<{ count: number }>(`/conversations/unread${qs({ who })}`) })
   const { data: review } = useQuery({ queryKey: ['approvals', 'count'], queryFn: () => api.get<{ count: number }>('/ai/approvals/count') })
   // Seen in the browser's tab bar while you are on another page.
   useEffect(() => { document.title = unread?.count ? `(${unread.count}) Homou` : 'Homou' }, [unread?.count])
@@ -141,13 +151,13 @@ export function Shell() {
     { to: '/tasks', label: 'Tasks', icon: CircleCheckBig },
   ]
   const outreach: Item[] = [
-    { to: '/leads', label: 'Find leads', icon: ScanSearch },
+    { to: '/leads', label: 'Find leads', icon: ScanSearch, rights: ['leads'] },
   ]
   const automate: Item[] = [
-    { to: '/workflows', label: 'Automations', icon: Zap },
-    { to: '/agents', label: 'AI Agents', icon: Bot },
+    { to: '/workflows', label: 'Automations', icon: Zap, rights: ['automations', 'bulk'] },
+    { to: '/agents', label: 'AI Agents', icon: Bot, rights: ['automations'] },
     { to: '/review', label: 'For review', icon: Inbox, badge: review?.count },
-    { to: '/reports', label: 'Reports', icon: ChartNoAxesColumn },
+    { to: '/reports', label: 'Reports', icon: ChartNoAxesColumn, rights: ['reports'] },
     { to: '/files', label: 'Files', icon: FolderClosed },
   ]
   return (
@@ -162,32 +172,35 @@ export function Shell() {
             </div>
             <NotificationsMenu className="absolute top-[max(0.5rem,calc((var(--room-top-left)-1.75rem)/2))] right-4 in-[.app]:transition-opacity in-[.app]:delay-100 in-[.app]:duration-75 in-[.app]:group-data-[state=collapsed]:opacity-0 in-[.app]:group-data-[state=collapsed]:delay-0" />
             <TopAction variant="outline" className="justify-start gap-2 px-2 font-normal text-muted-foreground shadow-none" onOpen={() => setSearchOpen(true)}><Search />Search<Kbd className="ml-auto">{keys('⌘K')}</Kbd></TopAction>
-            <SidebarMenu><ChatItem /></SidebarMenu>
+            {may('ai') && <SidebarMenu><ChatItem /></SidebarMenu>}
           </SidebarHeader>
           <SidebarContent>
-            {[main, outreach, automate].map((items, i) => (
-              <SidebarGroup key={i} className="py-1"><SidebarGroupContent><SidebarMenu className="gap-0.5">{items.map(item => <NavItem key={item.to} {...item} />)}</SidebarMenu></SidebarGroupContent></SidebarGroup>
+            {[main, outreach, automate].map(items => items.filter(({ rights }) => !rights || rights.some(may))).map((items, i) => items.length > 0 && (
+              <SidebarGroup key={i} className="py-1"><SidebarGroupContent><SidebarMenu className="gap-0.5">{items.map(({ rights: _, ...item }) => <NavItem key={item.to} {...item} />)}</SidebarMenu></SidebarGroupContent></SidebarGroup>
             ))}
           </SidebarContent>
           <SidebarFooter className="border-t p-2">
             <HoldLine />
             <SupabaseLine />
+            <PersonMenu />
             <SidebarMenu><NavItem to="/settings" label="Settings" icon={Settings} /></SidebarMenu>
-            <div className="flex items-center gap-1">
-              <IconAction label="Open dialer" icon={Phone} onClick={openDialer} closesMenu />
-              <IconAction label={resolvedTheme === 'dark' ? 'Light mode' : 'Dark mode'} icon={resolvedTheme === 'dark' ? Sun : Moon} onClick={() => void fade(() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'))} />
-            </div>
           </SidebarFooter>
         </Sidebar>
         {/* With the menu folded away or out of sight, top bars make room for the window's buttons on a Mac. */}
         <div data-frame className="flex min-w-0 flex-1 flex-col peer-data-[state=expanded]:[--menu-beside:1]">
+          <LookingBar />
           <SetupBar />
           <WayBack />
-          {/* The room top bars leave at their right end, for the button and for the window's own buttons on Windows and Linux. With the panel beside the screen, the button is above the panel instead. */}
-          <div data-frame className={cn('relative flex min-h-0 flex-1 [--top-end:calc(2.75rem+var(--room-right))] sm:[--top-end:calc(3.25rem+var(--room-right))]', chatting ? '[--top-end:calc(1rem+var(--room-right))] sm:[--top-end:calc(1rem+var(--room-right))]' : assistantOpen && 'lg:[--top-end:1rem]')}>
+          {/* The room top bars leave at their right end, for these buttons and for the window's own on Windows and Linux. With the panel beside the screen, they are above the panel instead. */}
+          <div data-frame style={{ '--top-buttons': 1 + Number(calls) + Number(asks) } as React.CSSProperties} className={cn('relative flex min-h-0 flex-1 [--top-end:calc(0.75rem+var(--top-buttons)*2rem+var(--room-right))] sm:[--top-end:calc(1.5rem+var(--top-buttons)*2rem+var(--room-right))]', asks && assistantOpen && 'lg:[--top-end:1rem]')}>
             <SidebarInset className="min-w-0 overflow-clip"><Screens /></SidebarInset>
-            {!chatting && <AskButton open={assistantOpen} onClick={() => setAssistantOpen(o => !o)} />}
-            <AssistantPanel open={assistantOpen && !chatting} onOpenChange={setAssistantOpen} />
+            {/* Part of the frame and not of a screen, so they stay put wherever you go, and the panel opens underneath them. */}
+            <div data-top-buttons className="absolute top-1.5 right-[calc(0.5rem+var(--room-right))] z-41 flex sm:right-[calc(0.75rem+var(--room-right))] print:hidden">
+              {calls && <IconAction label={dialing ? 'Close dialer' : 'Open dialer'} icon={Phone} onClick={openDialer} />}
+              <IconAction label={resolvedTheme === 'dark' ? 'Light mode' : 'Dark mode'} icon={resolvedTheme === 'dark' ? Sun : Moon} onClick={() => void fade(() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'))} />
+              {asks && <AskButton open={assistantOpen} onClick={() => setAssistantOpen(o => !o)} />}
+            </div>
+            <AssistantPanel open={asks && assistantOpen} onOpenChange={setAssistantOpen} />
           </div>
         </div>
       </SidebarProvider>
@@ -195,6 +208,7 @@ export function Shell() {
       <RecordSheets />
       <AppEvents />
       <NeedWindow />
+      <ProveWindow />
     </ShellContext>
   )
 }

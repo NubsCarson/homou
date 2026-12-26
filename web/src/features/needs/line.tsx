@@ -3,14 +3,16 @@ import { useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
+import { isOwn } from '@shared/campaigns'
 import { lookUp, type NeedKey, type UseKey } from '@shared/needs'
 import { Button } from '@/components/ui/button'
+import { useAsking } from '@/features/mailboxes/data'
 import { besideSend } from '@/lib/api'
-import { NEED_STATES } from '@/lib/queries'
+import { NEED_STATES, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { pageNumber, pathOf, trip } from './ask'
 import { useSleepNote } from './sleep'
-import { useGo, useNeed } from './use-need'
+import { useGo, useNeed, useWhomToAsk } from './use-need'
 import { NeedMark } from './window'
 
 /** Said quietly before the click: "Needs Cloudflare", or with `full` also what does. Nothing at all once it works. A click says why. */
@@ -22,27 +24,29 @@ export function NeedsLine({ name, full, className }: { name: UseKey | NeedKey; f
 const BOX = 'flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg bg-muted px-3.5 py-3'
 /** On the screen itself, where the thing it is about would be. Nothing once it works. `children` is another way out, next to the button. */
 export function NeedNote({ name, className, children }: { name: UseKey | NeedKey; className?: string; children?: ReactNode }) {
-  const need = useNeed(name), go = useGo()
+  const need = useNeed(name), go = useGo(), whom = useWhomToAsk(need.to)
   if (!need.missing) return null
   const soon = need.state === 'soon'
   return (
     <div className={cn(BOX, className)}>
-      <p className="min-w-52 flex-1 text-[13px] text-pretty">{soon ? need.soon : <>{need.title}. <button type="button" onClick={need.ask} className="rounded-sm text-muted-foreground underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">Why?</button><span className="block text-muted-foreground">{[need.costs, need.takes].filter(Boolean).join(' · ')}</span></>}</p>
+      <p className="min-w-52 flex-1 text-[13px] text-pretty">{soon ? need.soon : <>{need.title}. <button type="button" onClick={need.ask} className="rounded-sm text-muted-foreground underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">Why?</button><span className="block text-muted-foreground">{whom ? `Ask ${whom} to set it up.` : [need.costs, need.takes].filter(Boolean).join(' · ')}</span></>}</p>
       <div className="flex flex-wrap items-center gap-2">
-        {need.to && <Button type="button" size="sm" variant="outline" onClick={() => go(name)}>{soon && !need.next ? 'See how it is going' : need.action}</Button>}
+        {need.to && !whom && <Button type="button" size="sm" variant="outline" onClick={() => go(name)}>{soon && !need.next ? 'See how it is going' : need.action}</Button>}
         {children}
       </div>
     </div>
   )
 }
 
-/** For a text with {{tags}} that wait for something, from `useWaiting`. Details about you are added in one go. */
+/** Where details about you and about your business stand next to each other. */
+const DETAILS = ['/settings/profile#', '/settings/business#']
+/** For a text with {{tags}} that wait for something, from `useWaiting`. Details on the same page are added in one go. */
 export function WaitingNotes({ names, className }: { names: (UseKey | NeedKey)[]; className?: string }) {
-  const go = useGo(), mine = names.filter(n => lookUp(n)!.to?.startsWith('/settings/business')), several = mine.length > 1
+  const go = useGo(), together = DETAILS.map(page => names.filter(n => lookUp(n)!.to?.startsWith(page))).filter(some => some.length > 1)
   return (
     <>
-      {names.filter(n => !several || !mine.includes(n)).map(n => <NeedNote key={n} name={n} className={className} />)}
-      {several && <div className={cn(BOX, className)}><p className="min-w-52 flex-1 text-[13px] text-pretty">This needs {new Intl.ListFormat('en').format(mine.map(n => lookUp(n)!.name))}.<span className="block text-muted-foreground">Filled in from your settings.</span></p><Button type="button" size="sm" variant="outline" onClick={() => go(mine[0])}>Add them</Button></div>}
+      {names.filter(n => !together.flat().includes(n)).map(n => <NeedNote key={n} name={n} className={className} />)}
+      {together.map(some => <div key={some[0]} className={cn(BOX, className)}><p className="min-w-52 flex-1 text-[13px] text-pretty">This needs {new Intl.ListFormat('en').format(some.map(n => lookUp(n)!.name))}.<span className="block text-muted-foreground">Filled in from your settings.</span></p><Button type="button" size="sm" variant="outline" onClick={() => go(some[0])}>Add them</Button></div>)}
     </>
   )
 }
@@ -53,8 +57,10 @@ const onFocus = (fn: () => void) => { document.addEventListener('focusin', fn); 
 export function WayBack() {
   const going = trip.use(), { data: states } = useQuery(NEED_STATES), location = useLocation(), navigate = useNavigate(), sleep = useSleepNote(), go = useGo()
   const need = going && lookUp(going.name), away = !!going && pathOf(location) !== going.from, state = need && states?.[need.key]
+  // Your account that was just connected asks whose emails come in.
+  const me = useMe(), asks = useAsking(away && !!need?.key.startsWith('google')).some(m => !!me && isOwn(m, me))
   // Details about you are next to each other. Whoever went on to the next one is not taken away from it.
-  const more = useSyncExternalStore(onFocus, typing) && !!need?.to?.startsWith('/settings/business'), ready = away && !going.had && state === 'on' && !more
+  const more = useSyncExternalStore(onFocus, typing) && DETAILS.some(page => need?.to?.startsWith(page)), ready = away && !going.had && state === 'on' && !more && !asks
   const back = () => {
     if (!going) return
     // Back through the history, so that the Back button still knows the way from there.
@@ -79,7 +85,7 @@ export function WayBack() {
   return (
     <div role="status" className="top-row flex min-h-(--room-top) shrink-0 items-center gap-3 border-b bg-brand-soft py-2 pr-[calc(1rem+var(--room-right))] pl-(--top-start)">
       {ready && <Check className="size-4 shrink-0 text-success" />}
-      <p className="min-w-0 flex-1 text-[13px] text-pretty">{ready ? 'Done. Taking you back.' : state === 'on' ? (going.had ? 'What you were doing waits, just as you left it.' : 'Saved. Go back when you are done here.') : state === 'soon' ? need.soon : `${need.action} here. What you were doing waits, just as you left it.`}</p>
+      <p className="min-w-0 flex-1 text-[13px] text-pretty">{ready ? 'Done. Taking you back.' : asks && state === 'on' ? 'Connected. Answer the question here, and you are taken back.' : state === 'on' ? (going.had ? 'What you were doing waits, just as you left it.' : 'Saved. Go back when you are done here.') : state === 'soon' ? need.soon : `${need.action} here. What you were doing waits, just as you left it.`}</p>
       <Button size="sm" variant="outline" onClick={back}><ArrowLeft />Back</Button>
     </div>
   )

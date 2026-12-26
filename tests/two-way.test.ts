@@ -19,13 +19,14 @@ import { createContact, findByAddress, getContact } from '../server/services/con
 import { ensureConversation, getConversation, listConversations, listMessages, updateConversation } from '../server/services/conversations.ts'
 import { dns, senderFor } from '../server/services/mailboxes.ts'
 import { deliverDue, receiveMessage, sendMessage } from '../server/services/messages.ts'
+import { bringBack } from '../server/services/trash.ts'
 import { FakeGoogle, type FakeAccount } from './google-fake.ts'
 
-/** The main account (robin) only knows people who are here. Ann and Bob are mailboxes for campaigns, which take everyone. */
+/** The main account (robin) only knows people who are here. Ann and Bob are mailboxes for campaigns, and were told to take everyone. */
 const fake = await new FakeGoogle().start(), ann = fake.add('ann@work-one.test'), bob = fake.add('bob@work-two.test')
 const DAY = 86_400_000, HOUR = 3_600_000, GMAIL = 'gmail.com'
 const events: CrmEvent[] = []
-const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 const json = async (method: string, path: string, body?: unknown) => (await req(method, path, body)).json() as Promise<any>
 const boxOf = async (who: FakeAccount) => ((await json('GET', '/mailboxes')) as MailboxView[]).find(m => m.email === who.email)!
 const check = async () => { await eventsSettled(); const problems = []; for (const id of accountIds()) problems.push(await inAccount(id, checkGoogle)); await eventsSettled(); return problems }
@@ -48,6 +49,7 @@ beforeAll(async () => {
   await fake.connect(app)
   for (const box of [ann, bob]) await fake.signIn(app, {}, box)
   A = (await boxOf(ann)).id; B = (await boxOf(bob)).id
+  for (const id of [A, B]) await json('PATCH', `/mailboxes/${id}`, { newContactsFromMail: true })
 })
 afterAll(() => fake.stop())
 beforeEach(async () => { await check(); for (const a of fake.accounts) a.calm(); events.length = 0; fake.calls.length = 0; db.delete(notifications).run() })
@@ -474,8 +476,9 @@ describe('what the owner says about a stranger', () => {
     await json('POST', `/conversations/${ensureConversation(c.id).id}/not-a-contact`); await deliverDue()
     expect(receiveMessage({ channel: 'sms', from: '+14155550188', body: 'Hi again', provider: 'twilio', providerId: 'SM2' })).toBeNull()
     expect(people()).toBe(before - 1)
-    // Added by hand, they are welcome again.
-    createContact({ name: 'By Hand', phone: '+14155550188' })
+    // Brought back, they are welcome again.
+    expect(() => createContact({ name: 'By Hand', phone: '+14155550188' })).toThrow('was deleted')
+    bringBack([c.id])
     expect(receiveMessage({ channel: 'sms', from: '+14155550188', body: 'Hi again', provider: 'twilio', providerId: 'SM3' })).toMatchObject({ body: 'Hi again' })
   })
   it('keeps the name the list shows when you say that it is a person, unless it clearly is a company', async () => {
@@ -510,7 +513,7 @@ describe('older mail from everyone', () => {
     const id = (await boxOf(cat)).id
     await check(); await older()
     expect(who('past0@else.test')).toBeNull()
-    await json('PATCH', `/mailboxes/${id}`, { importDays: 30 })
+    await json('PATCH', `/mailboxes/${id}`, { newContactsFromMail: true, importDays: 30 })
     expect((await boxOf(cat)).importing).toBe(true)
     // Google goes away in the middle. What is in stays in, and the rest follows.
     events.length = 0

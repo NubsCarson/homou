@@ -1,8 +1,10 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight, CircleCheck, FileSpreadsheet, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import type { Give, MemberLite } from '@shared/team'
 import type { CustomField, FileRow } from '@shared/types'
+import { PeopleShare, PersonPicker, sharesAddUp, usePeople } from '@/components/app/person'
 import { TagBadge, TagPicker } from '@/components/app/tags'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -12,14 +14,16 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { api, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { useFields, useTags } from '@/lib/queries'
+import { useMay } from '@/features/records/assign'
+import { useFields, useMe, useTags } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { contactTargets, decodeCsv, guessTargets, isDayFirst, readCsv, toRow, type Sheet } from './csv'
+import { ASSIGNED, contactTargets, decodeCsv, guessTargets, isDayFirst, readCsv, toRow, type Sheet } from './csv'
 
-type Result = { added: string[]; updated: string[]; skipped: number; problems: { row: number; name: string; reason: string }[] }
+type Result = { added: string[]; updated: string[]; back: string[]; skipped: number; taken: number; problems: { row: number; name: string; reason: string }[] }
 /** Values that do not fit their field, such as "soon" in a date, by the name of the field. */
 type Lost = Map<string, { count: number; examples: Set<string> }>
 type Loaded = { name: string; sheet: Sheet; map: (string | null)[] }
+type Teammate = MemberLite & { email?: string | null }
 const SKIP = '__skip', NEW = '__new'
 
 /** `fileId` is a file another screen handed over. */
@@ -28,7 +32,13 @@ export function ImportDialog({ open, onOpenChange, fileId }: { open: boolean; on
 }
 function Import({ fileId, onClose }: { fileId: string | null; onClose: () => void }) {
   const { data: fields = [] } = useFields()
-  const targets = useMemo(() => contactTargets(fields), [fields])
+  const { team, me } = usePeople(), full = useMe(), may = useMay(), give = team.length > 0 && may('give')
+  const targets = useMemo(() => contactTargets(fields, give), [fields, give])
+  // Somebody who does not see everything imports for themselves.
+  const asks = give && full?.sees === 'all', [to, setTo] = useState<Give>({ kind: 'member', id: '' }), [meant, setMeant] = useState<Record<string, string | null>>({})
+  // Only admins get the addresses. For everybody else a name has to be written out.
+  const { data: people } = useQuery({ queryKey: ['team'], queryFn: () => api.get<Teammate[]>('/team'), enabled: give })
+  const whose = useMemo(() => { const found = new Map<string, string>(); for (const p of (people ?? team) as Teammate[]) if (p.status !== 'left' && p.status !== 'leaving') for (const word of [p.name, p.email]) if (word) found.set(word.trim().toLowerCase(), p.id); return found }, [people, team])
   const [file, setFile] = useState<Loaded | null>(null)
   const [tags, setTags] = useState<string[]>([])
   const [update, setUpdate] = useState(true)
@@ -73,23 +83,38 @@ function Import({ fileId, onClose }: { fileId: string | null; onClose: () => voi
         if (!known) made.push(field)
         final.push(`custom.${field.key}`)
       }
-      const all = made.length ? contactTargets([...fields, ...made]) : targets
+      const all = made.length ? contactTargets([...fields, ...made], give) : targets
       const lost: Lost = new Map(), dayFirst = final.map((_, i) => isDayFirst(sheet.rows, i))
       const lose = (t: { label: string }, value: string) => { const l = lost.get(t.label) ?? { count: 0, examples: new Set() }; lost.set(t.label, l); l.count++; if (l.examples.size < 3) l.examples.add(value.slice(0, 40)) }
-      const result = await api.post<Result>('/contacts/import', { rows: sheet.rows.map(r => toRow(r, final, all, dayFirst, lose)), tags, updateExisting: update, source: 'Import' })
+      const result = await api.post<Result>('/contacts/import', { rows: sheet.rows.map(r => { const { [ASSIGNED]: name, ...row } = toRow(r, final, all, dayFirst, lose), key = String(name ?? '').trim().toLowerCase(), assignedId = whose.get(key) ?? meant[key]; return assignedId ? { ...row, assignedId } : row }), tags, updateExisting: update, source: 'Import', ...(asks && (to.kind !== 'member' || to.id) && { to }) })
       return { ...result, lost, lines: sheet.lines }
     },
   })
   if (run.data) return <Summary result={run.data} onClose={onClose} />
   if (!file && handing) return <><DialogHeader><DialogTitle>Import contacts</DialogTitle><DialogDescription>Opening the file.</DialogDescription></DialogHeader><Skeleton className="h-48" /></>
   if (!file) return <Drop onFile={load} />
-  const n = file.sheet.rows.length
+  const n = file.sheet.rows.length, named = file.map.indexOf(ASSIGNED)
+  // Names nobody here has, each with a choice.
+  const unknown = named < 0 ? [] : [...new Map(file.sheet.rows.map(r => r[named]?.trim()).filter(v => v && !whose.has(v.toLowerCase())).map(v => [v.toLowerCase(), v])).values()], shared = to.kind === 'shared'
   const ready = file.map.some(id => id && ['name', 'firstName', 'lastName', 'email', 'phone'].includes(id))
   return (
     <>
       <DialogHeader><DialogTitle>Check the columns</DialogTitle><DialogDescription>{plural(n, 'person', 'people')} in {file.name}. We matched what we could.</DialogDescription></DialogHeader>
-      <Match file={file} targets={targets} onChange={map => setFile({ ...file, map })} />
+      <Match file={file} targets={targets} fresh={may('setup')} onChange={map => setFile({ ...file, map })} />
       <div className="space-y-3">
+        {unknown.length > 0 && (
+          <div className="space-y-1.5">
+            <p>{unknown.length === 1 ? 'Nobody in your team is called this' : 'Nobody in your team is called one of these'}. Whom do you mean?</p>
+            <ul className="max-h-40 space-y-1 overflow-y-auto">{unknown.slice(0, 50).map(v => <li key={v} className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate text-muted-foreground">{v}</span><PersonPicker value={meant[v.toLowerCase()] ?? undefined} nobody={false} placeholder="Like the others" onChange={id => setMeant(m => ({ ...m, [v.toLowerCase()]: id }))} className="w-48" aria-label={`Who is ${v}`} /></li>)}</ul>
+          </div>
+        )}
+        {asks && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-2"><span className="shrink-0">{named < 0 ? 'They go to' : 'Everybody else goes to'}</span>{shared ? <span className="flex min-w-0 flex-1 items-center gap-1">several<Button variant="link" size="sm" className="h-auto p-0 px-1 text-[13px]" onClick={() => setTo({ kind: 'member', id: me.id })}>Only one person</Button></span>
+              : <PersonPicker value={to.kind === 'nobody' ? null : to.kind === 'member' ? to.id || me.id : undefined} onChange={id => setTo(id ? { kind: 'member', id } : { kind: 'nobody' })} onShare={() => setTo({ kind: 'shared', people: [], skipAway: false })} className="w-52" aria-label="They go to" />}</div>
+            {shared && <PeopleShare value={to.people} onChange={people => setTo({ ...to, people })} total={named < 0 ? n : undefined} />}
+          </div>
+        )}
         <label className="flex items-start gap-2"><Checkbox checked={update} onCheckedChange={v => setUpdate(v === true)} className="mt-0.5" /><span>Update people who are already here<span className="block text-[13px] text-muted-foreground">Matched by email or phone. Blank cells never erase anything.</span></span></label>
         <ImportTags value={tags} onChange={setTags} />
         <p className="text-[13px] text-muted-foreground">Importing does not start any automations, so nobody gets a text or email.</p>
@@ -97,7 +122,7 @@ function Import({ fileId, onClose }: { fileId: string | null; onClose: () => voi
       <DialogFooter className="items-center">
         {!ready && <p className="mr-auto text-[13px] text-destructive">Match a name, email or phone column first.</p>}
         <Button variant="outline" disabled={run.isPending} onClick={() => setFile(null)}>Choose another file</Button>
-        <Button disabled={!ready || run.isPending} onClick={() => run.mutate(file)}>{run.isPending && <Spinner />}Import {plural(n, 'person', 'people')}</Button>
+        <Button disabled={!ready || run.isPending || (shared && (!to.people.length || !sharesAddUp(to.people)))} onClick={() => run.mutate(file)}>{run.isPending && <Spinner />}Import {plural(n, 'person', 'people')}</Button>
       </DialogFooter>
     </>
   )
@@ -115,7 +140,7 @@ function Drop({ onFile }: { onFile: (file: File | undefined) => void }) {
     </>
   )
 }
-function Match({ file, targets, onChange }: { file: Loaded; targets: ReturnType<typeof contactTargets>; onChange: (map: (string | null)[]) => void }) {
+function Match({ file, targets, fresh, onChange }: { file: Loaded; targets: ReturnType<typeof contactTargets>; /** Whether they may add a field. */ fresh: boolean; onChange: (map: (string | null)[]) => void }) {
   const { sheet, map } = file
   // A field can only take one column, so choosing it here lets go of it elsewhere.
   const set = (i: number, id: string) => onChange(map.map((m, n) => (n === i ? (id === SKIP ? null : id) : m === id && id !== NEW ? null : m)))
@@ -132,7 +157,7 @@ function Match({ file, targets, onChange }: { file: Loaded; targets: ReturnType<
               <Select value={map[i] ?? SKIP} onValueChange={id => set(i, id)}>
                 <SelectTrigger size="sm" aria-label={`Where ${h} goes`} className={cn('w-full', !map[i] && 'text-muted-foreground')}><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={SKIP}>Leave out</SelectItem>{!custom.some(t => t.label.toLowerCase() === h.toLowerCase()) && <SelectItem value={NEW}>New field "{h}"</SelectItem>}<SelectSeparator />
+                  <SelectItem value={SKIP}>Leave out</SelectItem>{fresh && !custom.some(t => t.label.toLowerCase() === h.toLowerCase()) && <SelectItem value={NEW}>New field "{h}"</SelectItem>}<SelectSeparator />
                   <SelectGroup>{standard.map(t => <SelectItem key={t.id} value={t.id}>{t.label}</SelectItem>)}</SelectGroup>
                   {!!custom.length && <SelectGroup><SelectLabel>Your fields</SelectLabel>{custom.map(t => <SelectItem key={t.id} value={t.id}>{t.label}</SelectItem>)}</SelectGroup>}
                 </SelectContent>
@@ -148,7 +173,11 @@ function ImportTags({ value, onChange }: { value: string[]; onChange: (ids: stri
   const { data: tags = [] } = useTags()
   return <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1">Tag everyone</span>{tags.filter(t => value.includes(t.id)).map(t => <TagBadge key={t.id} tag={t} onRemove={() => onChange(value.filter(id => id !== t.id))} />)}<TagPicker value={value} onChange={onChange}><Button variant="ghost" size="xs" className="text-muted-foreground"><Plus />Add tags</Button></TagPicker></div>
 }
-const said = (r: Result) => [r.added.length && `${plural(r.added.length, 'person', 'people')} added`, r.updated.length && `${plural(r.updated.length, 'person', 'people')} updated`, r.skipped && `${plural(r.skipped, 'person was', 'people were')} already here and left alone`].filter(Boolean).join(', ') || 'Nothing was added'
+function said(r: Result) {
+  // Whoever is back is said once, although their row changed them too.
+  const updated = r.updated.filter(id => !r.back.includes(id)).length
+  return [r.added.length && `${plural(r.added.length, 'person', 'people')} added`, updated && `${plural(updated, 'person', 'people')} updated`, r.skipped && `${plural(r.skipped, 'person was', 'people were')} already here and left alone`, r.taken && `${plural(r.taken, 'person was', 'people were')} left out, because they belong to a teammate`, r.back.length && `${plural(r.back.length, 'person', 'people')} you had deleted ${r.back.length === 1 ? 'is' : 'are'} back with everything there was`].filter(Boolean).join(', ') || 'Nothing was added'
+}
 function Summary({ result: r, onClose }: { result: Result & { lost: Lost; lines: number[] }; onClose: () => void }) {
   return (
     <>

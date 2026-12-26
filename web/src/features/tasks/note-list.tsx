@@ -1,13 +1,18 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import DOMPurify from 'dompurify'
-import { Bot, Pencil, Pin, PinOff, StickyNote, Trash2, Zap } from 'lucide-react'
+import { AtSign, Bot, Pencil, Pin, PinOff, StickyNote, Trash2, Zap } from 'lucide-react'
 import { marked } from 'marked'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import TextareaAutosize from 'react-textarea-autosize'
+import { toast } from 'sonner'
+import { FIRST_ID } from '@shared/team'
 import type { NoteView } from '@shared/types'
+import { PersonAvatar, PersonPicker, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { api, qs } from '@/lib/api'
+import { stillNamed } from '@/features/conversations/mention'
+import { useMay, useMine } from '@/features/records/assign'
+import { api, qs, showError } from '@/lib/api'
 import { ago, dateTime } from '@/lib/format'
 import { keys } from '@/lib/keys'
 import { cn } from '@/lib/utils'
@@ -35,39 +40,50 @@ export function NoteList(links: Links) {
   const q = narrowest(links)
   const { data, isPending } = useQuery({ queryKey: ['notes', q], queryFn: () => api.get<NoteView[]>(`/notes${qs(q)}`) })
   const rows = notes.useRows(data)?.toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt)
-  const [draft, setDraft] = useState('')
-  const add = useMutation({ mutationFn: () => api.post('/notes', { ...links, body: draft }), onSuccess: () => setDraft('') })
+  const [draft, setDraft] = useState(''), box = useRef<HTMLTextAreaElement>(null), { team, by, callIt } = usePeople(), may = useMay()
+  /** Whom it names with @. */
+  const [named, setNamed] = useState<string[]>([]), [picking, setPicking] = useState(false), mentionIds = stillNamed(named, draft, { team, callIt })
+  const add = useMutation({
+    mutationFn: () => api.post<NoteView & { unseen?: string[] }>('/notes', { ...links, body: draft, ...(mentionIds.length && { mentionIds }) }),
+    onSuccess: n => {
+      setDraft(''); setNamed([])
+      // Never quietly: whoever does not see the contact hears nothing until you let them.
+      for (const id of n.unseen ?? []) toast(`${callIt(id)} does not see this${n.contactId ? ' contact' : ''}, and heard nothing`, { duration: 15_000, ...(n.contactId && may('give') && { action: { label: `Let ${callIt(id)} see it`, onClick: () => void api.post(`/contacts/${n.contactId}/followers`, { ids: [id] }).then(() => api.patch(`/notes/${n.id}`, { mentionIds: [...n.mentionIds ?? [], id] })).catch(showError) } }) })
+    },
+  })
+  const name = (id: string | null) => { if (!id) return; setNamed(all => [...all, id]); setDraft(text => `${text.replace(/@$/, '')}${/(^|[\s@])$/.test(text) ? '' : ' '}@${by(id)!.id === team[0].id ? by(id)!.name.split(' ')[0] : callIt(id)} `); requestAnimationFrame(() => box.current?.focus()) }
   const submit = () => { if (draft.trim() && !add.isPending) add.mutate() }
   return (
     <div>
-      <div className="rounded-lg border transition-shadow focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50">
-        <TextareaAutosize aria-label="New note" minRows={draft ? 3 : 1} placeholder="Write a note" value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit() } if (e.key === 'Escape') { if (draft) e.stopPropagation(); e.currentTarget.blur() } }}
+      {may('write') && <div className="rounded-lg border transition-shadow focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50">
+        <TextareaAutosize ref={box} aria-label="New note" minRows={draft ? 3 : 1} placeholder="Write a note" value={draft} onChange={e => { const text = e.target.value; if (team.length && text.length > draft.length && /(^|\s)@$/.test(text)) setPicking(true); setDraft(text) }} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit() } if (e.key === 'Escape') { if (draft) e.stopPropagation(); e.currentTarget.blur() } }}
           className="block w-full resize-none bg-transparent px-3 py-2 leading-5 outline-none placeholder:text-muted-foreground" />
-        {draft.trim() && <div className="flex items-center justify-end gap-3 px-2 pb-2"><span className="text-xs text-muted-foreground">{keys('⌘↵')}</span><Button size="sm" variant="secondary" onClick={submit} disabled={add.isPending}>Add note</Button></div>}
-      </div>
-      {isPending ? <Skeleton className="mt-3 h-16" /> : rows?.length ? <ul className="mt-2 divide-y">{rows.map(n => <NoteItem key={n.id} note={n} />)}</ul> : <p className="mt-3 flex items-center gap-2 text-[13px] text-muted-foreground"><StickyNote className="size-4" />Notes stay private and are never sent to anyone.</p>}
+        {draft.trim() && <div className="flex items-center justify-end gap-3 px-2 pb-2"><span className="mr-auto empty:hidden"><PersonPicker value={undefined} nobody={false} open={picking} onOpenChange={setPicking} onChange={name}><Button variant="ghost" size="icon-sm" aria-label="Name a teammate" title="Name a teammate (@)" className="text-muted-foreground"><AtSign /></Button></PersonPicker></span><span className="text-xs text-muted-foreground">{keys('⌘↵')}</span><Button size="sm" variant="secondary" onClick={submit} disabled={add.isPending}>Add note</Button></div>}
+      </div>}
+      {isPending ? <Skeleton className="mt-3 h-16" /> : rows?.length ? <ul className="mt-2 divide-y">{rows.map(n => <NoteItem key={n.id} note={n} />)}</ul> : <p className="mt-3 flex items-center gap-2 text-[13px] text-muted-foreground"><StickyNote className="size-4" />{team.length ? 'Only your team sees notes. They are never sent to anyone.' : 'Notes stay private and are never sent to anyone.'}</p>}
     </div>
   )
 }
 function NoteItem({ note: n }: { note: NoteView }) {
-  const [draft, setDraft] = useState<string | null>(null)
+  const [draft, setDraft] = useState<string | null>(null), { team, callIt } = usePeople(), mine = useMine()(n.memberId), author = team.length > 0 && n.source === 'me' ? n.memberId ?? FIRST_ID : null
   const save = () => { if (draft !== null && draft.trim() && draft !== n.body) void notes.patch(n.id, { body: draft.trim() }); setDraft(null) }
   const action = (label: string, icon: ReactNode, onClick: () => void) => <Button variant="ghost" size="icon-xs" aria-label={label} title={label} className="text-muted-foreground" onClick={onClick}>{icon}</Button>
   return (
     <li className="group/note py-3">
       <div className="mb-1 flex h-6 items-center gap-1.5 text-xs text-muted-foreground">
         {n.pinned && <Pin className="size-3 fill-current" aria-label="Pinned" />}
+        {author && <><PersonAvatar id={author} className="size-4" /><span className="font-medium text-foreground">{callIt(author)}</span></>}
         <span title={dateTime(n.createdAt)}>{ago(n.createdAt)}</span>
         {n.source === 'agent' && <span className="flex items-center gap-1"><Bot className="size-3" />by AI</span>}
         {n.source === 'workflow' && <span className="flex items-center gap-1"><Zap className="size-3" />by an automation</span>}
-        <div className="ml-auto flex md:opacity-0 pointer-coarse:opacity-100 md:group-focus-within/note:opacity-100 md:group-hover/note:opacity-100">
+        {mine && <div className="ml-auto flex md:opacity-0 pointer-coarse:opacity-100 md:group-focus-within/note:opacity-100 md:group-hover/note:opacity-100">
           {action(n.pinned ? 'Unpin' : 'Pin to top', n.pinned ? <PinOff /> : <Pin />, () => void notes.patch(n.id, { pinned: !n.pinned }))}
           {action('Edit', <Pencil />, () => setDraft(n.body))}
           {action('Delete', <Trash2 />, () => notes.remove(n.id, 'Note deleted'))}
-        </div>
+        </div>}
       </div>
       {draft === null
-        ? <div onClick={e => { if (!(e.target as HTMLElement).closest('a') && !window.getSelection()?.toString()) setDraft(n.body) }} className="cursor-text"><Markdown text={n.body} /></div>
+        ? <div onClick={e => { if (mine && !(e.target as HTMLElement).closest('a') && !window.getSelection()?.toString()) setDraft(n.body) }} className={cn(mine && 'cursor-text')}><Markdown text={n.body} /></div>
         : <TextareaAutosize autoFocus aria-label="Edit note" value={draft} onChange={e => setDraft(e.target.value)} onBlur={save} onFocus={e => e.currentTarget.setSelectionRange(draft.length, draft.length)}
             onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setDraft(null) } if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) e.currentTarget.blur() }}
             className="-mx-2 block w-[calc(100%+1rem)] resize-none rounded-md bg-transparent px-2 py-1 leading-relaxed ring-[3px] ring-ring/50 outline-none" />}

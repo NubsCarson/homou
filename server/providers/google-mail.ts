@@ -1,16 +1,19 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, or, sql } from 'drizzle-orm'
 import type { ContactView, FileRow, Message } from '../../shared/types.ts'
-import { calls, contacts, conversations, db, emailSends, messages } from '../db/index.ts'
+import { calls, contacts, conversationMarks, conversations, db, emailSends, messages, withDeleted } from '../db/index.ts'
 import { changed, runAs } from '../lib/bus.ts'
 import { notify } from '../services/activity.ts'
 import { findByAddress, findContact, getContact } from '../services/contacts.ts'
+import { readBy, readerOf, unreadFor } from '../services/conversations.ts'
 import { noteEvent, noteSent } from '../services/email-log.ts'
 import { deleteFile, saveFile } from '../services/files.ts'
 import { mailRules } from '../services/mailboxes.ts'
-import { CAME_BACK, failMessage, htmlToText, receiveMessage, retryMessage } from '../services/messages.ts'
+import { alone, team } from '../services/members.ts'
+import { asWriter, CAME_BACK, failMessage, htmlToText, receiveMessage, retryMessage, tellAlso, toWriter } from '../services/messages.ts'
 import { blockedAs } from '../services/never-email.ts'
 import { forgetLeftOut, isWarmupCode, isWelcome, learnCodes, leaveOut, saidPerson, staysOut, warmupTalk, wronglyHeld } from '../services/strangers.ts'
+import { bringBack } from '../services/trash.ts'
 import { findWorkflow, getRun } from '../workflows/runs.ts'
 import { nextOpening } from '../workflows/time.ts'
 import { accountIds, call, currentAccount, GoogleError, inAccount, isConnected, MAIN, patchState, state, timing, urls } from './google-auth.ts'
@@ -37,7 +40,9 @@ function inbox(address: string) {
   return /^(gmail|googlemail)\.com$/.test(domain) ? `${name.split('+')[0].replaceAll('.', '')}@gmail.com` : `${name}@${domain}`
 }
 /** Every address of every connected account. Mail between them is a note to yourself, or a tool warming mailboxes up. */
-const isMine = (address: string) => accountIds().some(id => inAccount(id, state).ownAddresses.some(own => inbox(own) === inbox(address)))
+const isMine = (address: string) => accountIds().some(id => inAccount(id, state).ownAddresses.some(own => inbox(own) === inbox(address))) || isTeammate(address)
+/** A teammate who writes to the team's mailbox from an address of their own is nobody new. One who is a contact as well comes in like any other. */
+const isTeammate = (address: string) => !alone() && team().some(p => p.status !== 'left' && p.email && inbox(p.email) === inbox(address)) && !findPerson(address)
 /** The domain of a connected account, so mail through a list there was written to the business itself. */
 const isOurDomain = (domain: string) => accountIds().some(id => inAccount(id, state).ownAddresses.some(own => domainOf(own) === domain && !isFreeMail(own)))
 /** Someone who is here already. */
@@ -48,7 +53,7 @@ function findPerson(address: string): ContactView | null {
   return findContact(db.select({ id: contacts.id }).from(contacts).where(and(or(like(contacts.email, '%@gmail.com'), like(contacts.email, '%@googlemail.com')), sql`replace(substr(${contacts.email}, 1, ${at} - 1), '.', '') = ${inbox(address).split('@')[0]}`)).get()?.id)
 }
 const byGmailId = (id: string) => and(eq(messages.provider, 'gmail'), eq(messages.providerId, refOf(id)))
-const isStored = (id: string) => db.select({ id: messages.id }).from(messages).where(byGmailId(id)).get() != null
+const isStored = (id: string) => withDeleted(() => db.select({ id: messages.id }).from(messages).where(byGmailId(id)).get()) != null
 const FROM_US = and(eq(messages.channel, 'email'), eq(messages.direction, 'out'), eq(messages.provider, 'gmail'))
 
 async function bytesOf(mailId: string, part: Part) {
@@ -70,8 +75,9 @@ async function readText(mail: Mail) {
   const html = rich && await textOf(mail.id, rich)
   return { html, text: plain ? await textOf(mail.id, plain) : htmlToText(html ?? '') }
 }
+/** The files are only read here. They are saved in the same breath as the email, so they never lie around as nobody's, where the whole team could open them. */
 async function readContent(mail: Mail, { html, text }: { html?: string; text: string }) {
-  const files: FileRow[] = [], left: string[] = []
+  const files: Parameters<typeof saveFile>[0][] = [], left: string[] = []
   for (const p of pieces(mail.payload).filter(isFile)) {
     if (!p.body?.attachmentId && !p.body?.data) continue
     const size = p.body.size ?? 0, cid = header(p, 'Content-ID')?.replace(/^<|>$/g, '')
@@ -80,7 +86,7 @@ async function readContent(mail: Mail, { html, text }: { html?: string; text: st
       // Small pictures inside the email are kept in its text. The frame that shows it cannot load them any other way.
       html = html!.replaceAll(`cid:${cid}`, `data:${p.mimeType};base64,${(await bytesOf(mail.id, p)).toString('base64')}`)
     } else if (size > MAX_ATTACHMENT) left.push(`[${p.filename || 'Attachment'} (${Math.round(size / 1048576)} MB) is too big to copy here. Open it in Gmail.]`)
-    else if (p.filename || inside) files.push(saveFile({ name: p.filename ? decodeWords(p.filename) : `Picture.${p.mimeType.split('/')[1]}`, mime: p.mimeType, data: await bytesOf(mail.id, p) }))
+    else if (p.filename || inside) files.push({ name: p.filename ? decodeWords(p.filename) : `Picture.${p.mimeType.split('/')[1]}`, mime: p.mimeType, data: await bytesOf(mail.id, p) })
   }
   const body = withoutQuote(text)
   return { body: [body, ...left].join('\n\n'), html: html ?? (body !== text.trim() ? `<pre style="white-space:pre-wrap;font:inherit">${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>` : undefined), files }
@@ -88,12 +94,12 @@ async function readContent(mail: Mail, { html, text }: { html?: string; text: st
 
 const answers = (mail: Mail) => [...new Set([...idsIn(header(mail.payload, 'In-Reply-To')), ...idsIn(header(mail.payload, 'References')).toReversed()])].slice(0, 100)
 /**
- * What is here already that has to do with an email: itself, what it answers, and its thread. Asked once per email. The plus keeps SQLite
+ * What is here already that has to do with an email: itself, what it answers, and its thread. Also with people who were deleted. Asked once per email. The plus keeps SQLite
  * on the indexes for threads and message ids, instead of reading through everything from Gmail. `after` only looks at what was stored since.
  */
-const related = (messageIds: string[], threadId: string, after = 0) => db.select().from(messages).where(and(
+const related = (messageIds: string[], threadId: string, after = 0) => withDeleted(() => db.select().from(messages).where(and(
   sql`+${messages.provider} = 'gmail'`, after ? sql`${messages}.rowid > ${after}` : undefined, or(eq(messages.threadId, threadId), messageIds.length ? inArray(messages.rfcMessageId, messageIds) : undefined),
-)).orderBy(desc(messages.createdAt)).all()
+)).orderBy(desc(messages.createdAt)).all())
 const lastRow = () => db.get<{ n: number | null }>(sql`select max(rowid) n from ${messages}`)?.n ?? 0
 
 /** What the other side said, whether another try could work, in the order they are looked for. */
@@ -120,8 +126,8 @@ async function handleBounce(mail: Mail, history: boolean) {
   const refs = [...new Set([...parts.flatMap(p => ['In-Reply-To', 'References', 'Message-ID', TRACK_HEADER].flatMap(n => idsIn(header(p, n)))), ...[...copied.matchAll(/^(?:Message-ID|X-CRM-ID):\s*(<[^<>\s]+>)/gim)].map(m => m[1])])].slice(0, 100)
   // The email it names. Failing that the last one to that address, or in that thread, that is not known to have failed.
   const last = (where: ReturnType<typeof and>) => db.select().from(messages).where(and(FROM_US, inArray(messages.status, ['sent', 'delivered']), lt(messages.createdAt, at + 60_000), gt(messages.createdAt, at - 7 * DAY), inThisMailbox(), where)).orderBy(desc(messages.createdAt)).limit(1).get()
-  const original = (refs.length ? db.select().from(messages).where(and(FROM_US, inArray(messages.rfcMessageId, refs))).orderBy(desc(messages.createdAt)).limit(1).get() : undefined)
-    ?? (failed.length ? last(inArray(messages.toAddress, failed)) : undefined) ?? last(eq(messages.threadId, mail.threadId))
+  const original = withDeleted(() => (refs.length ? db.select().from(messages).where(and(FROM_US, inArray(messages.rfcMessageId, refs))).orderBy(desc(messages.createdAt)).limit(1).get() : undefined)
+    ?? (failed.length ? last(inArray(messages.toAddress, failed)) : undefined) ?? last(eq(messages.threadId, mail.threadId)))
   if (!original || history) return true
   const [, reason, hard] = BOUNCE_REASONS.find(([pattern]) => pattern.test(text)) ?? [null, 'It could not be delivered.', true]
   // Only a copy came back, or it was passed on to an address that does not work. The person it was for got it.
@@ -131,7 +137,8 @@ async function handleBounce(mail: Mail, history: boolean) {
     if (original.error?.startsWith(CAME_BACK)) return true
     failMessage(original.id, `${CAME_BACK} ${reason}`, false)
   }
-  if (original.source !== 'campaign') notify(`Your email to ${other ?? getContact(original.contactId).name} came back`, { body: reason, link: `/conversations/${original.conversationId}` })
+  const to = findContact(original.contactId)
+  if (original.source !== 'campaign' && to) notify(`Your email to ${other ?? to.name} came back`, { body: reason, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
   return true
 }
 
@@ -233,19 +240,22 @@ async function bringIn(id: string, how: How = {}): Promise<number | undefined> {
   // An answer from another address, like a work alias or a colleague, belongs to the person who was written to. Where only people who are
   // here come in, so does what others add to a thread with one of them.
   const contact = known?.contact ?? findContact(original?.contactId) ?? how.thread?.contact ?? (everyone || bulk ? null : findContact(inThread[0]?.contactId))
-  if (!contact && !how.wanted && (how.only || !everyone)) return at
+  // Somebody who was deleted. What they write now brings them back, and what is older is kept with them (receiveMessage).
+  const gone = contact || quiet ? null : withDeleted(() => others.map(p => findPerson(p.address)).find(c => c) ?? findContact(original?.contactId))
+  if (!contact && !gone && !how.wanted && (how.only || !everyone)) return at
   if (how.only && !how.only(contact!, at)) return at
   // The same email can reach two of our mailboxes. It stays with the one that wrote to them.
   const twin = (all: Message[]) => {
     const found = rfcMessageId && all.find(m => m.rfcMessageId === rfcMessageId && m.direction === (sent ? 'out' : 'in') && (m.mailboxId ?? MAIN) !== currentAccount())
     if (found && original && (original.mailboxId ?? MAIN) === currentAccount() && found.mailboxId !== original.mailboxId) db.update(messages).set({ mailboxId: original.mailboxId, providerId: refOf(id), threadId: mail.threadId }).where(eq(messages.id, found.id)).run()
+    if (found && !sent && !quiet && !automatic) tellAlso(found, currentAccount())
     return !!found
   }
   if (twin(here)) return at
   const read = await readText(mail), subject = header(payload, 'Subject') ?? ''
   // Of the people we wrote to, the first one that someone reads.
   const person = known ?? others.find(p => !isMachine(p.address)) ?? others[0], codes = contact ? { sure: [], maybe: [] } : warmupCodes(subject, withoutQuote(read.text), person)
-  if (!original && how.wanted !== 'person') {
+  if ((!original || (gone && staysOut(person.address))) && how.wanted !== 'person') {
     const why = whyNot(mail, person, !!contact, skipWords, read, how.wanted ? null : codes)
     if (why) {
       leaveOut({ mailbox: currentAccount(), gmailId: id, threadId: mail.threadId, rfcId: rfcMessageId, from: person.address, name: personName(person.name, person.address) || person.name, subject, at, sent, ...why, ...(why.why === 'warmup' && { codes: [...new Set([...codes.sure, ...codes.maybe, ...why.codes ?? []])] }) })
@@ -253,15 +263,21 @@ async function bringIn(id: string, how: How = {}): Promise<number | undefined> {
       return at
     }
   }
-  const { files, ...content } = await readContent(mail, read)
-  const saved = twin(related(ids, mail.threadId, seenTo)) ? null : receiveMessage({
-    channel: 'email', provider: 'gmail', providerId: refOf(id), threadId: mail.threadId, rfcMessageId, createdAt: at, direction: sent ? 'out' : 'in', contactId: contact?.id, mailboxId: currentAccount() === MAIN ? undefined : currentAccount(),
-    from: from.address, name: saidPerson(person.address) ? saidName(how.name || person.name, person.address) : personName(person.name, person.address), to: sent ? person.address : to[0]?.address, subject: subject || '(no subject)',
-    cc: [...to, ...cc].map(p => p.address).filter(a => a !== (sent ? person.address : to[0]?.address)).join(', ') || undefined,
-    // Out-of-office replies are kept, but must not set off automations or an endless back and forth.
-    history: quiet || automatic, automatic, bulk, answers: refs, files, ...content,
-  })
-  if (!saved) { for (const f of files) deleteFile(f.id); return at }
+  const { files: parts, ...content } = await readContent(mail, read), files: FileRow[] = []
+  let saved: ReturnType<typeof receiveMessage> = null
+  // Nothing in here waits for anything, so nobody can look in between.
+  try {
+    if (twin(related(ids, mail.threadId, seenTo))) return at
+    for (const f of parts) files.push(saveFile(f))
+    saved = receiveMessage({
+      channel: 'email', provider: 'gmail', providerId: refOf(id), threadId: mail.threadId, rfcMessageId, createdAt: at, direction: sent ? 'out' : 'in', contactId: contact?.id ?? gone?.id, mailboxId: currentAccount() === MAIN ? undefined : currentAccount(),
+      from: from.address, name: saidPerson(person.address) ? saidName(how.name || person.name, person.address) : personName(person.name, person.address), to: sent ? person.address : to[0]?.address, subject: subject || '(no subject)',
+      cc: [...to, ...cc].map(p => p.address).filter(a => a !== (sent ? person.address : to[0]?.address)).join(', ') || undefined,
+      // Out-of-office replies are kept, but must not set off automations or an endless back and forth.
+      history: quiet || automatic, automatic, bulk, answers: refs, files, ...content,
+    })
+  } finally { if (!saved) for (const f of files) deleteFile(f.id) }
+  if (!saved) return at
   forgetLeftOut(currentAccount(), id)
   if (codes.maybe.length) await learnCodes(codes)
   // They answered something that is not here, such as what a colleague of theirs wrote first.
@@ -285,22 +301,28 @@ async function bringInThread(threadId: string, contactId: string, before: number
 /** The owner picked an email from the list of what was left out. */
 export async function bringInPerson(gmailId: string, name: string) {
   await bringIn(gmailId, { wanted: 'person', name })
-  return db.select({ conversationId: messages.conversationId }).from(messages).where(byGmailId(gmailId)).get()?.conversationId
+  const here = withDeleted(() => db.select({ conversationId: messages.conversationId, contactId: messages.contactId }).from(messages).where(byGmailId(gmailId)).get())
+  // It was here already, with somebody who was deleted.
+  if (here) { bringBack([here.contactId]); forgetLeftOut(currentAccount(), gmailId) }
+  return here?.conversationId
 }
 /**
  * Read in Gmail, so take it off the unread count here. Only when it is still in that count: after it was read here, the
  * count is about what came later. `unreadIds` are the emails nobody has read yet.
  */
-function markRead(gmailId: string, unreadIds: string[]) {
+const markRead = (gmailId: string, unreadIds: string[]) => withDeleted(() => {
   const row = db.select({ conversationId: messages.conversationId, createdAt: messages.createdAt, place: sql<number>`${messages}.rowid` }).from(messages).where(byGmailId(gmailId)).get()
   if (!row) return
+  const who = readerOf(currentAccount())
+  // They have no count, only up to when they have read.
+  if (who) { readBy(row.conversationId, who, row.createdAt); return changed('conversations') }
   const later = db.select({ n: count() }).from(messages).leftJoin(calls, eq(calls.messageId, messages.id)).where(and(
     eq(messages.conversationId, row.conversationId), eq(messages.direction, 'in'), gte(messages.createdAt, row.createdAt), sql`${messages}.rowid > ${row.place}`,
     or(eq(messages.channel, 'sms'), inArray(calls.status, ['missed', 'voicemail']), and(eq(messages.provider, 'gmail'), inArray(messages.providerId, unreadIds.map(refOf)))),
   )).get()!.n
   db.update(conversations).set({ unread: sql`${conversations.unread} - 1` }).where(and(eq(conversations.id, row.conversationId), gt(conversations.unread, later))).run()
   changed('conversations')
-}
+})
 
 type Labels = { message: { id: string }; labelIds: string[] }[]
 type HistoryPage = {
@@ -362,12 +384,19 @@ function noteGone(gone: Map<string, string | null>) {
 /** Marked as unread in Gmail after it was read. */
 function markUnread(id: string) {
   const row = db.select({ conversationId: messages.conversationId }).from(messages).where(and(byGmailId(id), eq(messages.direction, 'in'))).get()
-  if (row) db.update(conversations).set({ unread: sql`${conversations.unread} + 1` }).where(eq(conversations.id, row.conversationId)).run()
+  const who = readerOf(currentAccount())
+  if (row && who) unreadFor(row.conversationId, who)
+  else if (row) db.update(conversations).set({ unread: sql`${conversations.unread} + 1` }).where(eq(conversations.id, row.conversationId)).run()
   if (row) changed('conversations')
   return !!row
 }
-/** Which of these Gmail ids belong to conversations that are read here. */
-const readHere = (ids: string[]) => new Set(ids.length ? db.select({ id: messages.providerId }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(and(eq(messages.provider, 'gmail'), inArray(messages.providerId, ids.map(refOf)), eq(conversations.unread, 0))).all().map(r => r.id) : [])
+/** Which of these Gmail ids were read here, by whoever the mailbox belongs to. */
+function readHere(ids: string[]) {
+  const who = readerOf(currentAccount()), these = and(eq(messages.provider, 'gmail'), inArray(messages.providerId, ids.map(refOf)))
+  if (!ids.length) return new Set<string | null>()
+  return new Set((who ? db.select({ id: messages.providerId }).from(messages).innerJoin(conversationMarks, and(eq(conversationMarks.conversationId, messages.conversationId), eq(conversationMarks.memberId, who))).where(and(these, gte(conversationMarks.readAt, messages.createdAt)))
+    : db.select({ id: messages.providerId }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(and(these, eq(conversations.unread, 0)))).all().map(r => r.id))
+}
 const relabel = (ids: string[], change: { addLabelIds?: string[]; removeLabelIds?: string[] }) => call(`${urls.gmail}/messages/batchModify`, { method: 'POST', body: { ids, ...change } })
 
 /** Everything new since last time. The place is only moved forward once it is all in, so an interruption loses nothing. */
@@ -399,16 +428,17 @@ export async function syncMail(historyId: string) {
 }
 
 function waitingForHistory() {
+  if (!mailRules(currentAccount()).older) return []
   const [at, id] = state().historyDoneTo
-  return db.select().from(contacts).where(and(or(gt(contacts.createdAt, at), and(eq(contacts.createdAt, at), gt(contacts.id, id))), eq(contacts.sample, false), isNotNull(contacts.email)))
+  return db.select().from(contacts).where(and(sql`(${contacts.createdAt}, ${contacts.id}) > (${at}, ${id})`, eq(contacts.sample, false), isNotNull(contacts.email)))
     .orderBy(asc(contacts.createdAt), asc(contacts.id)).limit(15).all()
 }
-/** The owner asked for older mail from everyone when this mailbox was added, and not all of it is in. */
+/** Older mail from everyone that is not all in yet: from before this mailbox was added, when that was asked for, and from the time until somebody said that everybody's comes in. */
 function olderFromEveryone() {
-  const { connectedAt, imported } = state(), { everyone, importDays: days } = mailRules(currentAccount())
-  if (!everyone || !days) return null
+  const { connectedAt, answeredAt, imported } = state(), { everyone, importDays: days } = mailRules(currentAccount()), until = Math.max(connectedAt, answeredAt)
+  if (!everyone || (!days && until === connectedAt)) return null
   const from = imported && imported.days >= days ? imported.at : connectedAt - days * DAY
-  return from < connectedAt ? { days, from, until: connectedAt } : null
+  return from < until ? { days, from, until } : null
 }
 export const historyPending = () => state().syncMail && (waitingForHistory().length > 0 || !!olderFromEveryone())
 /** Brings in the last 90 days for the next few people, including anyone added to the CRM later. Slow on purpose, to stay inside Google's limits. */
@@ -465,7 +495,7 @@ export async function sendWaiting() {
     if (why) db.update(messages).set({ error: why }).where(eq(messages.id, m.id)).run()
     // It goes on waiting while its automation is paused or keeps to hours that are not now.
     else if (w && (w.status === 'paused' || nextOpening(Date.now(), w.settings.window) > Date.now())) continue
-    else await runAs({ actor: m.source, runId: m.runId ?? undefined, depth: 0 }, () => retryMessage(m.id))
+    else await runAs(asWriter(m), () => retryMessage(m.id))
   }
   if (held.length) changed('messages')
 }

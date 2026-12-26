@@ -33,6 +33,9 @@ alter table crm._meta add column if not exists data bigint, add column if not ex
 alter table crm._devices add column if not exists data bigint, add column if not exists alone boolean;
 create table if not exists crm._staged (n bigint primary key, t text not null, rows jsonb, gone jsonb);
 create table if not exists crm._keys (hash text primary key, made_at timestamptz not null default now());
+-- The CRM that runs online (host/vercel) writes down here which copy of it is the one, and where the pieces of its database are in Storage. Empty without one.
+create table if not exists crm._online (one boolean primary key default true check (one), n bigint not null, value text not null, at timestamptz not null default now());
+comment on table crm._online is 'The CRM that runs online, and where its database is in Storage. Do not change it by hand.';
 comment on table crm._staged is 'What an update is about to change. Empty most of the time.';
 comment on table crm._keys is 'Checksums of the keys that may renew the functions in here. The keys themselves are only on your computers.';
 comment on table crm._deleted is 'What was deleted, so that every computer hears about it. Holds only the id.';
@@ -495,6 +498,17 @@ begin
   update crm._meta set epoch = gen_random_uuid() where one;
   return (select jsonb_build_object('epoch', epoch) from crm._meta);
 end $$;
+-- The note above. It is only ever replaced by whoever read the last one, so of two copies that both think they are the CRM, one finds out here.
+-- Asked before every message, so somebody who knows the number of the last one gets no more than that.
+create or replace function crm.sync_online(p jsonb) returns jsonb language sql stable set search_path = '' as $$ select jsonb_build_object('n', n, 'value', case when n = (p ->> 'n')::bigint then null else value end) from crm._online $$;
+create or replace function crm.sync_online_swap(p jsonb) returns boolean language plpgsql set search_path = '' as $$
+declare was constant bigint := (p ->> 'n')::bigint;
+begin
+  if was = 0 then insert into crm._online (n, value) values (1, p ->> 'value') on conflict do nothing;
+  else update crm._online set n = was + 1, value = p ->> 'value', at = now() where one and n = was; end if;
+  return found;
+end $$;
+create or replace function crm.sync_online_end(p jsonb) returns void language sql volatile set search_path = '' as $$ delete from crm._online where one $$;
 create or replace function crm.sync_leave(p jsonb) returns void language sql volatile security definer set search_path = '' as $$
   update crm._holder set device = null, beat_at = null where device = p ->> 'device';
   delete from crm._devices where id = p ->> 'device';

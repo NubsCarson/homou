@@ -24,15 +24,16 @@ import rocketreach from '@/assets/logos/rocketreach.svg'
 import salesNavigator from '@/assets/logos/sales-navigator.svg'
 import supabase from '@/assets/logos/supabase.svg'
 import twilio from '@/assets/logos/twilio.svg'
+import vercel from '@/assets/logos/vercel.svg'
 import { cn } from '@/lib/utils'
 
-const LOGOS = { 'a-leads': aLeads, apollo, claude, clay, cloudflare, cognism, deepseek, gemini, github, google, grok, groq, hunter, instantly, lusha, mistral, ollama, openai, openrouter, perplexity, rocketreach, 'sales-navigator': salesNavigator, supabase, twilio }
+const LOGOS = { 'a-leads': aLeads, apollo, claude, clay, cloudflare, cognism, deepseek, gemini, github, google, grok, groq, hunter, instantly, lusha, mistral, ollama, openai, openrouter, perplexity, rocketreach, 'sales-navigator': salesNavigator, supabase, twilio, vercel }
 export type Brand = keyof typeof LOGOS
 /** These are black, so they turn white on a dark screen. */
-const BLACK: Brand[] = ['a-leads', 'github', 'grok', 'lusha', 'ollama', 'openai', 'openrouter', 'perplexity']
+const BLACK: Brand[] = ['a-leads', 'github', 'grok', 'lusha', 'ollama', 'openai', 'openrouter', 'perplexity', 'vercel']
 
 /** The tool behind each connection. */
-export const CONNECTION_BRAND: Record<ConnectionKey, Brand> = { ...Object.fromEntries(COMPANIES.map(c => [c, c])) as Record<CompanyKey, CompanyKey>, supabase: 'supabase', google: 'google', phone: 'twilio', cloud: 'cloudflare', github: 'github' }
+export const CONNECTION_BRAND: Record<ConnectionKey, Brand> = { ...Object.fromEntries(COMPANIES.map(c => [c, c])) as Record<CompanyKey, CompanyKey>, supabase: 'supabase', google: 'google', phone: 'twilio', cloud: 'cloudflare', vercel: 'vercel', github: 'github' }
 
 const PLACES = new Map<string, Brand>([['a-leads.co', 'a-leads'], ['apollo.io', 'apollo'], ['instantly.ai', 'instantly'], ['clay.com', 'clay'], ['linkedin.com', 'sales-navigator'], ['lusha.com', 'lusha'], ['cognism.com', 'cognism'], ['rocketreach.co', 'rocketreach'], ['hunter.io', 'hunter'], ['google.com', 'google']])
 /** Whose page an address is, whatever it was called by hand. */

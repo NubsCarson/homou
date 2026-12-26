@@ -9,7 +9,7 @@ import { getAccount, setAccount, setSetting } from '../server/lib/settings.ts'
 import { logCall, updateCall } from '../server/providers/twilio-calls.ts'
 import { automationStats } from '../server/services/automation-stats.ts'
 import { bookAppointment, listCalendars, updateAppointment } from '../server/services/calendars.ts'
-import { deleteContacts, mergeContacts } from '../server/services/contacts.ts'
+import { mergeContacts } from '../server/services/contacts.ts'
 import { noteEvent } from '../server/services/email-log.ts'
 import { NO_STATS, reportAll } from '../server/services/email-report.ts'
 import { practiceReply, receiveMessage } from '../server/services/messages.ts'
@@ -22,15 +22,16 @@ import { onCrmEvent } from '../server/workflows/events.ts'
 import { addPeople, listPeople, personsOf, removePeople, updatePeople } from '../server/workflows/people.ts'
 import { getWorkflow } from '../server/workflows/runs.ts'
 import { counts, createWorkflow, listSummaries, publish, saveWorkflow } from '../server/workflows/store.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { at, box, clean, DAY, dice, fakeProvider, goTo, HOUR, MIN, person, world, ZONE } from './campaign-world.ts'
 
 /** Weeks of everything at once, through the services that really write it down. Then every screen has to say the same, and the same as a count that was kept on the side. */
 vi.mock('../server/providers/google-sync.ts', async original => ({ ...await original<object>(), refreshMailbox: (id: string) => world.refresh(id), accountHealth: () => ({ connected: true, lastSyncAt: null, problem: null }) }))
 vi.mock('../server/providers/index.ts', async original => {
   const real = await original<typeof import('../server/providers/index.ts')>(), phone = { name: 'twilio', connected: () => true, from: () => '+14155550100', send: async () => ({ providerId: crypto.randomUUID() }) }
-  return { ...real, smsProvider: (c: { sample: boolean }) => (c.sample ? real.smsProvider(c) : phone), emailProvider: (c: { sample: boolean }, id?: string | null) => (c.sample ? real.emailProvider(c) : fakeProvider(id ?? 'a')), providerFor: (m: { channel: string; mailboxId: string | null; provider: string }, c: never) => (m.provider === 'practice' ? real.providerFor(m as never, c) : m.channel === 'sms' ? phone : fakeProvider(m.mailboxId ?? 'a')) }
+  return { ...real, myNumbers: () => [{ number: '+14155550100', label: null, sms: true, voice: true, memberId: null }], smsProvider: (c: { sample: boolean }) => (c.sample ? real.smsProvider(c) : phone), emailProvider: (c: { sample: boolean }, id?: string | null) => (c.sample ? real.emailProvider(c) : fakeProvider(id ?? 'a')), providerFor: (m: { channel: string; mailboxId: string | null; provider: string }, c: never) => (m.provider === 'practice' ? real.providerFor(m as never, c) : m.channel === 'sms' ? phone : fakeProvider(m.mailboxId ?? 'a')) }
 })
-vi.mock('../server/services/phone-numbers.ts', async original => ({ ...await original<object>(), numberFor: () => '+14155550100' }))
+vi.mock('../server/services/phone-numbers.ts', async original => ({ ...await original<object>(), numberFor: () => '+14155550100', usualNumber: () => ({ number: '+14155550100', problem: null }) }))
 vi.mock('../server/providers/cloud.ts', async original => ({ ...await original<object>(), cloudReady: () => true, cloudUrl: () => 'https://page.example.com', signKey: () => Buffer.alloc(32) }))
 vi.mock('../server/services/mail-domains.ts', () => ({ lookUp: async () => true }))
 vi.setConfig({ testTimeout: 280_000, hookTimeout: 60_000 })

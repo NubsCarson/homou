@@ -31,14 +31,16 @@ async function show(email: Partial<EmailSettings>) {
 const field = () => document.querySelector<HTMLElement>('[role=combobox][aria-label=Mailboxes]')!
 const press = (el: Element) => act(async () => (el as HTMLElement).click())
 const tick = (text: string) => press([...document.querySelectorAll('[role=option]')].find(o => o.textContent!.startsWith(text))!)
+/** A click is on screen a moment later, and nobody makes the next one before that. */
+const shows = (text: string) => vi.waitFor(() => act(async () => { expect(field().textContent).toBe(text) }))
 
 it('picks mailboxes one by one and by tag in one dropdown, and the split goes along', async () => {
   await show({ mailboxes: ['sam', 'maya'], shares: { sam: 60, maya: 40 } })
   expect(document.querySelectorAll('[role=checkbox]')).toHaveLength(0)
   expect(field().textContent).toBe('sam@example.com and maya@example.com')
-  await press(field()); await tick('maya@'); await tick('All tagged outreach')
+  await press(field()); await tick('maya@'); await shows('sam@example.com'); await tick('All tagged outreach')
   expect(sent).toEqual([{ mailboxes: ['sam'], mailboxTags: [], shares: null }, { mailboxes: ['sam'], mailboxTags: ['outreach'] }])
-  expect(field().textContent).toBe('All tagged outreach and sam@example.com')
+  await shows('All tagged outreach and sam@example.com')
   // Who that is right now, and what would surprise.
   for (const said of ['Now sam@example.com, maya@example.com, and hello@example.com.', 'hello@example.com: Paused, so it sends nothing', 'sam@example.com: Your everyday mailbox']) expect(document.body.textContent).toContain(said)
 })

@@ -5,11 +5,15 @@ import { UseInstead } from '@/features/models/instead'
 import { resolve, useModels } from '@/features/models/data'
 import { dateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useMe } from '@/lib/queries'
 import { useSaveAgent } from './agent-switch'
+import { useOwnsAi } from './data'
 
 /** Why this agent cannot work with the model it was given, with the click that gives it another one. It never changes by itself, because an agent writes to people. */
 export function AgentModelProblem({ agent, className }: { agent: AgentView; className?: string }) {
-  const { data: view } = useModels(), save = useSaveAgent(), now = resolve(view, agent.model), problem = now.state?.problem
+  const { data: view } = useModels(), save = useSaveAgent(), now = resolve(view, agent.model), problem = now.state?.problem, me = useMe(), owner = useOwnsAi()
+  // What works for whoever looks says nothing about an agent somebody else made. The server does, on its overview.
+  if (!owner && agent.memberId !== me?.id) return null
   if (!view || !now.company || (!now.gone && !problem)) return null
   const { name } = COMPANY[now.company]
   const why = now.gone ? (now.state?.connected ? `${now.name} is not offered any more.` : `${name} is not connected any more.`) : problem!.message

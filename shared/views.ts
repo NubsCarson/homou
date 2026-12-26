@@ -1,5 +1,7 @@
+import type { Writing } from './calls.ts'
 import type { ConnectionKey } from './connections.ts'
-import type { AppointmentView, Call, ConversationView, OpportunityView, TaskView, Workflow, WorkflowRun } from './types.ts'
+import type { Ring } from './team.ts'
+import type { Actor, AppointmentView, Call, ConversationView, OpportunityView, TaskView, Workflow, WorkflowRun } from './types.ts'
 
 /** What keeps it from sending right now: the limit that bites first, and when it goes on. `action` is the one button next to it. `calm`: just the rhythm of the days, it goes on by itself. */
 export type HoldUp = { text: string; calm?: true; mailboxId?: string; action?: 'sign_in' | 'share_out' | 'add_people' | 'settings' }
@@ -27,10 +29,12 @@ export type PhoneTexting = { state: 'registered' | 'setting_up' | 'not_needed' |
 export type Price = { amount: number; currency: string }
 export type PhoneUse = { kind: 'automation' | 'agent'; id: string; name: string; link: string }
 /** One of your numbers, to choose from. `problem`: why nothing can go out from it. */
-export type PhoneChoice = { number: string; label: string | null; sms: boolean; voice: boolean; problem: string | null }
+export type PhoneChoice = { number: string; label: string | null; sms: boolean; voice: boolean; problem: string | null; /** Whose it is. Null or left out: everybody's. */ memberId?: string | null; /** Calls on it are recorded. */ recorded?: true }
 export type PhoneLine = PhoneChoice & {
   sid: string
   isDefault: boolean
+  /** Who rings when somebody calls. Null or left out: its person, or else the first. */
+  ring?: Ring | null
   texting: PhoneTexting
   /** What Twilio charges a month. Null when it did not say. */
   monthly: Price | null
@@ -39,6 +43,11 @@ export type PhoneLine = PhoneChoice & {
   greeting: string | null
   /** Does not ring here. */
   toVoicemail: boolean
+  /** Whether its calls are recorded, and what the other side hears about that, or would if they were. Empty: nothing. */
+  record: boolean
+  notice: string
+  /** Its recordings are written down. */
+  transcripts: boolean
   /** It is not on the account any more. */
   gone: boolean
   /** What its calls go to, when somebody changed that at Twilio. */
@@ -59,9 +68,10 @@ export type PhoneStatus = {
   lines: PhoneLine[]
   /** Numbers on the account that are not used here. Only filled while none is, `GET /phone/owned` has them later on. */
   numbers: PhoneOwned[]
-  record: boolean
   voicemailGreeting: string
   ringSeconds: number
+  /** Greetings that were spoken, by the number, the id of the person or "all". The one of a number counts first, then that of whose number it is, then what is written for the number, and then what is for all. */
+  spoken: Record<string, { fileId: string; seconds: number }>
   lastSyncAt: number | null
   problem: string | null
   /** Twilio does not accept the saved key. The account has to be connected again, and the numbers stay as they are. */
@@ -69,9 +79,16 @@ export type PhoneStatus = {
 }
 /** What giving a number back would touch. */
 export type PhoneUses = { usedBy: PhoneUse[]; planned: number; people: number; nextDefault: string | null }
-export type RecentCall = { id: string; contactId: string; name: string; phone: string; direction: 'in' | 'out'; status: Call['status']; startedAt: number; durationSec: number; /** The id of a result, see shared/calls.ts. */ outcome: string | null; notes: string | null }
+export type RecentCall = { id: string; contactId: string; name: string; phone: string; direction: 'in' | 'out'; status: Call['status']; startedAt: number; durationSec: number; /** The id of a result, see shared/calls.ts. */ outcome: string | null; notes: string | null; /** Who made or took it. */ memberId?: string | null; /** The teammate whose contact it is, when you do not see that contact. Then there is no name. */ of?: string | null; /** Which of your numbers it was on. */ line: string | null; /** What was said around the words that were searched for. */ found?: string; /** Empty: it was deleted. */ recordingFileId?: string; /** What was said can be read. */ written?: true; writing?: Writing }
+/** A teammate a call can be given to. `can`: whether they could answer right now, in the CRM or on their own phone, and else why not. */
+export type CanAnswer = { id: string; can: 'here' | 'phone' | 'busy' | 'away' | 'closed' }
+/**
+ * A call that is given to somebody else. `asking`: the two talk first and the customer hears music. `ringing`: it rings whoever gets it. `back`: nobody took it, and it rings whoever had it.
+ * `taken`: `by` has it now, whoever that is. `to`: whom it was meant for.
+ */
+export type HandoverView = { sid: string; state: 'asking' | 'ringing' | 'back' | 'taken'; by: string; from: string; to: { memberId?: string; phone?: string }; /** It rings on a phone that was picked up. Whether somebody pressed 1 there or its voicemail answered is not known yet. */ picked?: boolean }
 /** A text or an email to many people that is still going out. `why`: what it waits for, when that is something else than its turn. */
-export type ManyView = { id: string; channel: 'sms' | 'email'; text: string; total: number; left: number; failed: number; next: number; last: number; doneAt: number; paused: boolean; practice: boolean; why: string | null; /** Nothing gets through at the moment, so nobody can say when it will be done. */ stuck: boolean }
+export type ManyView = { id: string; channel: 'sms' | 'email'; text: string; total: number; left: number; failed: number; next: number; last: number; doneAt: number; paused: boolean; practice: boolean; why: string | null; /** Nothing gets through at the moment, so nobody can say when it will be done. */ stuck: boolean; /** Who sends it. */ memberId: string }
 /** The Google app every account signs in with. The owner makes it once. */
 export type GoogleAppView = {
   ready: boolean
@@ -93,6 +110,8 @@ export type GoogleStatus = {
   signatureFromCrm: boolean
   /** Google emails people about appointments you book, move or cancel. */
   inviteGuests: boolean
+  /** The second address Google has to know once the CRM is opened from anywhere else than this computer, and whether it does. */
+  teamUri: { url: string; works: boolean } | null
 }
 /** An email that was left out, because no person seems to have written it. `detail`: the tab, or the words in it. */
 export type LeftOut = { id: string; mailbox: string; from: string; name: string; subject: string; at: number; why: 'newsletter' | 'automatic' | 'calendar' | 'tab' | 'warmup' | 'word' | 'not_contact'; detail?: string }
@@ -139,3 +158,11 @@ export type OverviewReport = {
   tasks: { done: number; overdue: number }
   automations: { workflowRuns: number; aiRuns: number; aiCostUsd: number; messagesSent: number }
 }
+
+/** How long something that was deleted can still come back. */
+export const DELETED_DAYS = 30
+export type DeletedKind = 'contact' | 'company' | 'opportunity'
+/** `byName`: the automation or agent that did it, or the teammate when it went along with something and was not theirs. `detail`: an address, or whose deal it is. */
+export type DeletedItem = { id: string; kind: DeletedKind; name: string; detail: string | null; actor: Actor; byName: string | null; deletedAt: number; /** Who deleted it, and whose it was. */ memberId: string | null; assignedId: string | null }
+/** `ids`: everything that matches, only with the first page. */
+export type DeletedList = { total: number; ids?: string[]; rows: DeletedItem[] }

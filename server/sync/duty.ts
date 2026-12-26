@@ -1,4 +1,5 @@
 import os from 'node:os'
+import { HOST_NAMES, type HostKey } from '../../shared/host.ts'
 import { asc, eq, inArray } from 'drizzle-orm'
 import { db, messages, waitingEvents } from '../db/index.ts'
 import { changed, emit, runAs, type CrmEvent } from '../lib/bus.ts'
@@ -30,9 +31,10 @@ export const mine = {
   tookOver: (_from: string | null, _missing: string[], _asked: boolean, _older: boolean) => {},
 }
 
-export const thisComputer = () => os.hostname().replace(/\.(local|lan|home|fritz\.box)$/i, '').replace(/-/g, ' ') || 'This computer'
+export const thisComputer = () => HOST_NAMES[process.env.CRM_HOST as HostKey] ?? (os.hostname().replace(/\.(local|lan|home|fritz\.box)$/i, '').replace(/-/g, ' ') || 'This computer')
 
 duty.mine = () => {
+  if (duty.asleep()) return false
   const l = link()
   if (!l) return !isStandby()
   return l.mine && !l.apart && !giving && (l.alone || Date.now() - confirmedAt < HOLD)
@@ -92,8 +94,8 @@ export function confirm(asked: number) {
     if (!db.delete(waitingEvents).where(eq(waitingEvents.id, w.id)).run().changes) continue
     // Nobody expects a welcome text for something that happened days ago.
     if (Date.now() - w.createdAt > 86_400_000) continue
-    const { type, actor, runId, depth, ...event } = w.event as unknown as CrmEvent
-    runAs({ actor, runId, depth }, () => emit(type, event))
+    const { type, actor, by = null, runId, depth, ...event } = w.event as unknown as CrmEvent
+    runAs({ actor, by, runId, depth }, () => emit(type, event))
   }
 }
 /** At the start: a computer by itself goes on right away, also without internet. With others around it asks first. */

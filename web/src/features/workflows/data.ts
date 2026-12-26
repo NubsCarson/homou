@@ -1,10 +1,11 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import type { ChangeCheck, Check } from '@shared/campaigns'
-import { accountFields, appointmentFields, companyFields, contactFields, messageFields, nowFields, opportunityFields, type FieldDef } from '@shared/fields'
+import { accountFields, appointmentFields, assignedFields, companyFields, contactFields, hostFields, messageFields, nowFields, opportunityFields, type FieldDef } from '@shared/fields'
 import type { Agent, SettingsPatch, Workflow, WorkflowGraph, WorkflowLog, WorkflowSettings, WorkflowStep } from '@shared/types'
 import type { WorkflowRunView, WorkflowSummary } from '@shared/views'
 import { eachStep, emailFields, outputsBefore, stepDef, triggerDef, type FilterScope } from '@shared/workflows'
+import { usePeople } from '@/components/app/person'
 import { useAgents } from '@/features/ai/data'
 import { useWorkflows } from '@/features/contacts/data'
 import { useSmartLists } from '@/features/contacts/smart-lists'
@@ -57,15 +58,15 @@ export async function deleteWorkflow(id: string, leave?: () => void | Promise<vo
 
 /** Names for every id an automation can hold. */
 export function useNames(): Names {
-  const customFields = useFields().data, tags = useTags().data, pipelines = usePipelines().data, calendars = useCalendars().data, workflows = useWorkflows().data, agents = useAgents().data, lists = useSmartLists().data, values = useValues().data, results = useResults()
+  const customFields = useFields().data, tags = useTags().data, pipelines = usePipelines().data, calendars = useCalendars().data, workflows = useWorkflows().data, agents = useAgents().data, lists = useSmartLists().data, values = useValues().data, results = useResults(), { team, callIt } = usePeople()
   return useMemo(() => {
     const map = (rows: { id: string; name: string }[] | undefined) => new Map(rows?.map(r => [r.id, r.name]))
     const all = { tag: map(tags), pipeline: map(pipelines), stage: map(pipelines?.flatMap(p => p.stages)), calendar: map(calendars), workflow: map(workflows), agent: map(agents), smart_list: map(lists), custom_value: new Map(values?.map(v => [v.key, v.name])), call_result: map(results.filter(r => !r.gone)) }
-    const sources = { customFields: customFields ?? [], tags: tags ?? [], pipelines: pipelines ?? [], calendars }
-    const fields: FieldDef[] = [...contactFields(sources), ...companyFields(sources), ...opportunityFields(sources), ...appointmentFields(sources), ...messageFields, ...nowFields, ...accountFields, ...(values ?? []).map(v => ({ path: `custom_values.${v.key}`, label: v.name, kind: 'text' as const }))]
+    const sources = { customFields: customFields ?? [], tags: tags ?? [], pipelines: pipelines ?? [], calendars, team }
+    const fields: FieldDef[] = [...contactFields(sources), ...companyFields(sources), ...opportunityFields(sources), ...appointmentFields(sources), ...messageFields, ...nowFields, ...accountFields, ...assignedFields(sources), ...hostFields(sources), ...(values ?? []).map(v => ({ path: `custom_values.${v.key}`, label: v.name, kind: 'text' as const }))]
     const byPath = new Map(fields.map(f => [f.path, f]))
-    return { of: (kind, id) => all[kind].get(String(id)), field: path => byPath.get(path) }
-  }, [customFields, tags, pipelines, calendars, workflows, agents, lists, values, results])
+    return { of: (kind, id) => all[kind].get(String(id)), field: path => byPath.get(path), ...(team.length && { person: id => (id === team[0].id ? 'you' : callIt(id)) }) }
+  }, [customFields, tags, pipelines, calendars, workflows, agents, lists, values, results, team])
 }
 const SCOPES: FilterScope[] = ['contact', 'company', 'opportunity', 'appointment', 'message']
 /** The record types a trigger brings along, or, for a step, what any trigger or earlier step can have brought. */

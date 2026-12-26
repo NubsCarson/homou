@@ -1,16 +1,18 @@
 import { TZDate } from '@date-fns/tz'
 import { format } from 'date-fns'
-import { matchesCondition, NO_VALUE_OPERATORS, OPERATOR_LABELS } from '../../shared/conditions.ts'
+import { matchesCondition, ME, NO_VALUE_OPERATORS, OPERATOR_LABELS } from '../../shared/conditions.ts'
 import { OPERATORS } from '../../shared/fields.ts'
-import { addDay, ALL_TIME, BUCKET_LABELS, dayText, daysBetween, DEFAULT_RANGE, isRange, OP_LABELS, rangeLabel, resolveRange, spanText, weekOf, type Bucket, type DataColumn, type DataRow, type Format, type Measure, type Period, type Query, type SourceInfo, type WidgetData, type WidgetType } from '../../shared/metrics.ts'
+import { addDay, ALL_TIME, BUCKET_LABELS, dayText, daysBetween, DEFAULT_RANGE, isRange, OP_LABELS, rangeLabel, resolveRange, spanText, weekOf, type Bucket, type DataColumn, type DataRow, type Format, type Measure, type Period, type Query, type SourceInfo, type WidgetData, type WidgetType, type WorkItem } from '../../shared/metrics.ts'
 import type { Condition, ConditionGroup } from '../../shared/types.ts'
+import { FIRST_ID, type Whose } from '../../shared/team.ts'
 import { byName } from '../../shared/words.ts'
 import { sqlite } from '../db/index.ts'
+import { asCrm, currentActor } from '../lib/bus.ts'
 import { startOf } from '../lib/day.ts'
 import { AppError } from '../lib/errors.ts'
 import { formatPhone } from '../lib/phone.ts'
 import { getAccount } from '../lib/settings.ts'
-import { changes, quote, readyMessages, sources, TONES, type Col, type Metric, type Source } from './metric-sources.ts'
+import { changes, quote, readyMessages, sources, teamWork, TONES, type Col, type Metric, type Source } from './metric-sources.ts'
 import { listPipelines } from './opportunities.ts'
 
 const DAY = 86_400_000
@@ -22,11 +24,12 @@ const MAX_POINTS = 400
 
 export const todayIn = (timezone: string, now = Date.now()) => format(new TZDate(now, timezone), 'yyyy-MM-dd')
 
-let made: { at: number; sources: Source[] } | null = null
+let made = { at: -1, sources: new Map<string, Source[]>() }
 function catalog() {
-  const at = changes()
-  if (made?.at !== at) made = { at, sources: sources() }
-  return made.sources
+  const at = changes(), { eyes, looks } = currentActor(), who = looks && eyes && !eyes.admin ? eyes.id : ''
+  if (made.at !== at) made = { at, sources: new Map() }
+  // It holds names of what is set up and of teammates, and nobody from the CRM. Kept for each member, because a pipeline can be only for some of them.
+  return made.sources.get(who) ?? made.sources.set(who, who ? sources() : asCrm(sources)).get(who)!
 }
 export function catalogInfo(): SourceInfo[] {
   return catalog().map(s => ({
@@ -61,6 +64,7 @@ function missing(what: string, name: string, all: { name: string; label?: string
 const invalid = (message: string) => new AppError(message, { code: 'invalid' })
 
 const sourceOf = (key: string) => { const all = catalog(), s = all.find(x => x.key === key); if (!s) throw missing('source', key, all.map(x => ({ name: x.key, label: x.label }))); return s }
+const colThere = (s: Source, path: string) => s.cols.some(c => c.path === path)
 function colOf(s: Source, path: string) {
   const found = s.cols.find(c => c.path === path)
   if (!found) throw missing(`field on ${s.key}`, path, s.cols.map(c => ({ name: c.path, label: c.label })))
@@ -187,13 +191,10 @@ function aheadSql(x: string, timezone: string, { start, end }: Pick<Span, 'start
 }
 
 /** Conditions that SQL has no exact words for are checked by the same function every other filter in the CRM uses. */
-const parsed = new Map<string, Condition>()
-sqlite.function('crm_matches', { deterministic: true }, (condition: any, value: any) => {
-  let c = parsed.get(condition)
-  if (!c) { if (parsed.size > 500) parsed.clear(); parsed.set(condition, c = JSON.parse(condition) as Condition) }
+function fits(c: Condition, value: unknown) {
   const [object, key] = c.field.split('.')
-  return matchesCondition({ [object]: c.field.endsWith('.phone') ? { phone: formatPhone(value), phone_raw: value } : { [key]: value } }, c) ? 1 : 0
-})
+  return matchesCondition({ [object]: c.field.endsWith('.phone') ? { phone: formatPhone(value as string | null), phone_raw: value } : { [key]: value } }, c)
+}
 
 /** One SELECT being put together: which tables it needs and the values bound to it. */
 class Sql {
@@ -226,10 +227,15 @@ class Sql {
     const all = g.conditions.map(c => this.condition(c))
     return all.length > 1 ? `(${all.join(g.match === 'any' ? ' or ' : ' and ')})` : all[0]
   }
+  /** Only what counts for this teammate. */
+  whose(who: Whose) {
+    const x = this.use(colOf(this.source, this.source.mate)), one = `${x} = ${this.bind(who === 'me' || who === 'both' ? currentActor().by ?? FIRST_ID : who)}`
+    return who === 'none' ? `${x} is null` : who === 'both' ? `(${one} or ${x} is null)` : one
+  }
   /** Says the same as `matchesCondition` in shared/conditions.ts, which a test holds it to. */
   condition(c: Condition): string {
     const f = colOf(this.source, c.field), x = this.use(f), low = (v: unknown) => String(v).trim().toLowerCase()
-    const values = [c.value].flat(), oneOf = () => `(${values.map(v => this.bind(low(v))).join(', ')})`
+    const values = [c.value].flat().map(v => (f.kind === 'member' && v === ME ? currentActor().by ?? FIRST_ID : v)), oneOf = () => `(${values.map(v => this.bind(low(v))).join(', ')})`
     if (f.many) {
       const { table, on } = f.many, has = (test: string) => `exists (select 1 from ${table} where ${on} and ${test})`, v = `lower(trim(${x}))`
       switch (c.op) {
@@ -250,15 +256,22 @@ class Sql {
       switch (c.op) { case 'is': return `${x} = ${n}`; case 'is_not': return `${x} is not ${n}`; case 'gt': return `${x} > ${n}`; case 'gte': return `${x} >= ${n}`; case 'lt': return `${x} < ${n}`; case 'lte': return `${x} <= ${n}`; default: throw invalid(`"${c.op}" does not work on ${c.field}`) }
     }
     // Only plain letters are the same in lower case to SQLite.
-    const plain = f.kind !== 'phone' && values.every(v => /^[\x20-\x7e]*$/.test(String(v)) && !/^\+?[\d\s().-]{7,}$/.test(String(v).trim())), v = `lower(trim(coalesce(${x}, '')))`
+    const plain = f.kind === 'member' || f.kind !== 'phone' && values.every(v => /^[\x20-\x7e]*$/.test(String(v)) && !/^\+?[\d\s().-]{7,}$/.test(String(v).trim())), v = `lower(trim(coalesce(${x}, '')))`
     if (plain && (c.op === 'is' || (c.op === 'includes_any' && values.every(one => low(one))))) return `${v} in ${oneOf()}`
     if (plain && (c.op === 'is_not' || (c.op === 'includes_none' && values.every(one => low(one))))) return `${v} not in ${oneOf()}`
-    return `crm_matches(${this.bind(JSON.stringify(c))}, ${x})`
+    return this.matches(c, x)
+  }
+  /** Which values are in that column, and which of them fit. SQL then only has to look for those. */
+  matches(c: Condition, x: string) {
+    const tables = `${typeof this.source.from === 'string' ? this.source.from : this.source.from(this.span, this.source.date ?? '')} ${this.source.joins.filter(([alias]) => this.aliases.has(alias)).map(j => j[1]).join(' ')}`
+    const good = (sqlite.prepare(`select distinct ${x} from ${tables}`).pluck().all() as unknown[]).filter(v => fits(c, v))
+    const list = `${x} in (select value from json_each(${this.bind(JSON.stringify(good.filter(v => v !== null)))}))`
+    return good.includes(null) ? `(${list} or ${x} is null)` : `coalesce(${list}, 0)`
   }
   dateCondition(f: Col, c: Condition): string {
     const now = Date.now(), today = todayIn(this.timezone, now), days = Number(c.value), wide = { start: 0, end: 9e15 }
     // A birthday comes round every year.
-    if (f.path === 'contact.date_of_birth' && c.op.endsWith('_days')) return `crm_matches(${this.bind(JSON.stringify(c))}, ${this.use(f)})`
+    if (f.path === 'contact.date_of_birth' && c.op.endsWith('_days')) return this.matches(c, this.use(f))
     if (f.day) {
       const d = this.day(f, wide), at = typeof c.value === 'number' ? c.value : Date.parse(String(c.value)), day = /^\d{4}-\d{2}-\d{2}$/.test(String(c.value)) ? String(c.value) : todayIn(this.timezone, at), onTheDot = typeof c.value !== 'number' || startOf(day, this.timezone) === at
       switch (c.op) {
@@ -297,20 +310,25 @@ function chosenAxis(c: Col, keys: (string | null)[]): Axis {
 function mentions(m: Resolved, q: Query, field: string) {
   return [q.groupBy?.field, q.splitBy, ...[q.filters, m.where, m.of, m.against].flatMap(g => g?.conditions.map(c => c.field) ?? [])].includes(field)
 }
+/** Not every SQLite can say this itself. */
+function middle(values: (number | null)[]) {
+  const v = values.filter(x => x !== null).sort((a, b) => a - b), n = v.length
+  return n ? (v[(n - 1) >> 1] + v[n >> 1]) / 2 : null
+}
 /** Runs one question over one stretch of time. Numbers that look at different dates are asked one by one and put side by side. */
-function ask(s: Source, q: Query, measures: Resolved[], span: Span, timezone: string, rows: Axis | null, series: Axis | null): Map<string, Cell> {
+function ask(s: Source, q: Query, measures: Resolved[], span: Span, timezone: string, rows: Axis | null, series: Axis | null, whose?: Whose): Map<string, Cell> {
   const out = new Map<string, Cell>(), and = (...parts: (string | null | false | undefined)[]) => parts.filter(Boolean).join(' and ')
   const collect = (text: string, sql: Sql, which: number[]) => {
     for (const r of sqlite.prepare(text).all(sql.params) as Record<string, any>[]) {
       const key = at(r.row_key, r.series_key), cell = out.get(key) ?? { row: r.row_key, series: r.series_key, name: r.name, values: measures.map(m => (counts(m) ? 0 : null)) }
-      which.forEach((i, n) => { cell.values[i] = r[`n${n}`] })
+      which.forEach((i, n) => { cell.values[i] = measures[i].op === 'median' ? middle(JSON.parse(r[`n${n}`] ?? '[]')) : r[`n${n}`] })
       out.set(key, cell)
     }
   }
   const usualOf = (m: Resolved) => s.usual && !mentions(m, q, s.usual.field) && s.usual.sql
   /** Everything after "select". Comes last, because by then it is known which tables are needed. */
   const rest = (sql: Sql, date: string, dateCol: Col | null, more?: string) => {
-    const test = and(s.base, date === 'end' ? s.asOfEnd!(span.end) : dateCol && sql.inRange(dateCol), sql.where(q.filters), rows?.only?.(sql), series?.only?.(sql), more)
+    const test = and(s.base, date === 'end' ? s.asOfEnd!(span.end) : dateCol && sql.inRange(dateCol), sql.where(q.filters), whose && sql.whose(whose), rows?.only?.(sql), series?.only?.(sql), more)
     const several = [...new Set([rows?.many, series?.many].filter(c => c !== undefined))].map(c => { sql.use(c); return `left join ${c.many!.table} on ${c.many!.on}` })
     return `from ${typeof s.from === 'string' ? s.from : s.from(span, date)} ${s.joins.filter(([alias]) => sql.aliases.has(alias)).map(j => j[1]).join(' ')} ${several.join(' ')} ${test && `where ${test}`}`
   }
@@ -325,7 +343,7 @@ function ask(s: Source, q: Query, measures: Resolved[], span: Span, timezone: st
     const sql = new Sql(s, timezone, span), dateCol = m.date === 'any' || m.date === 'end' ? null : colOf(s, m.date)
     sql.use(m.field!)
     const each = `select ${s.record!.key} id, ${rows?.key(sql, dateCol) ?? 'null'} row_key, ${series?.key(sql, dateCol) ?? 'null'} series_key, ${(rows?.name ?? series?.name)?.(sql) ?? 'null'} name, max(${m.field!.cents ?? m.field!.sql}) x ${rest(sql, m.date, dateCol, and(usualOf(m), sql.where(m.where)))} group by 1, 2, 3`
-    collect(`select row_key, series_key, min(name) name, ${m.op === 'sum' ? 'coalesce(sum(x), 0)' : `${m.op}(x)`} n0 from (${each}) ${rows || series ? 'group by 1, 2' : ''}`, sql, [i])
+    collect(`select row_key, series_key, min(name) name, ${m.op === 'sum' ? 'coalesce(sum(x), 0)' : m.op === 'median' ? 'json_group_array(x)' : `${m.op}(x)`} n0 from (${each}) ${rows || series ? 'group by 1, 2' : ''}`, sql, [i])
   }
   for (const [date, group] of Map.groupBy(all.filter(x => !once.includes(x) && !added.includes(x)), x => x.m.date)) {
     const sql = new Sql(s, timezone, span), dateCol = date === 'any' || date === 'end' ? null : colOf(s, date)
@@ -336,7 +354,7 @@ function ask(s: Source, q: Query, measures: Resolved[], span: Span, timezone: st
       if (m.op === 'count' || m.op === 'unique') return `count(${what})${test}`
       sql.use(m.field!)
       const x = m.field!.cents ?? m.field!.sql
-      return m.op === 'sum' ? `coalesce(sum(${x})${test}, 0)` : `${m.op}(${x})${test}`
+      return m.op === 'sum' ? `coalesce(sum(${x})${test}, 0)` : m.op === 'median' ? `json_group_array(${x})${test}` : `${m.op}(${x})${test}`
     })
     const row = rows?.key(sql, dateCol) ?? 'null', col = series?.key(sql, dateCol) ?? 'null', name = (rows?.name ?? series?.name)?.(sql) ?? 'null'
     collect(`select ${row} row_key, ${col} series_key, ${name} name, ${values.map((v, n) => `${v} n${n}`).join(', ')} ${rest(sql, date, dateCol)} ${rows || series ? 'group by 1, 2' : ''}`, sql, group.map(x => x.i))
@@ -376,7 +394,10 @@ function fit(by: Bucket | undefined, from: string, to: string): Bucket {
 const flat = (...groups: (ConditionGroup | undefined)[]) => (groups.some(g => g && g.match === 'any' && g.conditions.length > 1) ? null : groups.flatMap(g => g?.conditions ?? []))
 /** Only reports know these, so the list screens cannot filter by them. */
 const REPORT_ONLY = ['opportunity.stages_reached', 'opportunity.lead_source', 'opportunity.days_in_stage', 'opportunity.days_to_close', 'opportunity.forecast']
-function listLink(s: Source, q: Query, m: Resolved, span: Span, timezone: string, more: Condition[]): string | null {
+function listLink(s: Source, q: Query, m: Resolved, span: Span, timezone: string, more: Condition[], whose?: Whose): string | null {
+  // "Mine or nobody's" is no filter a list could show.
+  if (whose === 'both') return null
+  if (whose) more = [...more, whose === 'none' ? { field: s.mate, op: 'is_empty' } : { field: s.mate, op: 'includes_any', value: [whose] }]
   const own = { contacts: 'contact.', opportunities: 'opportunity.' }[s.key], limits = m.op === 'rate' ? null : flat(q.filters, m.where)
   if (!own || !limits || (m.date === 'end' && span.to !== todayIn(timezone))) return null
   let conditions = [...limits, ...(m.date === 'any' || m.date === 'end' || !span.from ? [] : [{ field: m.date, op: 'after', value: span.start - 1 }, { field: m.date, op: 'before', value: span.end }] as Condition[]), ...more]
@@ -402,14 +423,15 @@ const SCREENS: Record<string, string> = { 'conversations.needs_reply': '/convers
 
 const byValue = (a: number | null, b: number | null, dir: 1 | -1) => (a == null || b == null ? Number(a == null) - Number(b == null) : (a - b) * dir)
 /** Answers a question. `range` is what the page is set to, for questions without a range of their own. */
-export function runQuery(given: Query, { range = DEFAULT_RANGE, type = 'table' }: { range?: string; type?: WidgetType } = {}): WidgetData {
+export function runQuery(given: Query, { range = DEFAULT_RANGE, type = 'table', who }: { range?: string; type?: WidgetType; /** Only what counts for one teammate, as in every list. */ who?: Whose } = {}): WidgetData {
   const q = checkQuery(given), s = sourceOf(q.source), measures = (type === 'number' ? q.measures.slice(0, 1) : q.measures).map(m => resolve(s, m, q))
-  if (s.key === 'messages' || s.key === 'replies') readyMessages()
+  const whose = who && colThere(s, s.mate) ? who : undefined
+  if (['messages', 'replies', 'team'].includes(s.key)) readyMessages()
   const { timezone } = getAccount(), chosen = q.range ?? range, period = chosen === ALL_TIME ? null : resolveRange(chosen, todayIn(timezone))
   const spanOf = (from: string, to: string): Span => ({ from, to, start: startOf(from, timezone), end: startOf(addDay(to, 1), timezone) })
   const span: Span = period ? spanOf(period.from, period.to) : { start: 0, end: 9e15, from: null, to: null }
   const moment = measures.every(m => m.date === 'any'), before = period && !moment && (type === 'number' ? q.compare !== false : q.compare) ? spanOf(period.before.from, period.before.to) : null
-  const run = (over: Span, rows: Axis | null, series: Axis | null, which = measures) => ask(s, q, which, over, timezone, rows, series)
+  const run = (over: Span, rows: Axis | null, series: Axis | null, which = measures) => ask(s, q, which, over, timezone, rows, series, whose)
   const nameOf = (c: Col, key: string | null, name: string | null) => (key === OTHER ? 'Other' : key === null ? c.blank ?? `No ${c.label.toLowerCase()}` : c.kind === 'checkbox' ? (key === '1' ? 'Yes' : 'No') : c.options?.find(o => (c.loose ? o.value.trim().toLowerCase() === key : o.value === key))?.label ?? (c.options && !c.loose ? 'No longer there' : name ?? key))
   const place = (c: Col, key: string | null) => { const i = c.options?.findIndex(o => (c.loose ? o.value.trim().toLowerCase() === key : o.value === key)) ?? -1; return i < 0 ? undefined : i }
   const look = (c: Col, key: string | null) => ({ slot: key === OTHER ? undefined : place(c, key), ...(key && /\.(status|result)$/.test(c.path) && TONES[key] ? { tone: TONES[key] } : {}) })
@@ -429,7 +451,7 @@ export function runQuery(given: Query, { range = DEFAULT_RANGE, type = 'table' }
     columns = shorten(split, seriesKeys.map(key => ({ key: key ?? 'none', label: nameOf(split, key, names.get(key) ?? null), format: measures[0].format, total: sums.get(at(null, key))?.values[0] ?? null, ...(then ? { before: then.get(at(null, key))?.values[0] ?? null } : {}), better: measures[0].better, adds: measures[0].adds, ...look(split, key) })))
   } else {
     const totals = run(span, null, null).get(at(null, null))?.values ?? [], then = before && run(before, null, null).get(at(null, null))?.values
-    columns = measures.map((m, i) => ({ key: `m${i}`, label: m.label, format: m.format, total: totals[i] ?? null, ...(then ? { before: m.date === 'any' ? null : then[i] ?? null } : {}), better: m.better, adds: m.adds, link: (!q.filters && m.plain && SCREENS[`${s.key}.${q.measures[i].metric}`]) || (listLink(s, q, m, span, timezone, []) ?? undefined) }))
+    columns = measures.map((m, i) => ({ key: `m${i}`, label: m.label, format: m.format, total: totals[i] ?? null, ...(then ? { before: m.date === 'any' ? null : then[i] ?? null } : {}), better: m.better, adds: m.adds, link: (!q.filters && !whose && m.plain && SCREENS[`${s.key}.${q.measures[i].metric}`]) || (listLink(s, q, m, span, timezone, [], whose) ?? undefined) }))
   }
   const valuesAt = (cells: Map<string, Cell>, row: string | null) => (split ? seriesKeys.map(k => cells.get(at(row, k))?.values[0] ?? (counts(measures[0]) ? 0 : null)) : cells.get(at(row, null))?.values ?? measures.map(m => (counts(m) ? 0 : null)))
 
@@ -453,7 +475,7 @@ export function runQuery(given: Query, { range = DEFAULT_RANGE, type = 'table' }
     if (ends && by) {
       const axis = timeAxis(by, groupCol), cells = run(span, axis, seriesAxis), then = before && !groupCol ? run(before, axis, seriesAxis) : null, earlier = then && slots(by, before!.from!, before!.to!)
       rows = slots(by, ...ends).map((slot, i) => {
-        const inside = slot.from && !groupCol ? spanOf(slot.from, slot.to!) : null, links = inside ? measures.map(m => listLink(s, q, m, inside, timezone, [])) : []
+        const inside = slot.from && !groupCol ? spanOf(slot.from, slot.to!) : null, links = inside ? measures.map(m => listLink(s, q, m, inside, timezone, [], whose)) : []
         return { key: slot.key, label: slot.label, title: slot.title, values: valuesAt(cells, slot.key), ...(then ? { before: earlier![i] ? valuesAt(then, earlier![i].key) : columns.map(() => null) } : {}), ...linked(links) }
       })
     }
@@ -473,7 +495,7 @@ export function runQuery(given: Query, { range = DEFAULT_RANGE, type = 'table' }
     rows = shorten(groupCol, top.map((c): DataRow => {
       const pick: Condition[] = c.row === null ? [{ field: groupCol.path, op: 'is_empty' }] : groupCol.kind === 'checkbox' ? [{ field: groupCol.path, op: c.row === '1' ? 'is_true' : 'is_false' }] : groupCol.options ? [{ field: groupCol.path, op: 'includes_any', value: [c.row] }] : [{ field: groupCol.path, op: 'is', value: names(c) }]
       const own = c.row !== null && groupCol.link?.(c.row), failed = (m: Resolved) => m.where?.conditions.some(x => /^(run|step)\.status$/.test(x.field) && String(x.value) === 'failed')
-      const links = own ? measures.map(m => (own.startsWith('/workflows/') && failed(m) ? `${own}${own.includes('?') ? '&' : '?tab=people&'}show=failed` : own)) : measures.map(m => listLink(s, q, m, span, timezone, pick))
+      const links = own ? measures.map(m => (own.startsWith('/workflows/') && failed(m) ? `${own}${own.includes('?') ? '&' : '?tab=people&'}show=failed` : own)) : measures.map(m => listLink(s, q, m, span, timezone, pick, whose))
       return { key: c.row, label: names(c), values: valuesAt(cells, c.row), ...(then ? { before: valuesAt(then, c.row) } : {}), ...look(groupCol, c.row), ...linked(links) }
     }))
     if (rest > 0 && !other) hidden = `Shows ${top.length} of ${sorted.length}.`
@@ -485,7 +507,18 @@ export function runQuery(given: Query, { range = DEFAULT_RANGE, type = 'table' }
 
   const standing = measures.every(m => m.date === 'any' || (m.date === 'end' && !period))
   const help = [...new Set(measures.map(m => m.help))], about = [measures.length > 1 ? measures.map(m => `${m.label}: ${m.help}`).join('\n') : help[0], q.filters && `Only where ${conditionText(s, q.filters)}.`, !standing && q.range && `Always shows ${rangeLabel(q.range).replace(/^./, c => c.toLowerCase())}.`, standing && 'This is how it stands right now, whatever dates you pick.', !!groupCol?.many && 'One can be in several rows, so they add up to more than the total.', !!groupCol && s.record?.apart.includes(groupCol.path) && s.record.note, hidden].filter(Boolean).join('\n')
-  return { columns, rows, group, time, split: !!split, ...(trend ? { trend } : {}), about, period: moment ? null : period, ...(standing ? { now: true } : {}) }
+  return { columns, rows, group, time, split: !!split, ...(trend ? { trend } : {}), about, period: moment ? null : period, ...(standing ? { now: true } : {}), ...(groupCol?.kind === 'member' ? { people: true } : {}) }
+}
+/** What is behind a number of a teammate, the newest first. */
+export function workOf(memberId: string, what: string, range: string): WorkItem[] {
+  readyMessages()
+  const { timezone } = getAccount(), period = range === ALL_TIME ? null : resolveRange(range, todayIn(timezone)) ?? resolveRange(DEFAULT_RANGE, todayIn(timezone))!
+  const span = period ? { start: startOf(period.from, timezone), end: startOf(addDay(period.to, 1), timezone) } : { start: 0, end: 9e15 }
+  const found = sqlite.prepare(`select tw.at, tw.id, v.id talk, coalesce(t.title, ap.title, o.name) title, coalesce(nullif(trim(c.first_name || ' ' || c.last_name), ''), c.email, c.phone) name from ${teamWork(span)} tw
+    left join contacts c on c.id = tw.contact_id left join conversations v on v.id = tw.talk left join tasks t on t.id = tw.id and tw.what = 'task' left join appointments ap on ap.id = tw.id and tw.what = 'meeting' left join opportunities o on o.id = tw.id and tw.what = 'won'
+    where tw.what = ? and tw.who = ? and tw.at >= ? and tw.at < ? order by tw.at desc limit 200`).all(what, memberId, span.start, span.end) as { at: number; id: string | null; talk: string | null; title: string | null; name: string | null }[]
+  const to: Record<string, string> = { task: '/tasks?open=', meeting: '/calendar?appointment=', won: '/opportunities?deal=' }
+  return found.map(f => ({ at: f.at, title: f.title ?? f.name, about: f.title && f.name && !f.title.includes(f.name) ? f.name : null, link: to[what] ? `${to[what]}${f.id}` : f.talk && `/conversations/${f.talk}` }))
 }
 /** One link for the whole row when every number leads to the same place. */
 function linked(links: (string | null)[]): Pick<DataRow, 'link' | 'links'> {

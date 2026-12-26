@@ -1,6 +1,6 @@
 import { Braces } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
-import { accountFields, appointmentFields, bookingFields, companyFields, contactFields, messageFields, opportunityFields, type FieldDef } from '@shared/fields'
+import { accountFields, appointmentFields, assignedFields, bookingFields, companyFields, contactFields, messageFields, opportunityFields, type FieldDef } from '@shared/fields'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -8,12 +8,12 @@ import { useFieldSources, useValues } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { FieldSelect } from './filter-builder'
 
-/** Every {{tag}} that can go in a message. `extra` adds outputs of earlier steps of an automation. */
+/** Every {{tag}} that can go in a message. `extra` adds outputs of earlier steps of an automation, and `hostFields` where there is a meeting. */
 export function useMergeFields(extra: FieldDef[] = []): FieldDef[] {
   const sources = useFieldSources()
   const { data: values = [] } = useValues()
   return useMemo(() => ([
-    ...extra, ...contactFields(sources), ...bookingFields(sources), ...values.map(v => ({ path: `custom_values.${v.key}`, label: v.name, kind: 'text' as const })), ...companyFields(sources), ...opportunityFields(sources), ...appointmentFields(sources), ...messageFields, ...accountFields,
+    ...extra, ...contactFields(sources), ...assignedFields(sources), ...bookingFields(sources), ...values.map(v => ({ path: `custom_values.${v.key}`, label: v.name, kind: 'text' as const })), ...companyFields(sources), ...opportunityFields(sources), ...appointmentFields(sources), ...messageFields, ...accountFields,
   ] as FieldDef[]).filter(f => !f.filterOnly), [extra, sources, values])
 }
 /** The { } button on its own, for editors that insert text themselves (such as the email editor). */

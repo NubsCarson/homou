@@ -2,7 +2,7 @@ import { TZDate } from '@date-fns/tz'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../server/app.ts'
-import { contacts, db, messages, notifications } from '../server/db/index.ts'
+import { contacts, db, messages, notifications, withDeleted } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { eventsSettled, runAs } from '../server/lib/bus.ts'
 import { getSetting, removeSetting, setAccount, setSetting } from '../server/lib/settings.ts'
@@ -13,7 +13,8 @@ import { checkMany, importContacts, messageMany } from '../server/services/conta
 import { consentOf, heldBack, noteConsent } from '../server/services/consent.ts'
 import { createContact, setDnd } from '../server/services/contacts.ts'
 import { changeMany, deliverMany, listMany, startMany } from '../server/services/many.ts'
-import { deliverDue, receiveMessage, recoverStuck, saysNoTexts, sendMessage } from '../server/services/messages.ts'
+import { deliverDue, receiveMessage, recoverStuck, retryMessage, saysNoTexts, sendMessage } from '../server/services/messages.ts'
+import { bringBack, deleteContacts } from '../server/services/trash.ts'
 import { stopAll } from '../server/lib/ticker.ts'
 import { SID, startFakeTwilio, TOKEN } from './fake-twilio.ts'
 
@@ -24,7 +25,7 @@ let fake: Awaited<ReturnType<typeof startFakeTwilio>>, n = 0
 const number = (area = '415') => `+1${area}5${String(550000 + ++n).slice(-6)}`
 /** Somebody who said yes to texts. */
 const person = (area?: string, extra: Parameters<typeof createContact>[0] = {}) => { const c = createContact({ firstName: `Pat${++n}`, phone: number(area), ...extra }); if (c.phone) noteConsent(c.id, { how: 'you', phone: c.phone, info: true, marketing: true, note: 'At the fair', at: NOW - DAY }); return c }
-const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, body: await res.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: res.status, body: await res.json() as any } }
 const outOf = (id: string) => db.select().from(messages).where(eq(messages.runId, id)).orderBy(asc(messages.scheduledAt), sql`rowid`).all()
 const byStatus = (id: string) => Object.fromEntries(Object.entries(Object.groupBy(outOf(id), m => m.status)).map(([k, v]) => [k, v!.length]))
 const send = (people: { id: string }[], body = 'Hi {{contact.first_name}}, our news.', more = {}) => messageMany({ ids: people.map(p => p.id), channel: 'sms', body, ...more })
@@ -238,6 +239,21 @@ describe('nothing lost and nothing twice', () => {
     await pass(10 * SEC); expect(byStatus(mail.id)).toEqual({ sent: 1 })
     useFakeTwilio(url); await pass(70 * SEC); expect(listMany().every(m => !m.stuck && !m.why)).toBe(true); await pass(60 * SEC)
     expect([before, byStatus(id), arrived().length]).toEqual([before, { sent: 12 }, 12])
+  })
+  it('knows what became of it for somebody who was deleted meanwhile, and sends them nothing late', async () => {
+    const people = Array.from({ length: 5 }, () => person()), [refused, lost, never] = people, { id } = await send(people), of = (c: { id: string }) => withDeleted(() => outOf(id)).find(m => m.contactId === c.id)!
+    await pass(10 * SEC); expect(arrived()).toHaveLength(5)
+    // One is turned away because of how many there were, two were being handed over when the CRM closed, and only one of those got there. All are deleted by then.
+    for (const c of [lost, never]) db.update(messages).set({ status: 'sending', providerId: null, createdAt: Date.now() }).where(eq(messages.id, of(c).id)).run()
+    fake.messages.splice(fake.messages.findIndex(m => m.to === never.phone), 1)
+    deleteContacts([refused.id, lost.id, never.id])
+    Object.assign(arrived().find(m => m.to === refused.phone)!, { status: 'undelivered', error_code: 30022 })
+    recoverStuck(); startMany(); stopAll(); await syncNow(); await pass(20 * SEC)
+    expect([of(refused).status, of(lost).status, of(never).status, arrived().length, listMany()]).toEqual(['scheduled', 'sent', 'sending', 4, []])
+    vi.setSystemTime(la(12, 10)); bringBack([refused.id, lost.id, never.id]); await pass(20 * SEC)
+    expect([of(refused), of(never)]).toMatchObject([{ status: 'failed', error: expect.stringContaining('while they were deleted') }, { status: 'failed', error: expect.stringContaining('Check whether it arrived') }])
+    expect(arrived()).toHaveLength(4)
+    await retryMessage(of(never).id); expect([of(never).status, arrived().length]).toEqual(['sent', 5])
   })
   it('looks for the first copy when Twilio took one and never said so', async () => {
     const people = [person(), person(), person()], { id } = await send(people)

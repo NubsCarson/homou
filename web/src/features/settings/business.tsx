@@ -1,7 +1,6 @@
 import { EditorContent } from '@tiptap/react'
-import { Check, ChevronsUpDown } from 'lucide-react'
+import { Check, ChevronsUpDown, ImagePlus } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
 import type { AccountSettings } from '@shared/types'
 import { FieldInput } from '@/components/app/field-input'
 import { Button } from '@/components/ui/button'
@@ -38,40 +37,35 @@ export function BusinessSettings() {
   const { data: account } = useAccount()
   const { saved, save } = useSave()
   if (!account) return <div className="space-y-6"><Skeleton className="h-64" /><Skeleton className="h-48" /></div>
-  const text = (key: Key, label: string, kind: 'text' | 'email' | 'phone' | 'url' | 'longtext' = 'text', more: { hint?: ReactNode; placeholder?: string; wide?: boolean; className?: string } = {}) => (
-    <Row key={key} name={key} label={label} saved={saved === key} hint={more.hint} wide={more.wide}>{id => <FieldInput id={id} kind={kind} value={account[key]} onChange={v => save(key, v ?? '')} placeholder={more.placeholder} className={more.className} />}</Row>
+  const text = (key: Key, label: string, kind: 'text' | 'url' | 'longtext' = 'text', more: { hint?: ReactNode; placeholder?: string; className?: string } = {}) => (
+    <Row key={key} name={key} label={label} saved={saved === key} hint={more.hint}>{id => <FieldInput id={id} kind={kind} value={account[key]} onChange={v => save(key, v ?? '')} placeholder={more.placeholder} className={more.className} />}</Row>
   )
   return (
     <div className="space-y-8">
-      <Group title="Details" description="Your name and business show up in messages and on calendar invites.">
-        <div className="grid gap-x-4 gap-y-4 sm:grid-cols-2">
-          {text('businessName', 'Business name')}{text('ownerName', 'Your name')}
-          {text('ownerEmail', 'Email', 'email')}{text('ownerPhone', 'Phone', 'phone')}
-          {text('website', 'Website', 'url', { placeholder: 'https://' })}{text('address', 'Address')}
+      <Group title="Details" description="Your business shows up in messages and on calendar invites.">
+        <div className="cols-72 gap-4">
+          {text('businessName', 'Business name')}{text('website', 'Website', 'url', { placeholder: 'https://' })}{text('address', 'Address')}
           <Row label="Time zone" saved={saved === 'timezone'}>{id => <TimeZone id={id} value={account.timezone} onChange={v => save('timezone', v)} />}</Row>
           <Row label="Currency" saved={saved === 'currency'}>{id => <Currency id={id} value={account.currency} onChange={v => save('currency', v)} />}</Row>
         </div>
       </Group>
-      <Group id="signature" title="Email signature" description={<>Goes at the end of the emails you send from here. You can turn it off under <Link to="/settings/connections#google" className="text-foreground underline-offset-4 hover:underline">Google</Link>.</>}>
-        <Row label="Signature" hideLabel saved={saved === 'emailSignature'} wide>{() => <Signature value={account.emailSignature} onSave={v => save('emailSignature', v)} />}</Row>
-      </Group>
       <Group id="about" title="For AI" description="Read by AI before it writes anything for you. The more it knows, the less you fix.">
-        <div className="space-y-4">
-          {text('aboutBusiness', 'About your business', 'longtext', { wide: true, className: 'min-h-32', placeholder: 'What you do, who you help, what it costs, what makes you different, and anything AI should never promise.' })}
-          {text('aiVoice', 'How you write', 'longtext', { wide: true, className: 'min-h-20', placeholder: 'For example: short and friendly, first names, no exclamation marks. Paste a message you like as an example.' })}
+        <div className="cols-104 gap-4">
+          {text('aboutBusiness', 'About your business', 'longtext', { className: 'min-h-32', placeholder: 'What you do, who you help, what it costs, what makes you different, and anything AI should never promise.' })}
+          {text('aiVoice', 'How you write', 'longtext', { className: 'min-h-32', placeholder: 'For example: short and friendly, first names, no exclamation marks. Paste a message you like as an example.' })}
         </div>
       </Group>
     </div>
   )
 }
 
-function Row({ name, label, hint, saved, wide, hideLabel, children }: { /** For links that lead to this one. */ name?: Key; label: string; hint?: ReactNode; saved: boolean; wide?: boolean; hideLabel?: boolean; children: (id: string) => ReactNode }) {
+function Row({ name, label, hint, saved, children }: { /** For links that lead to this one. */ name?: Key; label: string; hint?: ReactNode; saved: boolean; children: (id: string) => ReactNode }) {
   const id = useId(), box = useRef<HTMLDivElement>(null), wanted = useWanted(), here = !!name && wanted === name
   useEffect(() => { if (here) box.current?.querySelector<HTMLElement>('input, textarea')?.focus() }, [here])
   return (
-    <div ref={box} id={name} className={cn('min-w-0 scroll-mt-28', wide && 'sm:col-span-2')}>
-      <div className={cn('mb-1.5 flex h-5 items-center gap-2', hideLabel && !saved && 'sr-only')}>
-        <label htmlFor={id} className={cn('text-[13px] font-medium', hideLabel && 'sr-only')}>{label}</label>
+    <div ref={box} id={name} className="min-w-0 scroll-mt-28">
+      <div className="mb-1.5 flex h-5 items-center gap-2">
+        <label htmlFor={id} className="text-[13px] font-medium">{label}</label>
         <span role="status" className={cn('ml-auto flex items-center gap-1 text-xs text-muted-foreground transition-opacity', saved ? 'opacity-100' : 'opacity-0')}>{saved && <><Check className="size-3 text-success" />Saved</>}</span>
       </div>
       {children(id)}
@@ -80,6 +74,20 @@ function Row({ name, label, hint, saved, wide, hideLabel, children }: { /** For 
   )
 }
 
+/** What fits under every email without anybody noticing, also in letters. */
+const LIGHT = 12_000
+/** A picture as part of the text: at most 160 wide and 80 high, with twice as many dots, so it is sharp on every screen. */
+async function smallPicture(file: File) {
+  const image = await createImageBitmap(file).catch(() => { throw new Error('This picture could not be read. Try a JPG or a PNG.') }), canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')!
+  for (let scale = Math.min(1, 320 / image.width, 160 / image.height); ; scale *= 0.8) {
+    const w = canvas.width = Math.max(1, Math.round(image.width * scale)), h = canvas.height = Math.max(1, Math.round(image.height * scale))
+    ctx.drawImage(image, 0, 0, w, h)
+    let src = canvas.toDataURL('image/png')
+    // A photo is much lighter as a JPG, which has nothing to see through.
+    if (src.length > LIGHT) { ctx.globalCompositeOperation = 'destination-over'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); src = canvas.toDataURL('image/jpeg', 0.85) }
+    if (src.length <= LIGHT) return { src, alt: file.name.replace(/\.\w+$/, ''), width: Math.round(Math.min(w, 160, 80 * w / h)) }
+  }
+}
 /** Saves a moment after typing stops, and when leaving the box. */
 export function Signature({ value, onSave }: { value: string; onSave: (html: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null)
@@ -92,10 +100,12 @@ export function Signature({ value, onSave }: { value: string; onSave: (html: str
     return () => clearTimeout(t)
   }, [draft])
   useEffect(() => () => { if (latest.current.draft !== null) latest.current.onSave(latest.current.draft) }, [])
-  const editor = useEmailEditor({ value: draft ?? value, onChange: setDraft, placeholder: 'Your name, role and phone number', className: 'min-h-28' })
+  const editor = useEmailEditor({ value: draft ?? value, onChange: setDraft, placeholder: 'Your name, role and phone number', className: 'min-h-28', pictures: true }), file = useRef<HTMLInputElement>(null)
+  const add = (picture: File) => void smallPicture(picture).then(attrs => editor.chain().focus().insertContent({ type: 'picture', attrs }).run(), showError)
   return (
-    <div onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) commit() }} className="rounded-md border border-input shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
-      <div className="flex items-center gap-0.5 border-b px-1.5 py-1"><FormatButtons editor={editor} /></div>
+    <div onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) commit() }} className="max-w-2xl rounded-md border border-input shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+      <div className="flex items-center gap-0.5 border-b px-1.5 py-1"><FormatButtons editor={editor} /><Button type="button" variant="ghost" size="icon-xs" aria-label="Picture" title="Add a picture, such as your logo" className="text-muted-foreground" onMouseDown={e => e.preventDefault()} onClick={() => file.current?.click()}><ImagePlus className="size-3.5" /></Button></div>
+      <input ref={file} type="file" accept="image/*" hidden aria-label="Picture for the signature" onChange={e => { const picture = e.target.files?.[0]; e.target.value = ''; if (picture) add(picture) }} />
       <EditorContent editor={editor} />
     </div>
   )

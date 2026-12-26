@@ -3,6 +3,7 @@ import { Check, ExternalLink, TriangleAlert } from 'lucide-react'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { toast } from 'sonner'
+import { CALL_COSTS } from '@shared/calls'
 import { NEEDS } from '@shared/needs'
 import type { PhoneStatus } from '@shared/views'
 import { useConfirm } from '@/components/app/confirm'
@@ -17,6 +18,10 @@ import { ApiError, api, showError } from '@/lib/api'
 import { phoneText } from '@/lib/format'
 
 const CONSOLE = 'https://1console.twilio.com'
+/** Twilio's own page for them (twilio.com/docs/iam/api-keys/keys-in-console). It shows API keys first, which nobody needs for this. */
+const TOKENS = `${CONSOLE}/go?to=/account/__account__/settings/us1/api-keys/list`
+/** Where both of them stand at Twilio (twilio.com/docs/usage/new-twilio-console). */
+const Where = () => <>Open <Out href={CONSOLE}>Twilio's first page</Out>, click <Strong>Workbench</Strong> at the bottom and stay on <Strong>Overview</Strong>. The Account SID and the Auth Token stand there. You also find the token under <Out href={TOKENS}>API keys & auth tokens</Out>. <Strong>You do not need an API key.</Strong></>
 const KEY = ['connections', 'phone']
 /** Every change answers with the new status, so the card never waits for a second request. */
 export function useChange<V>(run: (v: V) => Promise<PhoneStatus>, onError: (err: Error, v: V) => void = showError) {
@@ -42,13 +47,14 @@ export function PhoneSettings() {
   return !status.accountName ? <Connect /> : status.needsKey ? <div className="space-y-6"><Notice>{NEW_KEY}</Notice><Connect again /></div> : <Account status={status} />
 }
 export const Out = ({ href, children }: { href: string; children: ReactNode }) => <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">{children}<ExternalLink className="size-3" /></a>
+const Strong = ({ children }: { children: ReactNode }) => <b className="font-medium text-foreground">{children}</b>
 export const Steps = ({ children }: { children: ReactNode }) => <ol className="list-decimal space-y-2 pl-5 text-pretty text-muted-foreground marker:text-foreground">{children}</ol>
 export function Notice({ children }: { children: ReactNode }) {
   return <div role="alert" className="flex gap-2.5 rounded-md border border-warning/40 bg-warning/10 px-3 py-2.5 text-pretty"><TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" /><div className="min-w-0 flex-1">{children}</div></div>
 }
 
 // ---- 1. Connect the account ----
-const COSTS = [['A phone number', 'about $1.15 a month'], ['A text', 'about 1 cent'], ['A minute on the phone', '1 to 2 cents'], ['Voicemails, written out as text', '5 cents a minute'], ['Registering to text US numbers', NEEDS.us_texts.costs]]
+const COSTS = [['A phone number', 'about $1.15 a month'], ['A text', 'about 1 cent'], ['A minute on the phone', '1 to 2 cents'], ['Voicemails, written out as text', '5 cents a minute'], ['Recording a call', `${CALL_COSTS.recording}, only if you want it`], ['Keeping recordings at Twilio', `${CALL_COSTS.keeping}, every month`], ['Its transcript', `${CALL_COSTS.transcript}, only if you want it`], ['Registering to text US numbers', NEEDS.us_texts.costs]]
 /** `again`: Twilio stopped accepting the key. */
 function Connect({ again }: { again?: boolean }) {
   const navigate = useNavigate()
@@ -57,18 +63,18 @@ function Connect({ again }: { again?: boolean }) {
   const connect = useChange(() => api.post<PhoneStatus>('/phone/connect', { accountSid, authToken }), err => setProblem(err as ApiError))
   const id = useId()
   return (
-    <div className="space-y-6">
+    <div className="max-w-2xl space-y-6">
       {!again && <div>
         <p className="mb-3 text-pretty text-muted-foreground">Phone lines come from Twilio. You pay them directly, only for what you use. 200 texts and 200 minutes come to about $9 a month.</p>
         <dl className="divide-y rounded-md border">{COSTS.map(([what, price]) => <div key={what} className="flex flex-wrap justify-between gap-x-4 px-3 py-2"><dt>{what}</dt><dd className="text-muted-foreground tabular-nums">{price}</dd></div>)}</dl>
         <p className="mt-3 text-[13px] text-pretty text-muted-foreground">People can call and text you right after you get a number. You can call US and Canadian phones once Twilio has verified who you are, which is free and takes one to three days. Texts to US phones wait until phone companies have said yes to your registration, which takes a few days more. You fill it in here.</p>
         <ByItself by="texts" className="mt-3" />
       </div>}
-      {again ? <p className="text-muted-foreground">Copy both from Account Info on <Out href={CONSOLE}>Twilio's first page</Out>.</p> : (
+      {again ? <p className="text-pretty text-muted-foreground"><Where /></p> : (
         <Steps>
           <li><Out href="https://www.twilio.com/try-twilio">Create a Twilio account</Out> and confirm your email and phone.</li>
           <li>Click the Trial banner in Twilio and choose Upgrade. It asks who you are, for your address, a card and a first amount to load. Trial accounts cannot make these calls or send your own texts.</li>
-          <li>On <Out href={CONSOLE}>Twilio's first page</Out>, find Account Info and copy these two values.</li>
+          <li><Where /></li>
         </Steps>
       )}
       <form className="space-y-4" onSubmit={e => { e.preventDefault(); setProblem(null); connect.mutate(undefined, { onSuccess: () => { if (!trip.get()) toast.success('Twilio is connected') /* the bar that takes you back says it */; if (!again) void navigate('/settings/phone') } }) }}>
@@ -101,7 +107,7 @@ function Account({ status }: { status: PhoneStatus }) {
   )
 }
 /** What this browser still has to allow. */
-function Browser() {
+export function Browser() {
   const [mic, setMic] = useState<string>('prompt')
   const [problem, setProblem] = useState<string | null>(null)
   const [alerts, setAlerts] = useState(() => ('Notification' in window ? Notification.permission : 'denied'))

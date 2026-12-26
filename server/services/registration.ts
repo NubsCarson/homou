@@ -22,6 +22,7 @@ import { sending } from '../providers/twilio.ts'
 import { notify } from './activity.ts'
 import { agreedOnForm, consentFor, onAgreed } from './consent.ts'
 import { sendMessage } from './messages.ts'
+import { owners } from './phone-numbers.ts'
 import { checklistOf, runChecks } from './registration-checks.ts'
 import { fullForm, legalOf, textsFor, tradeOf, writeDraft, writeWords, type DraftField } from './registration-texts.ts'
 import { checkSite } from './site-check.ts'
@@ -229,7 +230,7 @@ export function noteCarrier(row: Json) {
   const line = readyLines().find(l => l.number === row.from), code = Number(row.error_code)
   if (!line || !isLocal(line.number) || !inUS(String(row.to))) return
   const r = load()
-  if (row.status === 'delivered' && (r.members.includes(line.sid) || registered(r, line.sid)) && !r.ready[line.sid]) { change(x => { x.ready[line.sid] = Date.now() }); notify(`${formatPhone(line.number)} is ready to text US phones`, { link: PAGE }) }
+  if (row.status === 'delivered' && (r.members.includes(line.sid) || registered(r, line.sid)) && !r.ready[line.sid]) { change(x => { x.ready[line.sid] = Date.now() }); notify(`${formatPhone(line.number)} is ready to text US phones`, { link: PAGE, to: owners() }) }
   if ([30033, 30034, 30035].includes(code)) { if (r.ready[line.sid]) change(x => { delete x.ready[line.sid] }); if (code !== 30035) askedAt = 0; if (code !== 30035 && r.lookedAt) change(x => { x.lookedAt = 0 }) }
 }
 
@@ -307,7 +308,7 @@ function tell(was: Saved, now: Saved) {
   const say = (before: StageView, after: StageView, first: boolean, words: Partial<Record<Stage, [string, string]>>) => {
     if (before.stage === after.stage || (first && after.stage !== 'failed')) return
     const [title, body] = words[after.stage] ?? []
-    if (title) notify(title, { body, link: PAGE })
+    if (title) notify(title, { body, link: PAGE, to: owners() })
   }
   say(profileStage(was), profileStage(now), !was.startedAt, { approved: ['Twilio has verified your business', now.brand?.status === 'FAILED' ? 'Now send your business again.' : 'Now your registration for texts can go out.'], failed: ['Twilio needs a correction to your business', profileStage(now).reasons[0]?.means ?? 'Open it to see what to change.'] })
   say(businessStage(was), businessStage(now), !was.brand && !was.agreed, { approved: ['Your business is registered for texting', now.agreed && !now.campaign ? 'Your campaign goes out by itself now.' : 'The campaign is next.'], reply: ['Reply YES to the text on your mobile', 'You have 24 hours. Then your business is registered.'], failed: ['Your business registration needs a fix', businessStage(now).reasons[0]?.means ?? 'Open it to see why.'], suspended: ['Carriers paused your business registration', 'Only Twilio Support can help.'] })
@@ -427,7 +428,7 @@ async function rehearse(s: PhoneState) {
       if (no) return void settle('guided', no)
       r = load()
       const b = await a2p.practiceBrand(s, { profile: sole ? r.have.starter! : r.profile!.sid, product: r.have.product!, sole, quick: true })
-      if (!b.mock) { change(x => { keepBrand(x, b) }); notify('Twilio registered your business for real', { body: `The CRM asked for a free practice registration, but Twilio made a real one. It may have charged ${dollars(FEES.business.low)}.`, link: PAGE }); return void settle('automatic') }
+      if (!b.mock) { change(x => { keepBrand(x, b) }); notify('Twilio registered your business for real', { body: `The CRM asked for a free practice registration, but Twilio made a real one. It may have charged ${dollars(FEES.business.low)}.`, link: PAGE, to: owners() }); return void settle('automatic') }
       r = change(x => { x.practice!.brand = b.sid })
     }
     // A refusal can come a minute or two later, as a business that failed.
@@ -485,6 +486,9 @@ const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 /** The business. Costs money, once. `yes`: what the owner agreed to. It counts from the moment the business goes out. */
 async function sendBusiness(s: PhoneState, yes?: Saved['agreed']) {
+  // Twilio takes each container for one registration only, and the rehearsal has used up the first.
+  const { product } = load().have
+  if (product && (await a2p.listBrands(s)).some(b => b.mock && b.bundle === product)) change(x => { for (const key of ['product', 'productPart', 'productAs', 'productSent'] as const) delete x.have[key] })
   const f = formOf(load()), sole = pathOf(f) === 'sole', { open, fresh } = await handIn(s, sole)
   if (open) throw new AppError(`Twilio still misses something: ${open}`, { status: 409 })
   if (sole && fresh) await pause(a2p.pace.settle)
@@ -547,22 +551,22 @@ async function goOn(s: PhoneState) {
   if (!r.agreed || r.agreed.done || !r.sent || r.campaign || r.lost || r.asking || !approved(r)) return
   if (r.agreed.review !== FEES.review || r.agreed.monthly !== (FEES.monthly[r.sent.kind] ?? FEES.monthly.other)) {
     change(x => { delete x.agreed; x.trouble = 'Twilio changed its prices since you agreed, so your campaign waits for your yes.' })
-    return notify('Your campaign waits for your yes', { body: 'Twilio changed its prices since you agreed.', link: PAGE })
+    return notify('Your campaign waits for your yes', { body: 'Twilio changed its prices since you agreed.', link: PAGE, to: owners() })
   }
   if (!nameAgain()) {
     change(x => { delete x.agreed; x.trouble = `Your business is registered as "${legalOf(formOf(r))}" now, and your texts name another one. Correct them, then send your campaign.` })
-    return notify('Your campaign waits for you', { body: 'Your business was corrected, and your texts still have the old name.', link: PAGE })
+    return notify('Your campaign waits for you', { body: 'Your business was corrected, and your texts still have the old name.', link: PAGE, to: owners() })
   }
   try {
     await sendCampaign(s)
-    if (load().lost) notify('Twilio did not answer when your campaign went out', { body: 'It is not clear whether it arrived. Open your registration and look again.', link: PAGE })
-    else notify('Your campaign is with the reviewers', { body: 'This takes up to 5 business days. The CRM tells you.', link: PAGE })
+    if (load().lost) notify('Twilio did not answer when your campaign went out', { body: 'It is not clear whether it arrived. Open your registration and look again.', link: PAGE, to: owners() })
+    else notify('Your campaign is with the reviewers', { body: 'This takes up to 5 business days. The CRM tells you.', link: PAGE, to: owners() })
   } catch (err) {
     // Twilio said no. Anything else, such as a lost connection, is tried again by itself.
     if (!(err instanceof AppError) || (err instanceof TwilioError && !refused(err))) throw err
     const why = err instanceof TwilioError ? said(err) : err.message
     change(x => { delete x.agreed; x.trouble = why })
-    notify('Your campaign did not go out', { body: why, link: PAGE })
+    notify('Your campaign did not go out', { body: why, link: PAGE, to: owners() })
   }
 }
 /** Reached only from the owner's click on the button with this price. It covers the business now and the campaign as soon as the business is approved. `move`: the owner said yes to moving numbers here from the registration before. */

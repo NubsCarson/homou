@@ -3,7 +3,7 @@ import { and, eq, gte, isNull, lte, or, sql } from 'drizzle-orm'
 import { ALWAYS_ON, resultId, resultName, RESULTS, type CallResult, type Resulted, type Then } from '../../shared/calls.ts'
 import type { Call, Task } from '../../shared/types.ts'
 import { eachStep, resultsOf } from '../../shared/workflows.ts'
-import { activities, calls, db, messages, tasks, workflows } from '../db/index.ts'
+import { activities, calls, db, messages, seesAll, tasks, workflows } from '../db/index.ts'
 import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
@@ -56,7 +56,7 @@ export function saveResults(next: { id: string; name: string; then: Then; off?: 
 
 type Standing = Pick<Task, 'dueAt' | 'completedAt'>
 /** What a result changed, so that another one, or none, can put it back first. `told`: automations have heard of it. */
-type Effect = { result: string; at: number; /** The day and time that was chosen. */ when?: number; tasks: { id: string; from: Standing; to: Standing }[]; made?: string; dnd?: true; told?: true }
+type Effect = { result: string; at: number; /** The day and time that was chosen. */ when?: number; tasks: { id: string; from: Standing; to: Standing }[]; made?: string; dnd?: true; told?: true; /** The teammate who said it. */ by?: string }
 const EFFECTS = 'call_effects', KEEP = 100
 const effects = () => getSetting<Record<string, Effect>>(EFFECTS) ?? {}
 function setEffect(callId: string, effect: Effect | null) {
@@ -73,8 +73,11 @@ export function nextWorkday(from: number | null, now = Date.now()) {
   const day = addBusinessDays(startOfDay(now), 1), at = from && hasTime(from) ? new Date(from) : null
   return at ? set(day, { hours: at.getHours(), minutes: at.getMinutes() }).getTime() : dayEnd(day.getTime())
 }
-/** The open calls to somebody that this call was about, also one that was planned for the next working day. Not one that came later: how a call of last week went says nothing about it. Whoever wants no calls gets none of the later ones either. */
-const openCalls = ({ contactId, startedAt }: Call, taskId: string | undefined, all: boolean) => db.select().from(tasks).where(and(eq(tasks.contactId, contactId), eq(tasks.type, 'call'), isNull(tasks.completedAt), all ? undefined : or(taskId ? eq(tasks.id, taskId) : undefined, and(lte(tasks.createdAt, startedAt), or(isNull(tasks.dueAt), lte(tasks.dueAt, nextWorkday(null))))))).all()
+/** The open calls to somebody that this call was about, also one that was planned for the next working day. Not one that came later: how a call of last week went says nothing about it. Whoever wants no calls gets none of the later ones either, whoever would have made them. Otherwise a teammate's list stays as it is. */
+const openCalls = ({ contactId, startedAt, memberId }: Call, taskId: string | undefined, all: boolean) => db.select().from(tasks).where(and(eq(tasks.contactId, contactId), eq(tasks.type, 'call'), isNull(tasks.completedAt), all ? undefined : or(taskId ? eq(tasks.id, taskId) : undefined, and(whoseCall(memberId), lte(tasks.createdAt, startedAt), or(isNull(tasks.dueAt), lte(tasks.dueAt, nextWorkday(null))))))).all()
+
+/** Theirs and nobody's. Without a team it is all of them. */
+const whoseCall = (memberId: string | null) => { const who = memberId ?? currentActor().by; return who ? or(eq(tasks.assignedId, who), isNull(tasks.assignedId)) : undefined }
 
 function takeBack(call: Call, e: Effect | undefined) {
   if (!e) return
@@ -94,10 +97,11 @@ function act(call: Call, r: CallResult, taskId: string | undefined, at: number |
     return { id: t.id, from: { dueAt: t.dueAt, completedAt: t.completedAt }, to }
   })
   // Called without a task, and there is a day to call again. That has to be written down somewhere.
-  const made = r.then === 'ask' && at && !moved.length ? createTask({ title: `Call ${contact?.name ?? ''} back`.replace('  ', ' '), type: 'call', contactId: call.contactId, dueAt: at }).id : undefined
+  const made = r.then === 'ask' && at && !moved.length ? createTask({ title: `Call ${contact?.name ?? ''} back`.replace('  ', ' '), type: 'call', contactId: call.contactId, dueAt: at, assignedId: call.memberId ?? currentActor().by }).id : undefined
   const dnd = no && !!contact && !contact.dnd.call && !contact.dnd.all
   if (dnd) setDnd(call.contactId, { call: true }, 'Asked not to be called')
-  return { result: r.id, at: now, ...(at && { when: at }), tasks: moved, ...(made && { made }), ...(dnd && { dnd }) }
+  const { by } = currentActor()
+  return { result: r.id, at: now, ...(by && { by }), ...(at && { when: at }), tasks: moved, ...(made && { made }), ...(dnd && { dnd }) }
 }
 
 /** For a call made on another phone, only the owner knows whether anybody picked up. */
@@ -120,7 +124,9 @@ export function setResult(callId: string, saved: string | null, { taskId, at }: 
   hold(callId)
   changed('calls', 'activities', 'messages')
   const now = effects()[callId]
-  return { ...row, before: { outcome: resultId(call.outcome), at: before?.when }, tasks: (now ? [...now.tasks.map(t => t.id), ...(now.made ? [now.made] : [])] : before?.tasks.map(t => t.id) ?? []).flatMap(id => taskOf(id) ?? []).map(({ id, title, dueAt, completedAt }) => ({ id, title, dueAt, completedAt })) }
+  return { ...row, before: { outcome: resultId(call.outcome), at: before?.when }, tasks: (now ? [...now.tasks.map(t => t.id), ...(now.made ? [now.made] : [])] : before?.tasks.map(t => t.id) ?? [])
+    // One of a teammate's that nobody may call any more is their business.
+    .flatMap(id => taskOf(id) ?? []).filter(t => seesAll([t.id])).map(({ id, title, dueAt, completedAt }) => ({ id, title, dueAt, completedAt })) }
 }
 
 // ---- Automations hear of it once it has stood a few seconds ----
@@ -134,7 +140,8 @@ function tell(callId: string) {
   const e = effects()[callId], call = db.select().from(calls).where(eq(calls.id, callId)).get()
   if (!e || e.told || !call) return
   setEffect(callId, { ...e, told: true })
-  emit('call.result', { contactId: call.contactId, messageId: call.messageId, data: { callId, direction: call.direction, result: e.result } })
+  // Also after a restart it is known who said so.
+  runAs({ ...currentActor(), by: e.by ?? null }, () => emit('call.result', { contactId: call.contactId, messageId: call.messageId, data: { callId, direction: call.direction, result: e.result } }))
 }
 function hold(callId: string) {
   const ctx = currentActor(), wait = ctx.actor === 'me' ? undoWindow.ms : 0

@@ -12,10 +12,11 @@ import { calendarIdle } from '../server/providers/google-calendar.ts'
 import { bringInHistory, historyPending } from '../server/providers/google-mail.ts'
 import { checkGoogle, startGoogle } from '../server/providers/google-sync.ts'
 import { bookAppointment, createCalendar, deleteAppointment, freeSlots, getAppointment, listCalendars, listGoogleEvents, updateAppointment } from '../server/services/calendars.ts'
-import { createContact, deleteContacts, findByAddress, setDnd } from '../server/services/contacts.ts'
+import { createContact, findByAddress, setDnd } from '../server/services/contacts.ts'
 import { ensureConversation, getConversation, listMessages, updateConversation } from '../server/services/conversations.ts'
 import { readFile, saveFile } from '../server/services/files.ts'
 import { deliverDue, receiveMessage, retryMessage, sendMessage } from '../server/services/messages.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { APP, FakeGoogle, googleError } from './google-fake.ts'
 
 const fake = await new FakeGoogle().start()
@@ -27,7 +28,7 @@ const events: CrmEvent[] = []
 const DAY = 86_400_000
 let n = 0, refused = ''
 const person = (name = 'Maya Chen') => createContact({ name, email: `person${++n}@client.test` })
-const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 /** The main account, as the screens see it. */
 const status = async () => ({ ...await (await req('GET', '/api/google/status')).json(), ...(await (await req('GET', '/api/mailboxes')).json())[0] })
 const set = (patch: object) => req('PATCH', '/api/mailboxes/main', patch)
@@ -85,7 +86,7 @@ describe('signing in', () => {
     let used: Record<string, string> = {}
     expect(await signIn(link => (used = fake.approve(link)))).toBe('connected')
     expect(await status()).toMatchObject({ id: 'main', main: true, connected: true, email: 'robin@gmail.com', problem: null, syncMail: true, newContactsFromMail: false, syncCalendar: true, app: { done: { app: true, address: true, apis: true, published: true } } })
-    const again = await app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(used)}`, { headers: { host: 'localhost:4747' } })
+    const again = await app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(used)}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })
     expect(await again.text()).toContain('This did not work yet')
     expect((await status()).problem).toBeNull()
   })
@@ -130,6 +131,14 @@ describe('sending', () => {
     expect(html).toContain('Robin<br>Acme')
     expect(attachment.filename).toBe('résumé final.pdf')
     expect(readFile(m.files[0]).equals(data)).toBe(true)
+    setAccount({ emailSignature: '' })
+  })
+  it('takes a picture in the signature along as a file, because mail apps show none that stands in the text', async () => {
+    const dot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+    setAccount({ emailSignature: `<p>Robin <img src="data:image/png;base64,${dot.toString('base64')}" alt="Acme" width="160"></p>` })
+    const m = await sendMessage({ contactId: person().id, channel: 'email', subject: 'With a logo', body: 'Hi' }), all = (p: any): any[] => [p, ...(p.parts ?? []).flatMap(all)], parts = all(fake.mail.get(m.providerId!)!.payload)
+    const body = (type: string) => Buffer.from(parts.find(p => p.mimeType === type)!.body.data!, 'base64url').toString(), picture = parts.find(p => p.mimeType === 'image/png')!, cid = picture.headers.find((h: any) => h.name.toLowerCase() === 'content-id').value.slice(1, -1)
+    expect(body('text/html')).toContain(`<img src="cid:${cid}" alt="Acme" width="160">`); expect(body('text/html')).not.toContain('data:'); expect(body('text/plain').trim()).toBe('Hi\r\n\r\nRobin')
     setAccount({ emailSignature: '' })
   })
   it('keeps a conversation in one Gmail thread', async () => {

@@ -5,11 +5,13 @@ import { api } from '@/lib/api'
 const getToken = () => api.get<{ token: string }>('/phone/token').then(t => t.token)
 const inTime = <T,>(job: Promise<T>) => Promise.race([job, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The phone line is not answering. Check your internet and try again.')), 15_000))])
 
-/** This tab's connection to the phone line. The calling code is only downloaded once a phone is connected. */
-export function useLine(enabled: boolean, onRing: (call: Call) => void) {
+/** This tab's connection to the phone line. The calling code is only downloaded once a phone is connected. `silent`: it does not ring by itself, see `useRingtone`. */
+export function useLine(enabled: boolean, silent: boolean, onRing: (call: Call) => void) {
   const [online, setOnline] = useState(true)
   const open = useRef<(() => Promise<Device>) | null>(null)
-  const ring = useEffectEvent(onRing)
+  const ring = useEffectEvent(onRing), line = useRef<Device | null>(null), hush = useEffectEvent((d: Device | null) => d?.audio?.incoming(!silent))
+  // Not by starting anew, which would end a call that is going on.
+  useEffect(() => { hush(line.current) }, [silent])
   useEffect(() => {
     if (!enabled) return
     let device: Device | null = null, opening: Promise<Device> | null = null, closed = false
@@ -21,7 +23,9 @@ export function useLine(enabled: boolean, onRing: (call: Call) => void) {
     const start = async () => {
       const [{ Device }, token] = await Promise.all([import('@twilio/voice-sdk'), getToken()])
       if (closed) throw new Error('The phone was disconnected')
-      device = new Device(token, { closeProtection: true, codecPreferences: ['opus', 'pcmu'] as Call.Codec[] })
+      device = new Device(token, { closeProtection: true, codecPreferences: ['opus', 'pcmu'] as Call.Codec[], /* A customer who comes back while you still talk with a teammate. Everybody else is turned away in onRing. */ allowIncomingWhileBusy: true })
+      line.current = device
+      hush(device)
       device.on('incoming', (call: Call) => ring(call))
       device.on('registered', () => setOnline(true))
       device.on('unregistered', () => { if (!closed) setOnline(false) })
@@ -37,7 +41,7 @@ export function useLine(enabled: boolean, onRing: (call: Call) => void) {
     // Signs in again after sleep or a lost connection.
     const timer = setInterval(check, 20_000)
     window.addEventListener('online', check)
-    return () => { closed = true; open.current = null; clearInterval(timer); window.removeEventListener('online', check); device?.destroy(); setOnline(true) }
+    return () => { closed = true; open.current = null; line.current = null; clearInterval(timer); window.removeEventListener('online', check); device?.destroy(); setOnline(true) }
   }, [enabled])
   return { online, open }
 }

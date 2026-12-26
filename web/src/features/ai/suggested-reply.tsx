@@ -14,7 +14,7 @@ import { api } from '@/lib/api'
 import { useContact, usePipelines } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { shortAction } from './action-view'
-import { SUGGEST_MODES, useAiConnected, useSuggestMode, type SuggestMode } from './data'
+import { SUGGEST_MODES, useAiConnected, useMayAsk, useSuggestMode, type SuggestMode } from './data'
 import { AiNotice, asProblem, NOT_CONNECTED, type AiProblem } from './notice'
 import { OtherTime } from './other-time'
 
@@ -39,14 +39,14 @@ export function SuggestedReply({ contactId, channel, onUse }: { contactId: strin
   const { data: contact } = useContact(contactId)
   const { data: conversation } = useContactConversation(contactId)
   const { data: pipelines } = usePipelines()
-  const connected = useAiConnected()
+  const connected = useAiConnected(), may = useMayAsk()
   const [mode, setMode, modeLoading] = useSuggestMode()
   const [telling, setTelling] = useState<string | null>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const { draft, busy, problem } = state
   const last = conversation?.lastInboundAt ?? 0
   const theirTurn = !!conversation?.waiting
-  const offered = theirTurn && mode !== 'off' && !!contact && contact.aiMode !== 'off' && !modeLoading
+  const offered = may && theirTurn && mode !== 'off' && !!contact && contact.aiMode !== 'off' && !modeLoading
 
   const write = async (told?: string) => {
     if (busy) return

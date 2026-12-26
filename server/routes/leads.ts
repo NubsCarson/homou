@@ -4,11 +4,12 @@ import path from 'node:path'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppInfo } from '../../shared/leads.ts'
+import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
 import { body } from '../lib/http.ts'
 import { ROOT } from '../lib/paths.ts'
 import { unreadCount } from '../services/conversations.ts'
-import { MAX_FILE_BYTES } from '../services/files.ts'
+import { MAX_FILE_BYTES, tooLarge } from '../services/files.ts'
 import * as leads from '../services/leads.ts'
 import { somethingBefore } from '../services/upcoming.ts'
 
@@ -26,7 +27,7 @@ r.get('/frame/:id', c => {
 
 r.get('/files', c => c.json(leads.listExports()))
 r.post('/files', async c => {
-  if (Number(c.req.header('content-length') ?? 0) > MAX_FILE_BYTES) throw new AppError('Files can be up to 100 MB', { status: 413 })
+  if (Number(c.req.header('content-length') ?? 0) > MAX_FILE_BYTES) throw tooLarge()
   return c.json(leads.keepExport({ name: c.req.query('name') || 'leads.csv', data: Buffer.from(await c.req.arrayBuffer()), site: c.req.query('site') }))
 })
 r.patch('/files/:id', async c => { leads.markExport(c.req.param('id'), (await body(c, z.object({ seen: z.boolean() }))).seen); return c.json({ ok: true }) })
@@ -40,7 +41,7 @@ const DAY = 24 * 3_600_000
 const mac = process.platform === 'darwin' && !process.env.CRM_APP
 /** One that was made before the program was called Homou still works. */
 const built = () => (mac ? ['Homou.app', 'CRM.app'].map(name => path.join(ROOT, name)).find(app => fs.existsSync(app)) : undefined)
-r.get('/app', c => c.json({ mac, built: !!built(), unread: unreadCount(), awake: somethingBefore(Date.now() + DAY) } satisfies AppInfo))
+r.get('/app', c => c.json({ mac, built: !!built(), inApp: !!process.env.CRM_APP, unread: duty.asleep() ? 0 : unreadCount(), awake: !duty.asleep() && somethingBefore(Date.now() + DAY) } satisfies AppInfo))
 r.post('/app/open', async c => {
   const app = built()
   if (!app) throw new AppError('The Mac app is not there yet')

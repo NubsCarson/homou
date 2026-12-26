@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, count, countDistinct, desc, eq, inArray, lt, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { boxesOf, DEFAULT_EMAIL, DEFAULT_SENDING, LIST_EMAIL, type EmailStats } from '../../shared/campaigns.ts'
+import { boxesOf, DEFAULT_EMAIL, DEFAULT_SENDING, LIST_EMAIL, openTo, sendsAs, type EmailStats } from '../../shared/campaigns.ts'
 import { conditionGroup, settingsPatchInput } from '../../shared/inputs.ts'
 import type { SettingsPatch, Workflow, WorkflowGraph, WorkflowSettings, WorkflowStep, WorkflowTrigger } from '../../shared/types.ts'
+import { FIRST_ID, type Stale } from '../../shared/team.ts'
 import type { WorkflowSummary } from '../../shared/views.ts'
 import { DEFAULT_WORKFLOW_SETTINGS, eachStep, emailsAList, resultsOf, stepDef, triggerDef, visible, type ConfigField, type ExtractField, type FieldValue, type Problem } from '../../shared/workflows.ts'
-import { agents, blocklist, contacts, db, workflowLogs, workflowPeople, workflowRuns, workflows, workflowVersions } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { agents, blocklist, contacts, db, smartLists, turns, workflowLogs, workflowPeople, workflowRuns, workflows, workflowVersions, withDeleted } from '../db/index.ts'
+import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getAccount, getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { notify } from '../services/activity.ts'
@@ -19,6 +20,7 @@ import { listFields, listValues } from '../services/fields.ts'
 import { listFiles } from '../services/files.ts'
 import { listSmartLists } from '../services/lists.ts'
 import { forgiveBounces, listMailboxes } from '../services/mailboxes.ts'
+import { acting, isAdmin, nameOf } from '../services/members.ts'
 import { listMessages } from '../services/conversations.ts'
 import { listOpportunities, listPipelines } from '../services/opportunities.ts'
 import { protection } from '../services/protection.ts'
@@ -36,6 +38,7 @@ import { checkDomains, resumeHoles } from './people.ts'
 import { getVersion, getWorkflow, runWithLogs, stepName } from './runs.ts'
 import { PERSON_STATUS, REACHED } from './status.ts'
 import { dripKey } from './steps.ts'
+import { keepers } from './team.ts'
 
 // ---- What the builder may send ----
 
@@ -48,9 +51,11 @@ const graph = z.object({ triggers: z.array(z.object({ id, type: id, config, filt
 export const workflowInput = z.object({
   name: z.string().trim().min(1, 'Give it a name').max(200), description: z.string().max(2_000).nullish(), graph,
   settings: settingsPatchInput, wordingsOff: z.array(z.string().max(130)).max(1_000), list: z.literal(true),
+  /** What it looked like when it was opened. When somebody else saved the steps since, nothing is saved. */
+  openedAt: z.number().int().min(0),
 }).partial()
 /** `list`: it starts with what fits emails to a list of people. */
-export type WorkflowInput = { name: string; description?: string | null; graph?: WorkflowGraph; settings?: SettingsPatch; wordingsOff?: string[]; list?: true }
+export type WorkflowInput = { name: string; description?: string | null; graph?: WorkflowGraph; settings?: SettingsPatch; wordingsOff?: string[]; list?: true; openedAt?: number }
 
 // ---- Workflows ----
 
@@ -89,40 +94,65 @@ function forAList(): WorkflowSettings {
   const { trackOpens, trackClicks, ...pace } = protection().defaults
   return {
     ...DEFAULT_WORKFLOW_SETTINGS, allowReentry: false, stopOnResponse: true, sending: { ...DEFAULT_SENDING, timezone: getAccount().timezone, ...pace },
-    email: { ...DEFAULT_EMAIL, ...LIST_EMAIL, mailboxes: listMailboxes().filter(m => m.connected && !m.paused).map(m => m.id), ...(trackOpens !== undefined && { trackOpens }), ...(trackClicks !== undefined && { trackClicks }) },
+    email: { ...DEFAULT_EMAIL, ...LIST_EMAIL, mailboxes: listMailboxes().filter(m => m.connected && !m.paused && openTo(m, currentActor().by ?? FIRST_ID)).map(m => m.id), ...(trackOpens !== undefined && { trackOpens }), ...(trackClicks !== undefined && { trackClicks }) },
   }
 }
 function merged(before: WorkflowSettings, { email, sending, ...own }: SettingsPatch): WorkflowSettings {
   const look = email && { ...before.email, ...email }
   // Shares count from the moment they or the mailboxes were last changed.
-  if (look && (['mailboxes', 'mailboxTags', 'shares'] as const).some(k => !isDeepStrictEqual(before.email?.[k] ?? DEFAULT_EMAIL[k], look[k] ?? DEFAULT_EMAIL[k]))) look.sharesSince = Date.now()
+  if (look && (['mailboxes', 'mailboxTags', 'shares', 'sendAs'] as const).some(k => !isDeepStrictEqual(before.email?.[k] ?? DEFAULT_EMAIL[k], look[k] ?? DEFAULT_EMAIL[k]))) look.sharesSince = Date.now()
   return { ...before, ...own, ...(look && { email: look }), ...(sending !== undefined && { sending: sending && { ...DEFAULT_SENDING, timezone: getAccount().timezone, ...before.sending, ...sending } }) }
 }
 /** Shares only make sense when they name exactly the mailboxes it sends from and add up. */
 function assertShares({ email }: WorkflowSettings) {
-  if (!email?.shares) return
+  if (!email?.shares || sendsAs(email)) return
   const sum = Object.values(email.shares).reduce((n, x) => n + x, 0), picked = boxesOf(email, listMailboxes()), named = Object.keys(email.shares)
   if (sum !== 100) throw new AppError(`The shares add up to ${sum}, not to 100`)
   if (named.length !== picked.length || named.some(id => !picked.includes(id))) throw new AppError('Give every mailbox it sends from a share, and no other one')
 }
 
-export function createWorkflow(input: WorkflowInput): Workflow {
-  const settings = merged(input.list ? forAList() : DEFAULT_WORKFLOW_SETTINGS, input.settings ?? {})
+/** Somebody else's own mailbox or number is only for admins to use, unless its person opened it to all. "The assigned person" is for everybody: that is what it is for. */
+function assertOurs(now: Pick<Workflow, 'draft' | 'settings'>, was?: Pick<Workflow, 'draft' | 'settings'>) {
+  const me = acting()
+  if (!me || isAdmin(me)) return
+  const speakers = ({ draft, settings: { email } }: Pick<Workflow, 'draft' | 'settings'>) => { const out = email?.sendAs ? [email.sendAs] : []; eachStep(draft.steps, s => { if (s.type === 'send_sms' && s.config.sendAs) out.push(s.config.sendAs) }); return out.flatMap(as => (as.kind === 'member' ? [as.id] : as.kind === 'assigned' && typeof as.otherwise === 'object' ? [as.otherwise.id] : [])) }
+  const before = was ? speakers(was) : [], other = speakers(now).find(id => id !== me.id && !before.includes(id))
+  if (other) throw new AppError(`Only an admin can have it send as ${nameOf(other)}`, { status: 403, code: 'no_right' })
+  const all = listMailboxes(), box = now.settings.email?.mailboxes?.find(id => !was?.settings.email?.mailboxes?.includes(id) && all.some(m => m.id === id && !openTo(m, me.id)))
+  if (box) throw new AppError(`Only an admin can have it send from ${all.find(m => m.id === box)!.email}`, { status: 403, code: 'no_right' })
+}
+/** A list that starts an automation is everybody's, or the others would see it as missing and could not turn it on. */
+function openLists(graph: WorkflowGraph) {
+  const ids = graph.triggers.flatMap(t => (typeof t.config.smartListId === 'string' ? [t.config.smartListId] : []))
+  if (ids.length && db.update(smartLists).set({ memberId: null }).where(and(inArray(smartLists.id, ids), sql`${smartLists.memberId} is not null`)).run().changes) changed('lists')
+}
+
+/** `was`: what it is a copy of. It may send from wherever that one does. */
+export function createWorkflow(input: WorkflowInput, was?: Workflow): Workflow {
+  const settings = merged(input.list ? forAList() : DEFAULT_WORKFLOW_SETTINGS, input.settings ?? {}), draft = input.graph ?? { triggers: [], steps: [] }
   assertShares(settings)
-  const row = db.insert(workflows).values({ name: input.name, description: input.description, draft: input.graph ?? { triggers: [], steps: [] }, settings, wordingsOff: input.wordingsOff ?? [] }).returning().get()
+  assertOurs({ draft, settings }, was)
+  const row = db.insert(workflows).values({ memberId: currentActor().by, name: input.name, description: input.description, draft, settings, wordingsOff: input.wordingsOff ?? [] }).returning().get()
+  openLists(draft)
   changed('workflows', 'tags', 'mailboxes')
   return row
 }
 const rhythm = ({ sending: s }: WorkflowSettings) => (s ? JSON.stringify([s.windows, s.timezone, s.startDate, s.endDate]) : null)
 /** `graph` is the draft. Settings and switched-off wordings count at once, for everyone who is in it. */
-export function saveWorkflow(id: string, { graph, settings: change, list: _list, ...input }: Partial<WorkflowInput>): Workflow {
-  const before = getWorkflow(id), settings = change && merged(before.settings, change)
+export function saveWorkflow(id: string, { graph, settings: change, list: _list, openedAt, ...input }: Partial<WorkflowInput>): Workflow {
+  const before = getWorkflow(id), settings = change && merged(before.settings, change), { by } = currentActor(), now = Date.now()
+  if (graph && openedAt && by && before.editedId && before.editedId !== by && (before.editedAt ?? 0) > openedAt) {
+    const data: Stale = { by: nameOf(before.editedId), at: before.editedAt! }
+    throw new AppError(`${data.by} changed the steps a moment ago`, { status: 409, code: 'stale', data })
+  }
+  assertOurs({ draft: graph ?? before.draft, settings: settings ?? before.settings }, before)
   if (settings) {
     if (change.email && ['shares', 'mailboxes', 'mailboxTags'].some(k => k in change.email!)) assertShares(settings)
     if (before.settings.sending && !settings.sending && db.get<{ n: number }>(sql`select count(*) n from workflow_people p left join workflow_runs r on r.id = p.run_id where p.workflow_id = ${id} and ((p.run_id is null and p.left_out is null) or (r.status in ('active', 'waiting') and json_extract(r."trigger", '$.type') in ('manual', 'workflow')))`).n) throw new AppError('People are still in it, and their emails would all go out at once. Take them out first, or wait until they are through.')
   }
-  const patch = Object.fromEntries(Object.entries({ ...input, draft: graph, settings }).filter(([, v]) => v !== undefined))
+  const patch = Object.fromEntries(Object.entries({ ...input, draft: graph, settings, ...(graph && by && { editedId: by, editedAt: now, updatedAt: now }) }).filter(([, v]) => v !== undefined))
   if (Object.keys(patch).length) db.update(workflows).set(patch).where(eq(workflows.id, id)).run()
+  if (graph) openLists(graph)
   if (settings) {
     if (rhythm(settings) !== rhythm(before.settings)) rewait(id)
     if (settings.email?.sharesSince !== before.settings.email?.sharesSince) dealAgain(getWorkflow(id))
@@ -131,8 +161,8 @@ export function saveWorkflow(id: string, { graph, settings: change, list: _list,
   return getWorkflow(id)
 }
 export function duplicateWorkflow(id: string) {
-  const { name, description, draft, settings, wordingsOff } = getWorkflow(id)
-  return createWorkflow({ name: `${name} copy`.slice(0, 200), description, graph: draft, settings: { ...settings, sending: settings.sending && { ...settings.sending, startDate: null, endDate: null } }, wordingsOff })
+  const was = getWorkflow(id), { name, description, draft, settings, wordingsOff } = was
+  return createWorkflow({ name: `${name} copy`.slice(0, 200), description, graph: draft, settings: { ...settings, sending: settings.sending && { ...settings.sending, startDate: null, endDate: null } }, wordingsOff }, was)
 }
 
 /** How the reason starts when too many emails came back, and since when they count after the owner carried on anyway. */
@@ -143,7 +173,7 @@ export const BOUNCES = 'Too many emails came back', BOUNCES_FROM = 'campaign_bou
  */
 export type PublishInput = { practice?: boolean; people?: 'move' | 'stay'; finished?: boolean }
 export function publish(id: string, how: PublishInput = {}): Workflow {
-  const w = getWorkflow(id), who = db.get<{ all: number; made: number; runs: number }>(sql`select count(*) "all", coalesce(sum(c.sample), 0) made, (select count(*) from workflow_runs where workflow_id = ${id} and test = 0) runs from workflow_people p join contacts c on c.id = p.contact_id where p.workflow_id = ${id}`), real = !w.practice && who.runs > 0
+  const w = getWorkflow(id), who = db.get<{ all: number; made: number; runs: number }>(sql`select count(*) "all", coalesce(sum(c.sample), 0) made, (select count(*) from all_workflow_runs where workflow_id = ${id} and test = 0) runs from workflow_people p join contacts c on c.id = p.contact_id where p.workflow_id = ${id}`), real = !w.practice && who.runs > 0
   // Nobody made up can get a real email, so with only them on the list there is nothing but practice.
   const practice = how.practice ?? (w.practice || (!real && !!w.settings.sending && who.all > 0 && who.all === who.made))
   if (practice && real) throw new AppError('People already went through it for real. Make a copy to practice with')
@@ -159,7 +189,8 @@ export function publish(id: string, how: PublishInput = {}): Workflow {
     let { versionId } = w
     if (!isLive(w)) {
       const last = db.select({ n: sql<number>`coalesce(max(${workflowVersions.version}), 0)` }).from(workflowVersions).where(eq(workflowVersions.workflowId, id)).get()!.n
-      versionId = db.insert(workflowVersions).values({ workflowId: id, version: last + 1, graph: w.draft, settings: w.settings }).returning().get().id
+      newShares(id, w.versionId ? getVersion(w.versionId)?.graph : undefined, w.draft)
+      versionId = db.insert(workflowVersions).values({ workflowId: id, version: last + 1, graph: w.draft, settings: w.settings, memberId: currentActor().by }).returning().get().id
     }
     db.update(workflows).set({ status: 'published', versionId, practice, pausedReason: null, launchedAt: w.practice === practice ? w.launchedAt ?? Date.now() : Date.now(), ...(w.practice !== practice && { finishedAt: null }) }).where(eq(workflows.id, id)).run()
     if (how.people === 'move') moveAll(id, versionId!, !!how.finished)
@@ -171,13 +202,19 @@ export function publish(id: string, how: PublishInput = {}): Workflow {
   changed('workflows', 'workflow-runs')
   return getWorkflow(id)
 }
+/** Whoever's share was changed starts level with the others, or somebody who went from 50 percent to 10 got nobody for the next hundred. */
+function newShares(id: string, before: WorkflowGraph | undefined, now: WorkflowGraph) {
+  const listOf = (g: WorkflowGraph | undefined) => { const out = new Map<string, unknown>(); eachStep(g?.steps ?? [], s => { if (s.type === 'assign') out.set(s.id, s.config.to); else if (s.type === 'split') out.set(s.id, s.branches?.map(b => b.id)) }); return out }
+  const was = listOf(before), is = listOf(now)
+  for (const [step, to] of was) if (!isDeepStrictEqual(to, is.get(step))) db.delete(turns).where(eq(turns.listId, `${id}/${step}`)).run()
+}
 /** From practice to real: everyone starts over, and nobody pays for an answer the owner made up. */
 function forgetPractice(w: Workflow) {
-  for (const { contactId, outcome, email } of db.select({ contactId: contacts.id, email: contacts.email, outcome: workflowRuns.outcome }).from(workflowPeople).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).innerJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId)).where(and(eq(workflowPeople.workflowId, w.id), inArray(workflowRuns.outcome, ['unsubscribed', 'bounced']))).all()) {
+  withDeleted(() => { for (const { contactId, outcome, email } of db.select({ contactId: contacts.id, email: contacts.email, outcome: workflowRuns.outcome }).from(workflowPeople).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).innerJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId)).where(and(eq(workflowPeople.workflowId, w.id), inArray(workflowRuns.outcome, ['unsubscribed', 'bounced']))).all()) {
     db.delete(blocklist).where(and(eq(blocklist.value, email ?? ''), sql`${blocklist.reason} <> 'manual'`, sql`${blocklist.createdAt} >= ${w.launchedAt ?? 0}`)).run()
     if (outcome === 'bounced') db.update(contacts).set({ emailStatus: null }).where(eq(contacts.id, contactId)).run()
     else setDnd(contactId, { email: false }, 'Emails turned back on. It was only practice')
-  }
+  } })
   db.delete(workflowRuns).where(and(eq(workflowRuns.workflowId, w.id), eq(workflowRuns.test, false))).run()
   // A new id, because the labels of the practice run go by the old one.
   db.update(workflowPeople).set({ id: sql`lower(hex(randomblob(16)))`, runId: null, startedAt: null, leftOut: null, pausedAt: null, pausedReason: null, mailboxId: null, mailboxAt: null, awayUntil: null, firstEmailAt: null, lastEmailAt: null, firstAnswerAt: null, lastAnswerAt: null, interest: null, interestAt: null }).where(eq(workflowPeople.workflowId, w.id)).run()
@@ -188,7 +225,7 @@ export function pauseWorkflow(id: string, reason: string | null = null, news: { 
   const w = getWorkflow(id)
   if (w.status === 'published') {
     db.update(workflows).set({ status: 'paused', pausedReason: reason }).where(eq(workflows.id, id)).run()
-    if (reason) notify(news.title ?? `"${w.name}" was paused`, { body: news.body ?? `${reason}.`, link: `/workflows/${id}` })
+    if (reason) notify(news.title ?? `"${w.name}" was paused`, { body: news.body ?? `${reason}.`, link: `/workflows/${id}`, to: keepers(w) })
   }
   changed('workflows', 'workflow-runs')
   return getWorkflow(id)
@@ -205,6 +242,7 @@ export function deleteWorkflow(id: string) {
   stopRuns(r => r.workflowId === id, 'The automation was deleted')
   db.delete(workflows).where(eq(workflows.id, id)).run()
   removeSetting(dripKey(id))
+  db.delete(turns).where(sql`${turns.listId} like ${`${id}/%`}`).run()
   changed('workflows', 'workflow-runs', 'tags')
 }
 
@@ -216,7 +254,7 @@ export function deletedThings(g: WorkflowGraph): Problem[] {
   const paths = new Set([...contactFields(all), ...companyFields(all), ...opportunityFields(all)].map(f => f.path))
   const known: Partial<Record<ConfigField['input'], Set<string>>> = {
     tags: ids(tags), pipeline: ids(pipelines), stage: ids(pipelines.flatMap(p => p.stages)), calendar: ids(listCalendars()), workflow: ids(listWorkflows()), agent: ids(db.select({ id: agents.id }).from(agents).all()),
-    smart_list: ids(listSmartLists('contact')), files: ids(listFiles()), custom_value: new Set(listValues().map(v => v.key)), date_field: paths, fields: paths, field_values: paths, extract_fields: paths, call_results: ids(listResults().filter(r => !r.gone)),
+    smart_list: ids(asCrm(() => listSmartLists('contact'))), files: ids(listFiles()), custom_value: new Set(listValues().map(v => v.key)), date_field: paths, fields: paths, field_values: paths, extract_fields: paths, call_results: ids(listResults().filter(r => !r.gone)),
   }
   const check = (item: WorkflowTrigger | WorkflowStep, name: string, fields: ConfigField[], at: Pick<Problem, 'stepId' | 'triggerId'>) => {
     for (const f of fields) {

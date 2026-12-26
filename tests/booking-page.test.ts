@@ -31,6 +31,15 @@ describe('the booking page in the browser', () => {
     expect(p.links()).toEqual([])
     expect(p.text()).toContain('Google Meet')
   })
+  it('says where this one is, not where its type usually is', () => {
+    for (const [place, said] of [['12 Harbor Street', '12 Harbor Street'], ['Phone call', 'Phone call'], ['https://example.zoom.us/j/1', 'Online'], ['Google Meet', 'Google Meet'], [booked.place, 'Google Meet']]) {
+      const p = visit(data({ place: 'phone', booking: { ...booked, place } }))
+      expect(p.document.querySelector('.facts')!.textContent, place).toContain(said)
+      if (said !== 'Phone call') expect(p.document.body.querySelector('.facts')!.textContent, place).not.toContain('Phone call')
+    }
+    const nowhere = visit(data({ booking: { ...booked, place: '' } }))
+    expect([nowhere.document.querySelector('.facts')!.textContent, nowhere.text()].join()).not.toContain('Google Meet')
+  })
   it('starts moving at the day it is on now, not at the first open one', async () => {
     const p = visit(data({}), () => ({ slots: [1, 2, 8, 10, 11].map(d => at(d, 14)), from: 0, until: Number.MAX_SAFE_INTEGER }))
     await p.press('Move it')

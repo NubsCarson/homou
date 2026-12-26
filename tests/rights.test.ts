@@ -3,16 +3,13 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { app } from '../server/app.ts'
 import { sqlite } from '../server/db/index.ts'
 import { can, may, ruleFor, ruleOf, RULES } from '../server/lib/rights.ts'
-import { MEMBER_RIGHTS, RIGHTS, type Right } from '../shared/team.ts'
+import { LOOKING_RIGHTS, MEMBER_RIGHTS, RIGHTS, type Right } from '../shared/team.ts'
 
 type Person = Parameters<typeof may>[0]
 const person = (role: Person['role'], rights: Person['rights'] = {}, more: Partial<Person> = {}): Person => ({ id: role === 'owner' ? 'owner' : `some-${role}`, role, status: 'active', rights, ...more })
 const owner = person('owner'), admin = person('admin'), member = person('member'), all = Object.keys(RIGHTS) as Right[]
 
 const routes = [...new Set(app.routes.filter(r => r.method !== 'ALL' && r.path.startsWith('/api/')).map(r => `${r.method} ${r.path.slice(4)}`))]
-/** Planned for the team. */
-const COMING = `GET /me,PATCH /me,POST /me/password,POST /me/code,DELETE /me/code,GET /me/devices,DELETE /me/devices/:id,GET /team,POST /team,POST /team/:id/link,DELETE /team/:id/link,PATCH /team/:id,POST /team/:id/pause,POST /team/:id/resume,GET /team/:id/has,POST /team/:id/leave,POST /team/:id/back,POST /team/:id/look,DELETE /team/look,GET /team/log,PATCH /team/new-people,POST /assign/check,POST /assign,POST /assign/:id/undo,POST /contacts/:id/followers,DELETE /contacts/:id/followers/:memberId,GET /speaker,POST /in/password,POST /in/code,POST /in/link,POST /in/accept,POST /in/out`.split(',')
-const everyRoute = [...new Set([...routes, ...COMING])]
 
 // ---- The same once more: slow, one piece of the address after the other ----
 
@@ -39,23 +36,20 @@ const said = async (method: string, address: string) => JSON.parse(decodeURIComp
 
 const seeded = (seed: number) => { const next = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32 }; return (n: number) => Math.floor(next() * n) }
 
-// Until the migration for teams is there.
-beforeAll(() => { for (const [table, column] of [['mailboxes', 'member_id'], ['calendars', 'team']]) if (!(sqlite.pragma(`table_info(${table})`) as { name: string }[]).some(c => c.name === column)) sqlite.exec(`alter table ${table} add column ${column} text`) })
-
 describe('the list', () => {
   it('has a line for every route', () => {
-    expect(everyRoute.filter(r => !ruleOf(...(r.split(' ') as [string, string]))), 'Write down who may do this, in server/lib/rights.ts').toEqual([])
+    expect(routes.filter(r => !ruleOf(...(r.split(' ') as [string, string]))), 'Write down who may do this, in server/lib/rights.ts').toEqual([])
   })
   it('has no line that fits nothing', () => {
-    const used = new Set(everyRoute.map(slowRule))
+    const used = new Set(routes.map(slowRule))
     expect(RULES.filter(r => !used.has(r)).map(r => `${r.method} ${r.path}`)).toEqual([])
   })
   it('only names rights and marks there are', () => {
     for (const r of RULES) {
-      for (const right of r.rights) expect(['open', 'any', 'own', 'home', 'owner', 'admin', ...all], `${r.method} ${r.path}`).toContain(right)
-      expect([undefined, 'look', 'asks', 'raw'], `${r.method} ${r.path}`).toContain(r.mark)
+      for (const right of r.rights) expect(['open', 'any', 'own', 'ours', 'home', 'owner', 'admin', ...all], `${r.method} ${r.path}`).toContain(right)
+      expect([undefined, 'look', 'asks', 'raw', 'prove'], `${r.method} ${r.path}`).toContain(r.mark)
       // Only a POST can be mistaken for a change, or be one.
-      if (r.mark) expect(r.method, r.path).toBe('POST')
+      if (r.mark && r.mark !== 'prove') expect(r.method, r.path).toBe('POST')
     }
   })
   it('opens four things without signing in', () => {
@@ -98,7 +92,7 @@ describe('requests', () => {
     const dice = seeded(8), wrong: string[] = [], pick = <T>(list: readonly T[]) => list[dice(list.length)]
     const people = [owner, admin, member, ...Array.from({ length: 40 }, () => person(pick(['owner', 'admin', 'member', 'member', 'member'] as const), Object.fromEntries([...all, 'owner', 'admin', 'open', 'own', 'home'].filter(() => dice(2)).map(r => [r, !dice(2)])), { status: pick(['active', 'active', 'active', 'invited', 'paused', 'leaving', 'left'] as const) }))]
     /** Everything somebody has, written out. */
-    const has = (p: Person, way: 'home' | 'team') => new Set<string>(p.status !== 'active' ? [] : ['any', 'open', ...(way === 'home' ? ['home'] : []), ...(p.role === 'member' ? all.filter(r => (r in p.rights ? p.rights[r] : MEMBER_RIGHTS.includes(r))) : ['admin', ...all]), ...(p.role === 'owner' ? ['owner'] : [])])
+    const has = (p: Person, way: 'home' | 'team') => new Set<string>(p.status !== 'active' ? [] : ['any', 'open', ...(way === 'home' ? ['home'] : []), ...(p.role === 'member' ? all.filter(r => { const on = (x: Right) => (x in p.rights ? p.rights[x] : MEMBER_RIGHTS.includes(x)); return on(r) && (on('write') || LOOKING_RIGHTS.includes(r)) }) : ['admin', 'ours', ...all]), ...(p.role === 'owner' ? ['owner'] : [])])
     for (const route of routes) {
       const [method, path] = route.split(' '), rule = slowRule(route)!
       for (const way of ['home', 'team'] as const) {
@@ -129,9 +123,14 @@ describe('requests', () => {
 })
 
 describe('rights of a person', () => {
-  it('starts a member with four, and leaves the last word to the switch', () => {
-    expect(all.filter(r => can(member, r))).toEqual(['calls', 'ai', 'reports', 'give'])
+  it('starts a member with five, and leaves the last word to the switch', () => {
+    expect(all.filter(r => can(member, r))).toEqual(['write', 'calls', 'ai', 'reports', 'give'])
     for (const r of all) { expect(can({ role: 'member', rights: { [r]: true } }, r)).toBe(true); expect(can({ role: 'member', rights: { [r]: false } }, r)).toBe(false); for (const role of ['owner', 'admin'] as const) expect(can({ role, rights: { [r]: false } }, r)).toBe(true) }
+  })
+  it('takes everything that changes something away with the right to write', () => {
+    const looks = { role: 'member' as const, rights: { ...Object.fromEntries(all.map(r => [r, true])), write: false } }
+    expect(all.filter(r => can(looks, r))).toEqual(['ai', 'reports', 'export'])
+    expect(all.filter(r => can({ ...looks, role: 'admin' }, r))).toEqual(all)
   })
 })
 
@@ -146,10 +145,10 @@ describe('what is theirs', () => {
   const allowed = async (method: string, address: string) => { ask = c => Object.fromEntries([['kim', kim], ['sam', sam], ['member', member], ['admin', admin], ['owner', owner]].map(([n, p]) => [n, may(p as Person, ruleFor(c)!, 'team', c)])); const who = (await said(method, address)) as Record<string, boolean>; return Object.keys(who).filter(n => who[n]) }
   const google = (box: string) => `/calendars/google/${encodeURIComponent(`${box}/en.usa#holiday@group.v.calendar.google.com`)}`
   it.each([
-    ['PATCH', '/mailboxes/box-kim', ['kim', 'admin', 'owner']], ['POST', '/mailboxes/box-kim/check', ['kim', 'admin', 'owner']], ['DELETE', '/mailboxes/box-sam', ['sam', 'admin', 'owner']], ['PATCH', '/mailboxes/box-team', ['admin', 'owner']], ['PATCH', '/mailboxes/gone', ['admin', 'owner']],
-    ['PATCH', '/mailboxes/%62ox-kim', ['kim', 'admin', 'owner']], ['PATCH', '/mailboxes/box-kim%25', ['admin', 'owner']], ['PATCH', '/mailboxes/%E0%A4%A', ['admin', 'owner']],
+    ['PATCH', '/mailboxes/box-kim', ['kim']], ['POST', '/mailboxes/box-kim/check', ['kim']], ['DELETE', '/mailboxes/box-sam', ['sam']], ['PATCH', '/mailboxes/box-team', ['admin', 'owner']], ['PATCH', '/mailboxes/gone', ['admin', 'owner']],
+    ['PATCH', '/mailboxes/%62ox-kim', ['kim']], ['PATCH', '/mailboxes/box-kim%25', ['admin', 'owner']], ['PATCH', '/mailboxes/%E0%A4%A', ['admin', 'owner']],
     ['PATCH', '/calendars/cal-kim', ['kim', 'sam', 'admin', 'owner']], ['PATCH', '/calendars/cal-both', ['sam', 'admin', 'owner']], ['PATCH', '/calendars/cal-none', ['sam', 'admin', 'owner']], ['PATCH', '/calendars/cal-old', ['sam', 'admin', 'owner']],
-    ['DELETE', '/calendars/cal-kim', ['sam', 'admin', 'owner']], ['PATCH', '/calendars/cal-kim/reminders', ['sam', 'admin', 'owner']],
-    ['PATCH', google('box-kim'), ['kim', 'sam', 'admin', 'owner']], ['PATCH', google('box-team'), ['sam', 'admin', 'owner']],
+    ['DELETE', '/calendars/cal-kim', ['kim', 'sam', 'admin', 'owner']], ['DELETE', '/calendars/cal-both', ['sam', 'admin', 'owner']], ['PATCH', '/calendars/cal-kim/reminders', ['kim', 'sam', 'admin', 'owner']], ['PATCH', '/calendars/cal-old/reminders', ['sam', 'admin', 'owner']],
+    ['PATCH', google('box-kim'), ['kim']], ['PATCH', google('box-team'), ['admin', 'owner']],
   ])('%s %s', async (method, address, who) => { expect(await allowed(method, address)).toEqual(who) })
 })

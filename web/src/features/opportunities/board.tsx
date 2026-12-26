@@ -7,14 +7,21 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { cn } from '@/lib/utils'
 import { QuickAddDeal } from './add-deal'
 import { DealCard, type CardContext } from './deal-card'
+import { PersonAvatar } from '@/components/app/person'
+import { openAssign, useGive } from '@/features/records/assign'
 import { moveDeal, pickStatus, statusOf, useMoney, type StageView, type Status } from './deals'
 
 const GAP = 8, STEP = 30
 /** Where the dragged card would land. `index` counts the cards of that column without the dragged one. */
 type Spot = { stageId: string; index: number; top: number }
 type Drag = { deal: OpportunityView; from: number; height: number; width: number; keyboard: boolean }
+/** The column for what nobody has, when the columns are teammates. */
+export const NOBODY = 'nobody'
 type Props = {
+  /** The columns. With `people` each of them is a teammate, with their id. */
   stages: StageView[]
+  /** The columns are teammates, and a card that is dragged goes to somebody else. Its stage is in here, by id. */
+  people?: Map<string, StageView>
   deals: OpportunityView[]
   tasks: Map<string, TaskView>
   ctx: Omit<CardContext, 'stage'>
@@ -29,11 +36,12 @@ type Props = {
   openId: string | null
 }
 
-export function Board({ stages, deals, tasks, ctx, manual, adding, setAdding, onAdded, onOpen, openId }: Props) {
+export function Board({ stages, people, deals, tasks, ctx, manual, adding, setAdding, onAdded, onOpen, openId }: Props) {
   const [drag, setDrag] = useState<Drag | null>(null)
   const [spot, setSpot] = useState<Spot | null>(null)
+  const give = useGive(), columnOf = (o: OpportunityView) => (people ? o.assignedId ?? NOBODY : o.stageId)
   const lists = useRef(new Map<string, HTMLElement>())
-  const columns = useMemo(() => { const by = Map.groupBy(deals, o => o.stageId); return new Map(stages.map(s => [s.id, by.get(s.id) ?? []])) }, [stages, deals])
+  const columns = useMemo(() => { const by = Map.groupBy(deals, o => (people ? o.assignedId ?? NOBODY : o.stageId)); return new Map(stages.map(s => [s.id, by.get(s.id) ?? []])) }, [stages, deals, people])
   // The sensors keep the first functions they are given, so the latest values are read through a ref.
   const live = useRef({ drag, spot, columns, stages, manual })
   live.current = { drag, spot, columns, stages, manual }
@@ -82,12 +90,12 @@ export function Board({ stages, deals, tasks, ctx, manual, adding, setAdding, on
 
   const onDragStart = ({ active, activatorEvent }: DragStartEvent) => {
     const deal = active.data.current!.deal as OpportunityView
-    const from = columns.get(deal.stageId)!.findIndex(o => o.id === deal.id)
-    const el = [...lists.current.get(deal.stageId)!.children].find(c => (c as HTMLElement).dataset.deal === deal.id) as HTMLElement
+    const from = columns.get(columnOf(deal))!.findIndex(o => o.id === deal.id)
+    const el = [...lists.current.get(columnOf(deal))!.children].find(c => (c as HTMLElement).dataset.deal === deal.id) as HTMLElement
     const next: Drag = { deal, from, height: el.offsetHeight, width: el.offsetWidth, keyboard: activatorEvent instanceof KeyboardEvent }
     live.current.drag = next
     setDrag(next)
-    place({ stageId: deal.stageId, index: from, top: el.offsetTop })
+    place({ stageId: columnOf(deal), index: from, top: el.offsetTop })
   }
   const onDragMove = ({ active, over }: DragMoveEvent) => {
     const { drag, manual } = live.current
@@ -111,6 +119,7 @@ export function Board({ stages, deals, tasks, ctx, manual, adding, setAdding, on
     if (status && !drag.keyboard) return pickStatus(drag.deal, status)
     if (!spot) return
     const stage = stages.find(s => s.id === spot.stageId)!
+    if (people) { if (stage.id !== columnOf(drag.deal)) void give({ what: 'opportunities', ids: [drag.deal.id], name: drag.deal.name, about: drag.deal.contactName }, stage.id === NOBODY ? { kind: 'nobody' } : { kind: 'member', id: stage.id }); return }
     if (!manual) { if (stage.id !== drag.deal.stageId) moveDeal(drag.deal, stage); return }
     if (stage.id === drag.deal.stageId && spot.index === drag.from) return
     const others = columns.get(stage.id)!.filter(o => o.id !== drag.deal.id)
@@ -121,7 +130,7 @@ export function Board({ stages, deals, tasks, ctx, manual, adding, setAdding, on
   const say = (text: (s: { deal: string; stage: string; at: number; of: number }) => string) => () => {
     const { drag, spot, columns, stages } = live.current
     if (!drag || !spot) return undefined
-    return text({ deal: drag.deal.name, stage: stages.find(s => s.id === spot.stageId)!.name, at: spot.index + 1, of: columns.get(spot.stageId)!.length + (spot.stageId === drag.deal.stageId ? 0 : 1) })
+    return text({ deal: drag.deal.name, stage: stages.find(s => s.id === spot.stageId)!.name, at: spot.index + 1, of: columns.get(spot.stageId)!.length + (spot.stageId === columnOf(drag.deal) ? 0 : 1) })
   }
   const announcements: Announcements = {
     onDragStart: ({ active }) => `Picked up ${(active.data.current?.deal as OpportunityView).name}. Use the arrow keys to move it, Space to drop, Escape to cancel.`,
@@ -139,8 +148,8 @@ export function Board({ stages, deals, tasks, ctx, manual, adding, setAdding, on
       <div className="relative h-full">
         <div className="flex h-full snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto overflow-y-hidden px-4 pt-3 md:snap-none">
           {stages.map(stage => (
-            <Column key={stage.id} stage={stage} deals={columns.get(stage.id)!} tasks={tasks} ctx={ctx} manual={manual} adding={adding === stage.id} setAdding={setAdding} onAdded={tellAdded} onOpen={onOpen} openId={openId && columns.get(stage.id)!.some(o => o.id === openId) ? openId : null} setList={setList} dragging={!!drag}
-              from={drag?.deal.stageId === stage.id ? drag.from : -1} height={drag && (drag.deal.stageId === stage.id || spot?.stageId === stage.id) ? drag.height : 0}
+            <Column key={stage.id} stage={stage} people={people} deals={columns.get(stage.id)!} tasks={tasks} ctx={ctx} manual={manual} adding={adding === stage.id} setAdding={setAdding} onAdded={tellAdded} onOpen={onOpen} openId={openId && columns.get(stage.id)!.some(o => o.id === openId) ? openId : null} setList={setList} dragging={!!drag}
+              from={drag && columnOf(drag.deal) === stage.id ? drag.from : -1} height={drag && (columnOf(drag.deal) === stage.id || spot?.stageId === stage.id) ? drag.height : 0}
               drop={spot?.stageId === stage.id ? spot.index : -1} dropTop={spot?.stageId === stage.id ? spot.top : 0} />
           ))}
           <div className="w-1 shrink-0" />
@@ -148,7 +157,7 @@ export function Board({ stages, deals, tasks, ctx, manual, adding, setAdding, on
         {drag && !drag.keyboard && <DropStrip current={drag.deal.status} />}
       </div>
       <DragOverlay dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' }}>
-        {drag && <div style={{ width: drag.width }}><DealCard deal={drag.deal} task={tasks.get(drag.deal.id)} ctx={{ ...ctx, stage: stages.find(s => s.id === drag.deal.stageId)! }} className="cursor-grabbing shadow-lg ring-1 ring-brand/40" /></div>}
+        {drag && <div style={{ width: drag.width }}><DealCard deal={drag.deal} task={tasks.get(drag.deal.id)} ctx={{ ...ctx, stageOf: people, stage: stages.find(s => s.id === columnOf(drag.deal))! }} className="cursor-grabbing shadow-lg ring-1 ring-brand/40" /></div>}
       </DragOverlay>
     </DndContext>
   )
@@ -168,11 +177,11 @@ const detect: CollisionDetection = ({ droppableContainers, droppableRects, point
   return best ? [{ id: best.id }] : []
 }
 
-type ColumnProps = { stage: StageView; deals: OpportunityView[]; tasks: Map<string, TaskView>; ctx: Omit<CardContext, 'stage'>; manual: boolean; adding: boolean; setAdding: Props['setAdding']; onAdded: Props['onAdded']; onOpen: Props['onOpen']; openId: string | null; setList: (stageId: string, el: HTMLElement | null) => void; dragging: boolean; from: number; height: number; drop: number; dropTop: number }
-const Column = memo(function Column({ stage, deals, tasks, ctx, manual, adding, setAdding, onAdded, onOpen, openId, setList, dragging, from, height, drop, dropTop }: ColumnProps) {
+type ColumnProps = { stage: StageView; people?: Map<string, StageView>; deals: OpportunityView[]; tasks: Map<string, TaskView>; ctx: Omit<CardContext, 'stage'>; manual: boolean; adding: boolean; setAdding: Props['setAdding']; onAdded: Props['onAdded']; onOpen: Props['onOpen']; openId: string | null; setList: (stageId: string, el: HTMLElement | null) => void; dragging: boolean; from: number; height: number; drop: number; dropTop: number }
+const Column = memo(function Column({ stage, people, deals, tasks, ctx, manual, adding, setAdding, onAdded, onOpen, openId, setList, dragging, from, height, drop, dropTop }: ColumnProps) {
   const { setNodeRef } = useDroppable({ id: `stage:${stage.id}`, data: useMemo(() => ({ stageId: stage.id }), [stage.id]) })
   const money = useMoney()
-  const cardCtx = useMemo(() => ({ ...ctx, stage }), [ctx, stage])
+  const cardCtx = useMemo(() => ({ ...ctx, stage, stageOf: people }), [ctx, stage, people])
   const total = deals.reduce((n, o) => n + o.valueCents, 0)
   const lifted = height + GAP
   // A column can hold hundreds of cards. The ones further down are drawn when you scroll near them.
@@ -190,19 +199,19 @@ const Column = memo(function Column({ stage, deals, tasks, ctx, manual, adding, 
   // The drop target is inside the scrolling part, because that is how the board knows which column to scroll while a card is held near its edge.
   const listRef = useCallback((el: HTMLElement | null) => { setNodeRef(el); setList(stage.id, el) }, [setNodeRef, setList, stage.id])
   return (
-    <section aria-label={stage.name} className="flex h-full w-[82vw] shrink-0 snap-start flex-col sm:w-68">
+    <section aria-label={stage.name} className="flex h-full w-[82vw] shrink-0 snap-start flex-col sm:w-68 sm:grow">
       <header className="group/head flex h-9 shrink-0 items-center gap-2 px-1">
-        <span className="size-2 shrink-0 rounded-full" style={{ background: stage.color }} />
+        {people ? <PersonAvatar id={stage.id === NOBODY ? null : stage.id} /> : <span className="size-2 shrink-0 rounded-full" style={{ background: stage.color }} />}
         <h2 className="truncate text-[13px] font-medium" title={stage.name}>{stage.name}</h2>
         <span className="text-[13px] text-muted-foreground tabular-nums">{deals.length}</span>
         <Tooltip>
           <TooltipTrigger asChild><span className="ml-auto text-[13px] text-muted-foreground tabular-nums">{total > 0 && money.short(total)}</span></TooltipTrigger>
-          <TooltipContent>{money.full(Math.round(total * stage.probability / 100))} likely, at a {stage.probability}% chance to win</TooltipContent>
+          <TooltipContent>{people ? money.full(total) : `${money.full(Math.round(total * stage.probability / 100))} likely, at a ${stage.probability}% chance to win`}</TooltipContent>
         </Tooltip>
         <Button variant="ghost" size="icon-xs" aria-label={`Add to ${stage.name}`} className="text-muted-foreground" onClick={() => setAdding(adding ? null : stage.id)}><Plus className="size-4" /></Button>
       </header>
       <div ref={scroller} className={cn('min-h-0 flex-1 overflow-y-auto overscroll-y-contain rounded-t-lg bg-muted/50 p-2 transition-colors dark:bg-muted/30', dragging && 'pb-24', drop >= 0 && !manual && 'bg-brand-soft dark:bg-brand-soft')}>
-        {adding && <QuickAddDeal stageId={stage.id} onAdded={onAdded} onClose={() => setAdding(null)} />}
+        {adding && <QuickAddDeal {...(people ? { stageId: [...people.keys()][0], assignedId: stage.id === NOBODY ? null : stage.id } : { stageId: stage.id })} onAdded={onAdded} onClose={() => setAdding(null)} />}
         <div ref={listRef} className="relative space-y-2" style={{ paddingBottom: drop >= 0 && from < 0 && manual ? lifted : undefined }}>
           {manual && drop >= 0 && <div className="pointer-events-none absolute inset-x-0 top-0 rounded-lg border border-dashed border-brand/50 bg-brand-soft transition-transform duration-150" style={{ height, transform: `translateY(${dropTop}px)` }} />}
           {deals.slice(0, drawn).map((deal, i) => {
@@ -225,7 +234,7 @@ const Slot = memo(function Slot({ deal, task, ctx, shift, sliding, lifted, faded
   const card = useMemo(() => <DealCard deal={deal} task={task} ctx={ctx} className={cn('transition-colors group-hover/card:border-foreground/20', open && 'border-brand/60 bg-brand-soft group-hover/card:border-brand/60')} />, [deal, task, ctx, open])
   return (
     <div ref={ref} {...attributes} {...listeners} data-deal={deal.id} aria-label={`${deal.name}, ${deal.stageName}`} onClick={() => onOpen(deal.id)}
-      onKeyDown={e => { listeners?.onKeyDown?.(e); if (e.key === 'Enter' && !e.defaultPrevented && !sliding) onOpen(deal.id) }}
+      onKeyDown={e => { listeners?.onKeyDown?.(e); if (e.key === 'a' && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); openAssign(`card:${deal.id}`) } if (e.key === 'Enter' && !e.defaultPrevented && !sliding) onOpen(deal.id) }}
       className={cn('group/card cursor-pointer touch-manipulation rounded-lg outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/50', sliding && 'transition-transform duration-150 ease-out', lifted && (faded ? 'opacity-40' : 'opacity-0'))}
       style={shift ? { transform: `translateY(${shift}px)` } : undefined}>
       {card}

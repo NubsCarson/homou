@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm'
 import type { MessageView } from '../../shared/types.ts'
-import { db, messages } from '../db/index.ts'
+import { db, messages, withDeleted } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError, notConnected } from '../lib/errors.ts'
 import { formatPhone } from '../lib/phone.ts'
@@ -80,7 +80,7 @@ export const sameText = (row: Json, m: { toAddress: string | null; body: string 
 export const SKEW = 2 * 60_000
 async function findSent(s: PhoneState, message: MessageView, since: number) {
   const { messages: rows } = await twilio(s, 'GET', `${account(s)}/Messages.json?${new URLSearchParams({ From: message.fromAddress!, To: message.toAddress!, PageSize: '20' })}`)
-  const known = (sid: string) => db.select({ id: messages.id }).from(messages).where(eq(messages.providerId, sid)).get()
+  const known = (sid: string) => withDeleted(() => db.select({ id: messages.id }).from(messages).where(eq(messages.providerId, sid)).get())
   return (rows as Json[]).find(row => sameText(row, message) && createdAt(row) >= since - SKEW && !known(row.sid)) ?? null
 }
 

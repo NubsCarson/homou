@@ -35,12 +35,12 @@ import { type Brain, Broken, FakeModels, FAKES, GOOD_KEYS, LISTS, type FakeCompa
  */
 
 // Whoever runs these tests may be signed in to Claude Code. That is not looked at.
-vi.mock('../server/ai/models.ts', async original => ({ ...await original<typeof import('../server/ai/models.ts')>(), signedIn: async () => false }))
+vi.mock('../server/ai/models.ts', async original => ({ ...await original<typeof import('../server/ai/models.ts')>(), signedIn: async () => 'missing' }))
 
 const fakes = new FakeModels(), logged: string[] = []
 let n = 0
 const person = (name = 'Maya Chen') => createContact({ name, phone: `+1415778${String(1000 + ++n)}`, email: `a${++n}@example.com` })
-const req = (method: string, url: string, body?: unknown) => app.request(`http://localhost:4747/api${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, url: string, body?: unknown) => app.request(`http://localhost:4747/api${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 const link = (company: FakeCompany) => connectCompany(company, company === 'ollama' ? { mode: 'local' } : { mode: 'key', key: GOOD_KEYS[company] })
 const run = (id: string) => db.select().from(aiRuns).where(eq(aiRuns.id, id)).get() as AiRun
 const texts = (contactId?: string) => db.select().from(messages).where(and(eq(messages.direction, 'out'), contactId ? eq(messages.contactId, contactId) : undefined)).all().map(m => m.body)

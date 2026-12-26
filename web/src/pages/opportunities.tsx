@@ -7,15 +7,17 @@ import type { ConditionGroup, ListSort, OpportunityView, TaskView } from '@share
 import { hasWords } from '@shared/words'
 import { FilterMenu } from '@/components/app/filter-builder'
 import { EmptyState, Page } from '@/components/app/page'
+import { PersonFilter, usePeople } from '@/components/app/person'
 import { SearchInput } from '@/components/app/search-input'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { Board } from '@/features/opportunities/board'
+import { Board, NOBODY } from '@/features/opportunities/board'
 import { CARD_FIELDS, DEFAULT_CARD_FIELDS } from '@/features/opportunities/deal-card'
-import { DEFAULT_TABLE_COLUMNS, DealTable, sortDeals, TABLE_COLUMNS } from '@/features/opportunities/deal-table'
-import { STATUSES, useDeals, useMoney, type Status } from '@/features/opportunities/deals'
+import { ASSIGNED_COLUMN, DEFAULT_TABLE_COLUMNS, DealTable, sortDeals, TABLE_COLUMNS } from '@/features/opportunities/deal-table'
+import { STATUSES, useDeals, useMoney, type StageView, type Status } from '@/features/opportunities/deals'
+import { NothingHere, useMay, useWhoseHere } from '@/features/records/assign'
 import { useNewKey, usePageRecords, useSheet } from '@/features/records/sheets'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchParams } from '@/hooks/use-search-params'
@@ -35,13 +37,15 @@ const readFilters = (text: string | null): ConditionGroup | undefined => { try {
 
 export default function OpportunitiesPage() {
   const [params, setParams] = useSearchParams()
+  const { team, nameOf } = usePeople()
   const { data: pipelines, isPending: loadingPipelines, error: noPipelines, refetch: refetchPipelines } = usePipelines()
   const [savedPipeline, savePipeline, loadingPref] = usePref<string | null>('opportunities_pipeline', null)
   const [view, setView, loadingView] = usePref<'board' | 'table'>('opportunities_view', 'board')
   const [sort, setSort] = usePref('opportunities_sort', 'mine')
   const [tableSort, setTableSort] = usePref<ListSort>('opportunities_table_order', { by: '', dir: 'asc' })
   const [cardFields, setCardFields] = usePref('opportunities_card_fields', DEFAULT_CARD_FIELDS)
-  const [tableColumns, setTableColumns] = usePref('opportunities_table_columns', DEFAULT_TABLE_COLUMNS)
+  const [tableColumns, setTableColumns] = usePref('opportunities_table_columns', team.length ? ['assigned', ...DEFAULT_TABLE_COLUMNS] : DEFAULT_TABLE_COLUMNS)
+  const [grouped, setGrouped] = usePref<'stages' | 'people'>('opportunities_board_columns', 'stages'), may = useMay(), whose = useWhoseHere('opportunities', 'all')
   const [adding, setAdding] = useState<string | null>(null)
   const sheet = useSheet(), openSheet = sheet.open, open = useCallback((id: string) => openSheet('deal', id), [openSheet]), openId = sheet.kind === 'deal' ? sheet.id : null
   const money = useMoney(), mobile = useIsMobile()
@@ -60,10 +64,10 @@ export default function OpportunitiesPage() {
   const filterText = params.get('filters')
   const filters = useMemo(() => readFilters(filterText), [filterText])
   const complete = useMemo(() => filters && { ...filters, conditions: filters.conditions.filter(c => ['is_empty', 'is_not_empty', 'is_true', 'is_false'].includes(c.op) || (Array.isArray(c.value) ? c.value.length : c.value != null && c.value !== '')) }, [filters])
-  const { rows, error, refetch } = useDeals({ pipelineId: pipeline?.id, status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined })
+  const { rows, error, refetch } = useDeals({ pipelineId: pipeline?.id, status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, ...(whose.who && { who: whose.who }) })
   // Home and Reports count every pipeline together, so this screen says how many more there are outside the one it shows.
   const { data: perPipeline } = useQuery({
-    queryKey: ['opportunities', 'per-pipeline', status, complete], queryFn: () => api.post<Record<string, number>>('/opportunities/counts', { status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined }), placeholderData: keepPreviousData,
+    queryKey: ['opportunities', 'per-pipeline', status, complete, whose.who], queryFn: () => api.post<Record<string, number>>('/opportunities/counts', { status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, who: whose.who }), placeholderData: keepPreviousData,
   })
   const elsewhere = Object.entries(perPipeline ?? {}).reduce((n, [id, count]) => (id === pipeline?.id ? n : n + count), 0)
   const deals = useMemo(() => {
@@ -72,12 +76,19 @@ export default function OpportunitiesPage() {
     // The table has its own sorting. Until a column is chosen it reads like the board, stage by stage.
     const order = view === 'table' ? (a: OpportunityView, b: OpportunityView) => stageAt.get(a.stageId)! - stageAt.get(b.stageId)! || compare.mine(a, b) : compare[sort] ?? compare.mine
     const found = rows?.filter(o => !needle || hasWords(`${o.name} ${o.contactName ?? ''} ${o.companyName ?? ''}`, needle)).sort(order)
-    return found && view === 'table' ? sortDeals(found, pipeline?.stages ?? [], tableSort) : found
-  }, [rows, search, sort, view, pipeline, tableSort])
+    return found && view === 'table' ? sortDeals(found, pipeline?.stages ?? [], tableSort, nameOf) : found
+  }, [rows, search, sort, view, pipeline, tableSort, team])
+  // With "Columns: Teammates" each of them who has something here is a column, after what nobody has.
+  const people = useMemo(() => {
+    if (grouped !== 'people' || !team.length || !pipeline || !deals) return undefined
+    const has = new Set(deals.map(o => o.assignedId)), column = (id: string, name: string, position: number): StageView => ({ id, name, color: '', probability: 0, position, pipelineId: pipeline.id, staleDays: null })
+    return [column(NOBODY, 'Unassigned', 0), ...team.filter(p => has.has(p.id)).map((p, i) => column(p.id, i || p.id !== team[0].id ? p.name : 'You', i + 1))]
+  }, [grouped, team, pipeline, deals])
+  const stageOf = useMemo(() => new Map(pipeline?.stages.map(s => [s.id, s])), [pipeline])
   // The arrows in the sheet go down a column, then on to the next one.
-  const inOrder = useMemo(() => { const at = new Map(pipeline?.stages.map((s, i) => [s.id, i])); return (view === 'table' ? deals : deals?.toSorted((a, b) => at.get(a.stageId)! - at.get(b.stageId)!))?.map(o => o.id) ?? NONE }, [deals, view, pipeline])
+  const inOrder = useMemo(() => { const at = new Map((people ?? pipeline?.stages)?.map((s, i) => [s.id, i])), of = (o: OpportunityView) => at.get(people ? o.assignedId ?? NOBODY : o.stageId) ?? 0; return (view === 'table' ? deals : deals?.toSorted((a, b) => of(a) - of(b)))?.map(o => o.id) ?? NONE }, [deals, view, pipeline, people])
   usePageRecords('deal', inOrder)
-  const addDeal = (stageId = pipeline?.stages[0]?.id) => sheet.add('deal', { stageId })
+  const addDeal = (stageId = pipeline?.stages[0]?.id) => sheet.add('deal', { stageId, ...(whose.person && { assignedId: whose.person }) })
   useNewKey(() => addDeal())
 
   const { data: customFields } = useFields()
@@ -89,7 +100,7 @@ export default function OpportunitiesPage() {
   const sources = useFieldSources()
   const filterFields = opportunityFields(sources).filter(f => f.path !== 'opportunity.pipeline_id' && f.path !== 'opportunity.status').map(f => (f.path === 'opportunity.stage_id' && pipeline ? { ...f, options: pipeline.stages.map(s => ({ value: s.id, label: s.name })) } : f))
 
-  const fields = view === 'board' ? { all: [...CARD_FIELDS, ...dealFields.map(f => ({ key: `custom.${f.key}`, label: f.name }))], on: cardFields, save: setCardFields } : { all: TABLE_COLUMNS, on: tableColumns, save: setTableColumns }
+  const fields = view === 'board' ? { all: [...CARD_FIELDS, ...dealFields.map(f => ({ key: `custom.${f.key}`, label: f.name }))], on: cardFields, save: setCardFields } : { all: team.length ? [ASSIGNED_COLUMN, ...TABLE_COLUMNS] : TABLE_COLUMNS, on: tableColumns, save: setTableColumns }
   const total = deals?.reduce((n, o) => n + o.valueCents, 0) ?? 0
   const narrowed = !!search || !!complete?.conditions.length || status !== 'open'
   const clear = () => { setSearch(''); set({ q: null, filters: null, status: null }) }
@@ -118,6 +129,13 @@ export default function OpportunitiesPage() {
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button variant="ghost" size="sm" className="font-normal text-muted-foreground" aria-label="Show"><SlidersHorizontal /><span className="hidden sm:inline">Show</span></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="max-h-96">
+          {view === 'board' && team.length > 0 && (
+            <>
+              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Columns</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={grouped} onValueChange={v => setGrouped(v as typeof grouped)}><DropdownMenuRadioItem value="stages">Stages</DropdownMenuRadioItem><DropdownMenuRadioItem value="people">Teammates</DropdownMenuRadioItem></DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+            </>
+          )}
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{view === 'board' ? 'On each card' : 'Columns'}</DropdownMenuLabel>
           {fields.all.map(f => <DropdownMenuCheckboxItem key={f.key} checked={fields.on.includes(f.key)} onSelect={e => e.preventDefault()} onCheckedChange={on => fields.save(on ? [...fields.on, f.key] : fields.on.filter(k => k !== f.key))}>{f.label}</DropdownMenuCheckboxItem>)}
         </DropdownMenuContent>
@@ -128,15 +146,14 @@ export default function OpportunitiesPage() {
   )
 
   return (
-    <Page flush toolbar={toolbar}
+    <Page flush toolbar={toolbar} whose={<PersonFilter value={whose.value} onChange={whose.setValue} />}
       title={(
         <DropdownMenu>
           <DropdownMenuTrigger asChild><button type="button" aria-label={`Pipeline: ${pipeline?.name ?? ''}. Switch`} className="group flex items-center gap-1 rounded-md py-1 outline-none focus-visible:underline"><span className="max-w-[38vw] truncate sm:max-w-80">{pipeline?.name ?? 'Opportunities'}</span><ChevronDown className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground" /></button></DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="min-w-52">
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Pipelines</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={pipeline?.id ?? ''} onValueChange={switchTo}>{pipelines?.map(p => <DropdownMenuRadioItem key={p.id} value={p.id}>{p.name}{!!perPipeline?.[p.id] && <span className="ml-auto text-muted-foreground tabular-nums">{perPipeline[p.id]}</span>}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem asChild><Link to="/settings/pipelines"><Settings2 />Edit pipelines</Link></DropdownMenuItem>
+            {may('setup') && <><DropdownMenuSeparator /><DropdownMenuItem asChild><Link to="/settings/pipelines"><Settings2 />Edit pipelines</Link></DropdownMenuItem></>}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -146,18 +163,20 @@ export default function OpportunitiesPage() {
             <ToggleGroupItem value="board" aria-label="Board" title="Board" className="px-2"><KanbanSquare /></ToggleGroupItem>
             <ToggleGroupItem value="table" aria-label="Table" title="Table" className="px-2"><Table2 /></ToggleGroupItem>
           </ToggleGroup>
-          <Button size="sm" title="Add opportunity (N)" onClick={() => addDeal()}><Plus /><span>Add<span className="hidden sm:inline"> opportunity</span></span></Button>
+            {may('write') && (pipeline || !ready || may('setup')) && <Button size="sm" title="Add opportunity (N)" onClick={() => addDeal()}><Plus /><span className="@max-[25rem]:sr-only">Add opportunity</span></Button>}
         </>
       )}>
       {error || noPipelines ? <EmptyState icon={KanbanSquare} title="Opportunities did not load" description={(error ?? noPipelines)!.message}><Button variant="outline" onClick={() => void (noPipelines ? refetchPipelines() : refetch())}>Try again</Button></EmptyState>
-        : ready && !pipeline ? <EmptyState icon={KanbanSquare} title="No pipeline yet" description="A pipeline is the list of stages an opportunity moves through."><Button variant="outline" asChild><Link to="/settings/pipelines">Set up a pipeline</Link></Button></EmptyState>
+        : ready && !pipeline ? !may('setup') ? <EmptyState icon={KanbanSquare} title="No pipeline for you yet" description="An admin decides who sees which one. Ask them to add you." />
+          : <EmptyState icon={KanbanSquare} title="No pipeline yet" description="A pipeline is the list of stages an opportunity moves through."><Button variant="outline" asChild><Link to="/settings/pipelines">Set up a pipeline</Link></Button></EmptyState>
         : !deals || !pipeline ? <BoardSkeleton />
         : !deals.length && narrowed ? <EmptyState icon={Search} title="Nothing matches" description={elsewhere && !search ? `Nothing in ${pipeline.name}, but ${elsewhere} in other pipelines. Pick another one at the top left.` : 'No opportunities in this pipeline fit the search, status and filters.'}><Button variant="outline" onClick={clear}>Clear all</Button></EmptyState>
+        : !deals.length && whose.who ? <NothingHere icon={KanbanSquare} what="opportunities" whose={whose} />
         : view === 'table' ? (deals.length ? <DealTable place={`${pipeline.id} ${status} ${filterText} ${search}`} deals={deals} stages={pipeline.stages} columns={tableColumns} sort={tableSort} onSort={setTableSort} onOpen={open} openId={openId} compact={mobile} /> : <EmptyState icon={KanbanSquare} title="No open opportunities" description="Add one for anyone who might buy, then move it along as you talk."><Button variant="outline" onClick={() => addDeal()}><Plus />Add opportunity</Button></EmptyState>)
-        : <Board key={pipeline.id} onAdded={() => { if (narrowed) clear() }} stages={pipeline.stages} deals={deals} tasks={tasks} ctx={ctx} manual={sort === 'mine'} adding={adding} setAdding={setAdding} onOpen={open} openId={openId} />}
+        : <Board key={`${pipeline.id} ${!!people}`} onAdded={() => { if (narrowed) clear() }} stages={people ?? pipeline.stages} people={people && stageOf} deals={deals} tasks={tasks} ctx={ctx} manual={sort === 'mine' && !people} adding={adding} setAdding={setAdding} onOpen={open} openId={openId} />}
     </Page>
   )
 }
 function BoardSkeleton() {
-  return <div className="flex gap-3 overflow-hidden px-4 pt-3">{[3, 2, 4, 1].map((n, i) => <div key={i} className="w-68 shrink-0 space-y-2"><Skeleton className="mb-3 h-5 w-32" />{Array.from({ length: n }, (_, k) => <Skeleton key={k} className="h-24" />)}</div>)}</div>
+  return <div className="flex gap-3 overflow-hidden px-4 pt-3">{[3, 2, 4, 1].map((n, i) => <div key={i} className="w-68 shrink-0 grow space-y-2"><Skeleton className="mb-3 h-5 w-32" />{Array.from({ length: n }, (_, k) => <Skeleton key={k} className="h-24" />)}</div>)}</div>
 }

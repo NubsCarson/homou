@@ -1,33 +1,35 @@
 import { createHash } from 'node:crypto'
 import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
-import { DEFAULT_EMAIL, type EmailPreview, type Wording } from '../../shared/campaigns.ts'
+import { DEFAULT_EMAIL, sendsAs, type EmailPreview, type Wording } from '../../shared/campaigns.ts'
 import type { ContactView, EmailSettings, MessageView, Workflow, WorkflowGraph, WorkflowRun, WorkflowStep } from '../../shared/types.ts'
 import { isLink } from '../../shared/needs.ts'
 import { emailsBefore, emailSteps, onlyEmailsAhead, outputsBefore, startsWithEmail, threadOf, wordingsOf } from '../../shared/workflows.ts'
 import { requestApproval } from '../ai/approvals.ts'
 import { db, emailSends, files, messages, workflowPeople, workflowRuns } from '../db/index.ts'
-import { runAs } from '../lib/bus.ts'
+import { asSeen, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { senderOf, WAITING } from '../providers/google.ts'
 import { emailProvider } from '../providers/index.ts'
 import { findAppointment } from '../services/calendars.ts'
-import { findByAddress, findContact } from '../services/contacts.ts'
+import { everybodyAt, findContact } from '../services/contacts.ts'
 import { buildContext, inWords } from '../services/context.ts'
 import { optOut } from '../services/email-dress.ts'
 import { forgetUnsent } from '../services/email-log.ts'
 import { isBlank, tagsIn, write, type Reader, type Written } from '../services/email-text.ts'
 import { getFile, onItsWay } from '../services/files.ts'
 import { listMailboxes, restMailbox } from '../services/mailboxes.ts'
+import { alone, nameOf } from '../services/members.ts'
 import { deliver, retryMessage, sendMessage } from '../services/messages.ts'
 import { blockedAs, BLOCKED } from '../services/never-email.ts'
 import { canSendNow, companyFull, plainText, resting } from '../services/protection.ts'
 import { getAccount } from '../lib/settings.ts'
-import { boxFor, dealTo, listSenders, switchedOff } from './boxes.ts'
+import { boxFor, dealTo, listSenders, switchedOff, theirBox } from './boxes.ts'
 import { locate } from './graph.ts'
 import { addressNo, companyKeys, gate, HOLE, isAddress, tagInWords, takesMail } from './people.ts'
 import { HOUR, isOpen, MINUTE, pickWording, startOfDay, usable } from './plan.ts'
 import { alertOnce, findPerson, getWorkflow, setPerson } from './runs.ts'
-import { aboutNothing, aboutVisit, afterApproval, assertFilled, assertUnderCap, attached, firstName, goesLater, LATER, notThere, outOfHours, plain, resumed, short, skip, text, untilSetUp, waitsFor, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
+import { aboutNothing, aboutVisit, afterApproval, asks, assertFilled, assertUnderCap, attached, firstName, goesLater, LATER, notThere, outOfHours, plain, resumed, short, skip, text, untilSetUp, waitsFor, waitsForLink, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
+import { keepers, yesOf } from './team.ts'
 import { sayWhen } from './time.ts'
 
 // ---- What it says ----
@@ -38,10 +40,11 @@ export function messageId(runId: string, stepId: string, laps = 0) {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`
 }
 export const lookOf = (w: Pick<Workflow, 'settings'>): EmailSettings => ({ ...DEFAULT_EMAIL, ...w.settings.email })
-/** "You" in an email is whoever the mailbox belongs to. */
-function readerOf(ctx: Record<string, any>, vars: Record<string, string>, mailboxId?: string, email?: string): Reader {
-  const { name } = mailboxId ? senderOf(mailboxId) : { name: '' }, said = inWords(ctx)
-  return { ctx: { ...said, user: { ...said.user, ...(name && { name, first_name: name.split(' ')[0] }), ...(email?.includes('@') && { email }) } }, vars }
+/** "You" in an email is whoever the mailbox belongs to. `memberId`: it goes out as this teammate. */
+function readerOf(ctx: Record<string, any>, vars: Record<string, string>, mailboxId?: string, email?: string, memberId?: string | null): Reader {
+  const who = memberId ? buildContext({}, memberId).user : null, said = inWords(ctx)
+  const name: string = who ? listMailboxes().find(m => m.id === mailboxId)?.name.trim() || who.name : mailboxId ? senderOf(mailboxId).name : ''
+  return { ctx: { ...said, user: { ...said.user, ...who, ...(name && { name, first_name: name.split(' ')[0] }), ...(email?.includes('@') && { email }) } }, vars }
 }
 const seedOf = (stepId: string, contactId: string) => `${contactId}:${stepId}`
 const replyTo = (subject: string) => `Re: ${subject.replace(/^(\s*re\s*:)+\s*/i, '')}`
@@ -84,7 +87,7 @@ function heardAlready(c: Visit): Outcome | null {
 /** Copies that may go out: nobody who asked for no emails or is on the never-email list. A mistyped one is left out, because the person it is for did nothing wrong. */
 export function copies(c: Visit, contact: ContactView, ...lists: (string[] | string | undefined)[]) {
   const all = [...new Set(lists.flat().flatMap(l => (l ?? '').split(',')).map(a => a.trim()).filter(Boolean))], bare = (a: string) => (/<([^<>]+)>/.exec(a)?.[1] ?? a).trim().toLowerCase()
-  return all.filter(a => { const address = bare(a), who = findByAddress({ email: address }); return isAddress(address) && address !== contact.email && !blockedAs(address) && !(who && (who.dnd.all || who.dnd.email)) }).join(', ') || undefined
+  return all.filter(a => { const address = bare(a); return isAddress(address) && address !== contact.email && !blockedAs(address) && !everybodyAt({ email: address }).some(who => who.dnd.all || who.dnd.email) }).join(', ') || undefined
 }
 /** The next email of an automation: as a new one or as an answer to the last, from whichever mailbox the person belongs to, now or when it is their turn. */
 export async function emailStep(visit: Visit): Promise<Plan> {
@@ -98,6 +101,9 @@ export async function emailStep(visit: Visit): Promise<Plan> {
   if (over) return over
   const no = addressNo(contact, waits ? w.settings.sending : null, c.practice) ?? (box && !c.practice && !contact.sample && await takesMail(contact.email!) === false ? `Nothing takes email at ${contact.email!.split('@')[1]}` : null)
   if (no) return c.test ? skip(no.toLowerCase()) : cannot(c, no, no === BLOCKED.bounced ? 'bounced' : 'stopped')
+  // As a person of the team. Whoever got an email from one of them keeps hearing from that one.
+  const known = c.test ? undefined : findPerson(w.id, contact.id), as = known?.firstEmailAt && known.mailboxId ? null : theirBox(w, contact.id)
+  if (as && 'skip' in as) return skip(as.skip)
   if (waits) {
     if (!box) return inLine(c)
     const refused = refusedNow(c, contact)
@@ -115,7 +121,9 @@ export async function emailStep(visit: Visit): Promise<Plan> {
   if (thread === 'reply' && !c.test && !earlier) return skip('there is no earlier email to answer')
   // Their email is answered from the mailbox they wrote to.
   const from = box ?? (c.test || theirs ? undefined : boxFor(w, contact.id, contact.sample || c.practice))
+  if (from && 'skip' in from) return skip(from.skip)
   if (from && 'wait' in from) return heldBy(c, from.wait)
+  const memberId = !sendsAs(look) || theirs ? null : as ? as.memberId : listMailboxes().find(m => m.id === from?.id)?.memberId, note = as?.why && !c.test && from?.id ? `. ${as.why[0].toUpperCase()}${as.why.slice(1)}, so it went out from ${listMailboxes().find(m => m.id === from.id)?.email ?? 'the usual mailbox'}` : ''
   const off = theirs && !box && !c.practice && !contact.sample ? switchedOff(contact.id) : null
   if (off) return heldBy(c, off)
   const before = c.test ? null : writtenBefore(c, texts, box)
@@ -129,9 +137,9 @@ export async function emailStep(visit: Visit): Promise<Plan> {
   const wording = (before && 'wordingId' in before && able.find(x => x.id === before.wordingId)) || pickWording(step.id, able, c.test ? 0 : sent)!
   assertFilled(c, wording.subject, wording.html)
   // What a reply has for a subject is not used, so a tag in there that is blank does no harm.
-  const mail = write(thread === 'reply' ? { ...wording, subject: '' } : wording, readerOf(c.ctx, c.ctx.lead, from?.id, box?.email), seedOf(step.id, contact.id)), missing = mail.missing.filter(tag => !c.practice || !isLink(tag)), empty = !mail.text && !/<img/i.test(mail.html)
+  const mail = write(thread === 'reply' ? { ...wording, subject: '' } : wording, readerOf(c.ctx, c.ctx.lead, from?.id, box?.email, memberId), seedOf(step.id, contact.id)), missing = mail.missing.filter(tag => !c.practice || !isLink(tag)), empty = !mail.text && !/<img/i.test(mail.html)
   // In practice a link of yours that is not there yet stays blank, so the rest can be tried.
-  const later = waitsFor(c, missing)
+  const later = waitsFor(c, missing) ?? waitsForLink(c, [wording.subject, wording.html])
   if (later) return later
   const subject = thread === 'reply' ? replyTo(earlier?.subject ?? subjectBefore(c) ?? '') : mail.subject
   if (waits && (missing.length || empty || !subject)) {
@@ -149,12 +157,12 @@ export async function emailStep(visit: Visit): Promise<Plan> {
     threadId: thread === 'new' ? '' : earlier?.threadId ?? undefined, origin: { variantId: wording.id, paced: waits, tracksOpens: look.trackOpens, tracksClicks: look.trackClicks },
   }
   if (config.approve && !c.practice) return {
-    would: `ask you before sending this email: ${shown}`, output,
-    act: () => ({ until: null, what: `for your yes before sending: ${short(shown)}`, state: { approvalId: requestApproval({ tool: 'send_email', args, title: `Email ${contact.name}: ${short(subject)}`, contactId: contact.id }).id } }),
+    would: `ask ${alone() ? 'you' : nameOf(asks(c)!)} before sending this email: ${shown}`, output,
+    act: () => { const asked = requestApproval({ askedId: asks(c), tool: 'send_email', args, title: `Email ${contact.name}: ${short(subject)}`, contactId: contact.id }); return { until: null, what: `for ${yesOf(asked.askedId)} before sending: ${short(shown)}`, state: { approvalId: asked.id, askedId: asked.askedId } } },
   }
   return {
     would: `send this email: ${shown}`, output, plays: true, id: messageId(run.id, step.id, c.vars.laps), again: true,
-    send: id => goOut(c, shown, output, () => (old ? old.send() : sendMessage({ id, channel: 'email', practice: c.practice, ...args }))),
+    send: id => goOut(c, shown, note, output, () => (old ? old.send() : sendMessage({ id, channel: 'email', practice: c.practice, ...args }))),
   }
 }
 const THEIR_SUBJECT = '[the subject of their email]'
@@ -176,7 +184,7 @@ function refusedNow(c: Visit, contact: ContactView): Outcome | Hold | null {
 }
 /** The mailbox they know cannot send. They wait for it, because an answer to another one would look odd. */
 export function heldBy(c: Visit, box: string): Hold {
-  alertOnce(`box:${c.w.id}:${box}`, 24 * HOUR, `"${c.w.name}" waits for ${box}`, { body: 'People who got an email from there hear from it again. Put it right under Mailboxes, or let them go on from another one in the settings of the automation.', link: `/workflows/${c.w.id}?tab=settings` })
+  alertOnce(`box:${c.w.id}:${box}`, 24 * HOUR, `"${c.w.name}" waits for ${box}`, { body: 'People who got an email from there hear from it again. Put it right under Mailboxes, or let them go on from another one in the settings of the automation.', link: `/workflows/${c.w.id}?tab=settings`, to: [...keepers(c.w), ...listMailboxes().filter(m => m.memberId && box.startsWith(`${m.email},`)).map(m => m.memberId!)] })
   const until = c.now + 15 * MINUTE
   return { until, what: `for ${box}. Trying again ${sayWhen(until)}`, state: { ...c.state, label: undefined, box } }
 }
@@ -219,7 +227,7 @@ const tries = new Map<string, number>()
 export const forgetTries = (runId: string) => { tries.delete(runId) }
 const TOO_MANY = /too many emails/i, GMAIL_OFF = /turned off in your Google project/i, REFUSED = /did not accept one of the email addresses|is not an email address/i, MAILBOX_OFF = /not connected|connection dropped|did not answer/i
 
-async function goOut(c: Visit, shown: string, output: Record<string, unknown>, send: () => Promise<MessageView>): Promise<Outcome | Hold> {
+async function goOut(c: Visit, shown: string, note: string, output: Record<string, unknown>, send: () => Promise<MessageView>): Promise<Outcome | Hold> {
   const { run, turn } = c, contactId = run.contactId!
   if (!turn && !c.practice) assertUnderCap(contactId, firstName(c))
   if (turn) { const person = findPerson(c.w.id, contactId)!; if (person.mailboxId !== turn.box.id) setPerson(person.id, { mailboxId: turn.box.id, mailboxAt: Date.now() }) }
@@ -234,7 +242,7 @@ async function goOut(c: Visit, shown: string, output: Record<string, unknown>, s
   if (m && m.status !== 'failed') {
     tries.delete(run.id)
     turn?.done('sent')
-    return { detail: `Sent email: ${shown}${m.simulated ? ' (practice, not really sent)' : ''}`, output, vars: { sentAt: m.createdAt } }
+    return { detail: `Sent email: ${shown}${m.simulated ? ' (practice, not really sent)' : ''}${note}`, output, vars: { sentAt: m.createdAt } }
   }
   error ||= m?.error ?? ''
   if (turn) return putBack(c, error, messageId(run.id, c.step.id, c.vars.laps))
@@ -254,7 +262,8 @@ function putBack(c: Visit, error: string, id: string): Outcome | Hold {
     if (TOO_MANY.test(error)) restMailbox(turn.box.id)
     else resting.set(turn.box.id, Date.now() + (refused ? 2 * HOUR : 10 * MINUTE))
     // With set shares they are its people, whatever happens. Otherwise someone new goes to whoever is free.
-    if (person && !w.settings.email?.shares && (!person.lastEmailAt || person.lastEmailAt < run.createdAt)) setPerson(person.id, { mailboxId: null, mailboxAt: null })
+    // The same when it goes out as a person of the team: nobody else ever takes theirs.
+    if (person && !w.settings.email?.shares && !sendsAs(w.settings.email) && (!person.lastEmailAt || person.lastEmailAt < run.createdAt)) setPerson(person.id, { mailboxId: null, mailboxAt: null })
     turn.done('enough')
     return line(c, Date.now(), `because ${turn.box.email} could not send. ${error}`)
   }
@@ -274,13 +283,14 @@ function draft(workflowId: string, { stepId, wordingId, personId, mailboxId }: E
   const w = getWorkflow(workflowId), step = emailSteps(w.draft).find(e => e.step.id === stepId)?.step, wording = step && wordingsOf(step).find(x => x.id === wordingId)
   if (!wording) throw notFound('Email')
   const stillIn = sql`((${workflowPeople.runId} is null and ${workflowPeople.leftOut} is null) or ${workflowRuns.status} in ('active', 'waiting'))`
-  const person = db.select({ p: workflowPeople, run: workflowRuns }).from(workflowPeople).leftJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId))
-    .where(and(eq(workflowPeople.workflowId, w.id), personId ? eq(workflowPeople.id, personId) : stillIn)).orderBy(workflowPeople.createdAt, sql`${workflowPeople}.rowid`).limit(1).get()
-  const senders = [...listSenders(w).values()], box = senders.find(s => s.id === (mailboxId ?? person?.p.mailboxId)) ?? senders.find(s => s.chosen && !s.why) ?? senders.find(s => s.chosen) ?? senders.find(s => s.id === 'main') ?? senders[0]
+  // Also for a test email, which goes to whatever address somebody types in.
+  const person = asSeen(() => db.select({ p: workflowPeople, run: workflowRuns }).from(workflowPeople).leftJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId))
+    .where(and(eq(workflowPeople.workflowId, w.id), personId ? eq(workflowPeople.id, personId) : stillIn)).orderBy(workflowPeople.createdAt, sql`${workflowPeople}.rowid`).limit(1).get())
+  const senders = [...listSenders(w).values()], theirs = theirBox(w, person?.p.contactId ?? ''), box = senders.find(s => s.id === (mailboxId ?? person?.p.mailboxId ?? (theirs && 'id' in theirs ? theirs.id : undefined))) ?? senders.find(s => s.chosen && !s.why) ?? senders.find(s => s.chosen) ?? senders.find(s => s.id === 'main') ?? senders[0]
   // What AI and other steps before it will bring is only known once somebody gets there.
   const soon: Record<string, Record<string, unknown>> = {}
   for (const { path, label } of outputsBefore(w.draft, stepId)) { const [, id, key] = path.split('.'); (soon[id] ??= {})[key] = `[${label.split(': ').at(-1)}]` }
-  const contact = findContact(person?.p.contactId), base = readerOf({ ...buildContext({ contactId: contact?.id }), steps: { ...soon, ...(person?.run?.vars.steps as object | undefined) }, lead: person?.p.vars ?? {} }, person?.p.vars ?? {}, box?.id, box?.email)
+  const contact = findContact(person?.p.contactId), base = readerOf({ ...buildContext({ contactId: contact?.id }), steps: { ...soon, ...(person?.run?.vars.steps as object | undefined) }, lead: person?.p.vars ?? {} }, person?.p.vars ?? {}, box?.id, box?.email, sendsAs(w.settings.email) && listMailboxes().find(m => m.id === box?.id)?.memberId)
   const fill = (x: Wording, s: WorkflowStep): Written => {
     // Nobody is in it yet, so an example takes their place and shows which columns are still to come.
     const reader: Reader = contact ? base : { ...base, ctx: { ...base.ctx, contact: SOMEONE } }
@@ -311,7 +321,7 @@ export function testEmail(workflowId: string, { to, ...ask }: EmailAsk & { to: s
   const { box, mail, footer, look, first } = draft(workflowId, ask), id = box?.id ?? 'main', provider = emailProvider({ sample: false }, id)
   const message = {
     id: crypto.randomUUID(), conversationId: '', contactId: '', channel: 'email' as const, direction: 'out' as const, status: 'sending' as const, subject: mail.subject || '(no subject)', body: mail.text, html: mail.html, fromAddress: null, toAddress: to.trim(), cc: null, bcc: null, provider: provider.name, providerId: null,
-    threadId: '', rfcMessageId: null, error: null, source: 'me' as const, runId: null, mailboxId: id === 'main' ? null : id, workflowId: null, stepId: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+    threadId: '', rfcMessageId: null, error: null, source: 'me' as const, runId: null, mailboxId: id === 'main' ? null : id, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
     footer, textOnly: plainText(look, first),
   }
   return { provider, message }

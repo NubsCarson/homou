@@ -1,18 +1,19 @@
 import { TZDate } from '@date-fns/tz'
 import { startOfDay } from 'date-fns'
-import { and, desc, eq, exists, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { ConditionGroup, Contact, ContactView } from '../../shared/types.ts'
 import type { LeftOut, LeftOutView } from '../../shared/views.ts'
 import { activities, companies, contacts, db, mailboxes, messages, notifications } from '../db/index.ts'
-import { ai } from '../lib/ai-hooks.ts'
 import { changed, currentActor, runAs, type CrmEvent } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
-import { normalizeEmail } from '../lib/phone.ts'
+import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
 import { accountIds, currentAccount, MAIN } from '../providers/google-auth.ts'
 import { domainOf, isFreeMail, type Codes } from '../providers/mail-kind.ts'
 import { takeBack } from './activity.ts'
-import { createContact, deleteContacts, findContact, updateContact, type ContactInput } from './contacts.ts'
+import { createContact, eraseContacts, findContact, updateContact, type ContactInput } from './contacts.ts'
+import { acting, alone, team } from './members.ts'
+import { deleteContacts } from './trash.ts'
 
 /** People who are not in the CRM and get in touch, or whom the owner wrote to somewhere else. And the email that was left out, because no person wrote it. */
 
@@ -34,8 +35,8 @@ function companyFor(email: string): string | undefined {
   return theirs.length === 1 ? theirs[0].id! : undefined
 }
 /** Adds someone nobody added by hand. `byThem`: they got in touch, which is news. The type keeps what greets new leads away from them. */
-export function addStranger(input: Pick<ContactInput, 'name' | 'firstName' | 'email' | 'phone'> & { source: 'Email' | 'Text message' | 'Call' }, byThem: boolean): ContactView {
-  return runAs({ ...currentActor(), actor: byThem ? 'contact' : 'sync' }, () => createContact({ ...input, type: 'other', companyId: input.email ? companyFor(input.email) : undefined }))
+export function addStranger({ direct, ...input }: Pick<ContactInput, 'name' | 'firstName' | 'email' | 'phone'> & { source: 'Email' | 'Text message' | 'Call'; /** The teammate whose own number or mailbox they used. */ direct?: string | null }, byThem: boolean): ContactView {
+  return runAs({ ...currentActor(), actor: byThem ? 'contact' : 'sync' }, () => createContact({ ...input, type: 'other', companyId: input.email ? companyFor(input.email) : undefined }, direct))
 }
 const addedItself = exists(db.select({ one: sql`1` }).from(activities).where(and(eq(activities.contactId, contacts.id), eq(activities.type, 'contact_created'), or(inArray(activities.actor, ['contact', 'sync']), eq(contacts.source, 'Call')))))
 /** Still waiting for the owner to say who this is. */
@@ -56,8 +57,10 @@ export function keepStranger(contactId: string, as: 'lead' | 'other') {
 const LEAVING = 'leaving', UNDO = Number(process.env.CRM_UNDO_MS ?? 10_000)
 const leaving = () => getSetting<Record<string, number>>(LEAVING) ?? {}
 export const leavingIds = () => Object.keys(leaving())
-/** Addresses and numbers of people the owner does not want here. They stay out, unless somebody adds them by hand. */
-export const staysOut = (address: string | null | undefined) => !!address && listOf('stays_out').includes(address)
+/** Somebody who works here is no stranger, whatever address or phone they write from. */
+const isTeammate = (address: string) => !alone() && team().some(p => normalizeEmail(p.email) === address || normalizePhone(p.phone) === address)
+/** Addresses and numbers of people the owner does not want here, and of teammates. They stay out, unless somebody adds them by hand. */
+export const staysOut = (address: string | null | undefined) => !!address && (listOf('stays_out').includes(address) || isTeammate(address))
 export function notAContact(contactId: string) {
   const contact = findContact(contactId)
   if (!contact) throw notFound('Contact')
@@ -94,8 +97,8 @@ function remove(contactId: string, why: LeftOut['why']) {
   const link = `/conversations/${db.get<{ id: string }>(sql`select id from conversations where contact_id = ${contactId}`)?.id}`
   takeBack('messages', link)
   db.delete(notifications).where(eq(notifications.link, link)).run()
-  ai.closeQuestionsAbout([contactId])
-  deleteContacts([contactId])
+  // The owner may have been wrong about somebody. What a warm-up tool wrote was never a person.
+  if (why === 'not_contact') deleteContacts([contactId]); else eraseContacts([contactId])
   changed('notifications')
 }
 
@@ -107,6 +110,8 @@ const WEEK = 7 * DAY, MOST = 400
 const keyOf = (mailbox: string) => `google_left:${mailbox}`
 const entriesOf = (mailbox: string) => (getSetting<Entry[]>(keyOf(mailbox)) ?? []).filter(e => e.at > Date.now() - WEEK)
 const allEntries = () => accountIds().flatMap(entriesOf)
+/** The mailboxes somebody may send from. What a colleague gets in their own is nobody else's business, and an admin's neither. */
+const mine = () => { const me = acting(); if (!me) return allEntries(); const ours = new Set(db.select({ id: mailboxes.id }).from(mailboxes).where(or(isNull(mailboxes.memberId), eq(mailboxes.memberId, me.id), mailboxes.othersSend)).all().map(m => m.id)); return allEntries().filter(e => ours.has(e.mailbox)) }
 export function leaveOut(e: Entry) {
   if (e.at < Date.now() - WEEK) return
   setSetting(keyOf(e.mailbox), [...entriesOf(e.mailbox).filter(x => x.gmailId !== e.gmailId), e].slice(-MOST))
@@ -119,16 +124,16 @@ export function forgetLeftOut(mailbox: string, gmailId: string) {
 /** Everything that was left out in the last week, newest first. The same email in two mailboxes is one. */
 export function leftOut(): LeftOutView {
   const seen = new Set<string>(), today = startOfDay(new TZDate(Date.now(), getAccount().timezone)).getTime()
-  const list = allEntries().filter(e => !e.sent).sort((a, b) => b.at - a.at).filter(e => !e.rfcId || (!seen.has(e.rfcId) && seen.add(e.rfcId)))
+  const list = mine().filter(e => !e.sent).sort((a, b) => b.at - a.at).filter(e => !e.rfcId || (!seen.has(e.rfcId) && seen.add(e.rfcId)))
   return { today: list.filter(e => e.at >= today).length, list: list.map(({ mailbox, gmailId, from, name, subject, at, why, detail }) => ({ id: `${mailbox}/${gmailId}`, mailbox, from, name, subject, at, why, detail })) }
 }
 /** The owner says that a person wrote this one. Everything from that address comes in from now on, whatever it looks like. Returns the emails that were left out, and the name on the one that was picked. */
 export function isAPerson(id: string): { name: string; mails: { mailbox: string; gmailId: string }[] } {
-  const all = allEntries(), one = all.find(e => `${e.mailbox}/${e.gmailId}` === id)
+  const one = mine().find(e => `${e.mailbox}/${e.gmailId}` === id)
   if (!one) throw new AppError('That email is not on the list any more')
   setSetting('stays_out', listOf('stays_out').filter(a => a !== one.from))
   setSetting('is_person', [...new Set([...listOf('is_person'), one.from])])
-  return { name: one.name, mails: all.filter(e => e.from === one.from).sort((a, b) => a.at - b.at) }
+  return { name: one.name, mails: mine().filter(e => e.from === one.from).sort((a, b) => a.at - b.at) }
 }
 export const saidPerson = (address: string) => listOf('is_person').includes(address)
 

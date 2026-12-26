@@ -96,7 +96,7 @@ describe('the folder of the app from before it was called Homou', () => {
 })
 
 describe('what it answers when it is asked who it is', () => {
-  const says = async () => await (await app.request('http://localhost:4747/api/health', { headers: { host: 'localhost:4747' } })).json() as { app: string }
+  const says = async () => await (await app.request('http://localhost:4747/api/health', { headers: { host: 'localhost:4747' } }, { door: 'home' })).json() as { app: string }
   const answering = async (answer: object, ask: (port: number) => Promise<unknown>) => {
     const s = http.createServer((_q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(answer)) })
     await new Promise<void>(done => s.listen(0, '127.0.0.1', done))
@@ -122,7 +122,7 @@ it('is called Homou wherever it says its name', () => {
   const files = [...['web', 'desktop', 'server', 'cloud', 'shared', 'scripts', '.github'].flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true }).map(f => `${dir}/${String(f).replaceAll('\\', '/')}`)), 'package.json', 'README.md', 'docs/SETUP.md', 'docs/RELEASE.md', 'Start Homou.command'].filter(f => /\.(?:tsx?|m?js|cjs|html|json|md|yml|command)$/.test(f) && !f.includes('/migrations/'))
   expect(files.length).toBeGreaterThan(300)
   const old = files.flatMap(f => (fs.readFileSync(path.join(root, f), 'utf8').match(/["'`>]CRM["'`<]|\b(?:Open|Start|Quit|Move|open) CRM\b|\bCRM\.(?:app|exe|AppImage)|\bCRM-(?:mac|win|linux)|open-crm/g) ?? []).map(said => `${f}: ${said}`)).sort()
-  // The places that know the name from before, because somebody may still have something under it.
-  expect(old).toEqual(['desktop/build.ts: CRM.app', 'desktop/inside.ts: Start CRM', "desktop/main.ts: 'CRM'", 'desktop/main.ts: Open CRM', 'desktop/server.ts: open-crm', 'server/routes/leads.ts: CRM.app'])
+  // The places that know the name from before, because somebody may still have something under it, and what the program calls its own object at Cloudflare.
+  expect(old).toEqual(['desktop/build.ts: CRM.app', 'desktop/inside.ts: Start CRM', "desktop/main.ts: 'CRM'", 'desktop/main.ts: Open CRM', 'desktop/server.ts: open-crm', "server/host/cloudflare.ts: 'CRM'", 'server/routes/leads.ts: CRM.app'])
   for (const [file, name] of [['web/index.html', '<title>Homou</title>'], ['desktop/start.html', '<title>Homou</title>'], ['package.json', '"name": "homou"'], ['package-lock.json', '"name": "homou"']]) expect(fs.readFileSync(path.join(root, file), 'utf8')).toContain(name)
 })

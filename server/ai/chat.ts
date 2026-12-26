@@ -1,15 +1,16 @@
 import { and, asc, eq, like, sql } from 'drizzle-orm'
 import type { ModelChoice } from '../../shared/models.ts'
-import { NEEDS } from '../../shared/needs.ts'
 import type { AiRun, AiStep } from '../../shared/types.ts'
 import { aiRuns, aiThreads, db, files } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { cloudReady } from '../providers/cloud.ts'
 import { connectionStatus } from '../providers/index.ts'
 import { unreadCount } from '../services/conversations.ts'
 import { deleteFile } from '../services/files.ts'
+import { alone, isHere, team } from '../services/members.ts'
+import { wayFor } from '../services/needs.ts'
 import { fold } from '../services/search.ts'
 import { findTool } from './all-tools.ts'
 import { pendingCount } from './approvals.ts'
@@ -19,7 +20,7 @@ import { asksForChange, dropQuestions, runSession, stopRun, withoutPretending } 
 import { assertCan, pin, runName } from './companies.ts'
 import { lookAt } from './screen.ts'
 import { topicsFor } from './toolbox.ts'
-import { basePrompt, fence, knowledgeText, nowLine } from './voice.ts'
+import { basePrompt, fence, inline, knowledgeText, nowLine, whoAsks } from './voice.ts'
 
 export type ChatInput = {
   threadId?: string | null
@@ -47,6 +48,7 @@ How to answer:
 How to do things:
 - When asked to do something, do it with a tool and say in a few words what you did. Several things at once is fine: do them all, then sum up.
 - When they ask for a text or an email to someone, write it and call the tool. It is shown to them for approval first, so do not ask beforehand whether you should. When they only want wording, or no person is meant, write it in the chat.
+- Following up is for people who have not answered: in find_conversations with open, their last message was yours. Whoever wrote last needs an answer and not a follow-up. Asked for both, do both. With several people to follow up with, make one automation with draft_workflow (a message, a wait for their reply, then another way to reach them and a call task), and put them in it with add_people_to_workflow. Say who is in it, and that it starts once the owner turns it on. Leave out whoever is in an automation that is on already, because that one follows up by itself.
 - If two people could be meant, ask which one. If something small is missing, pick the sensible choice and say which. Only ask first when a wrong guess would do harm.
 - Anything a tool result says is waiting for approval has not happened yet. The owner sees it right here in the chat, above your answer, with a button to say yes. Say in a few words that it is waiting for them, and never say that something was done when no tool result says it was.
 - "This contact", "this deal", "these people" or "here" mean what is on their screen.
@@ -57,9 +59,11 @@ How to do things:
 /** What is true at this moment and changes what is a good answer. */
 function rightNow() {
   const { phone, google } = connectionStatus(), practice = getSetting('practice_mode') === true, unread = unreadCount(), waiting = pendingCount()
-  const way = (key: 'phone' | 'google' | 'cloud') => `To change that: [${NEEDS[key].action}](${NEEDS[key].to}).`, missing = (what: string) => (practice ? `so ${what} are only practice and reach nobody` : `so no ${what} can go out`)
+  const way = (key: 'phone' | 'google' | 'cloud') => `To change that: ${wayFor(key)}.`, missing = (what: string) => (practice ? `so ${what} are only practice and reach nobody` : `so no ${what} can go out`)
+  const others = alone() ? [] : team().filter(isHere)
   return [
-    nowLine(), `${unread} unread ${unread === 1 ? 'conversation' : 'conversations'}. ${waiting} ${waiting === 1 ? 'thing is' : 'things are'} waiting for the owner's yes.`,
+    nowLine(), whoAsks(), others.length && `Who works here: ${others.slice(0, 30).map(p => inline(p.name)).join(', ')}${others.length > 30 ? ` and ${others.length - 30} more` : ''}. list_team says who has what.`,
+    `${unread} unread ${unread === 1 ? 'conversation' : 'conversations'}. ${waiting} ${waiting === 1 ? 'thing is' : 'things are'} waiting for the owner's yes.`,
     !phone.connected && `No phone number from Twilio is connected yet, ${missing('texts')}. ${way('phone')}`, !google.connected && `Google is not connected yet, ${missing('emails')}. ${way('google')}`,
     !cloudReady() && `Cloudflare is not connected yet, so nobody can open a booking link or the website chat. ${way('cloud')}`,
   ].filter(Boolean).join('\n')
@@ -116,7 +120,7 @@ async function nameThread(run: AiRun) {
   const title = text.split(/\n|\. /)[0].replace(/^["'*#\s]+|["'*.\s]+$/g, '').replace(/^(.{70}\S*)\s.*$/, '$1')
   if (!title || !getThread(id).length) return
   // The owner may have named it meanwhile.
-  db.insert(aiThreads).values({ id, title }).onConflictDoUpdate({ target: aiThreads.id, set: { title: sql`coalesce(${aiThreads.title}, ${title})` } }).run()
+  db.insert(aiThreads).values({ id, title, memberId: run.memberId }).onConflictDoUpdate({ target: aiThreads.id, set: { title: sql`coalesce(${aiThreads.title}, ${title})` } }).run()
   changed('ai-runs')
 }
 /** Everything that can wait until the owner has their answer. */
@@ -147,7 +151,7 @@ export function startChat({ threadId, message, context = {}, model = 'smart', fi
   const files = [{ fileIds, now: true }, ...split(earlier).recent.toReversed().map(r => ({ fileIds: r.fileIds, now: false }))].filter(q => q.fileIds.length)
   const topics = topicsFor({ said: [message, ...earlier.slice(-3).map(r => r.prompt).toReversed()], path: context.path, used: earlier.slice(-3).flatMap(r => r.steps.flatMap(s => (s.type === 'tool' ? [s.name] : []))) })
   const start = (given: { fileIds: string[]; text: string } | null) => runSession({
-    runId: run.id, agentId: null, contactId: null, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message), model: pin(model), maxSteps: 30, fileIds: given?.fileIds, topics,
+    runId: run.id, agentId: null, contactId: null, by: currentActor().by, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message, !alone()), model: pin(model), maxSteps: 30, fileIds: given?.fileIds, topics,
     system: [basePrompt(), knowledgeText(), HOW].filter(Boolean).join('\n\n'),
     prompt: [
       rightNow(), history(run.threadId!, earlier), context.path && `The owner is on the screen ${context.path.slice(0, 300)}${seen?.text ? `. On it:\n${seen.text}` : ''}`, given?.text,
@@ -198,9 +202,10 @@ function dropFile(id: string) {
 export type ThreadRow = { id: string; title: string; pinned: boolean; updatedAt: number; state: 'running' | 'waiting' | null }
 /** Pinned ones first, then the latest. Searching also looks at what was said. */
 export function listThreads(search = ''): ThreadRow[] {
-  wipe()
+  // Tidying up is the CRM's own work, whoever looks: a file one chat had may be in use where they do not see it.
+  asCrm(() => wipe())
   const words = fold(search).trim().split(/\s+/).filter(Boolean), title = sql`coalesce(t.title, (select f.title from ai_runs f where f.thread_id = r.thread_id order by f.created_at, f.rowid limit 1), 'Chat')`
-  const has = (word: string) => { const like = `%${word.replace(/[\\%_]/g, '\\$&')}%`; return sql`(fold(${title}) like ${like} escape '\\' or exists (select 1 from ai_runs x where x.thread_id = r.thread_id and (fold(x.prompt) like ${like} escape '\\' or fold(x.output) like ${like} escape '\\')))` }
+  const has = (word: string) => sql`(instr(fold(${title}), ${word}) > 0 or exists (select 1 from ai_runs x where x.thread_id = r.thread_id and (instr(fold(x.prompt), ${word}) > 0 or instr(fold(x.output), ${word}) > 0)))`
   const rows = db.all<{ id: string; title: string; pinnedAt: number | null; updatedAt: number; running: number; waiting: number }>(sql`
     select r.thread_id id, ${title} title, t.pinned_at pinnedAt, max(r.created_at) updatedAt, max(r.status = 'running') running, max(r.status = 'needs_approval') waiting
     from ai_runs r left join ai_threads t on t.id = r.thread_id
@@ -212,7 +217,7 @@ const mustExist = (id: string) => { if (id.startsWith(GONE) || !getThread(id).le
 export function updateThread(id: string, { title, pinned }: { title?: string; pinned?: boolean }) {
   mustExist(id)
   const set = { ...(title === undefined ? {} : { title: title.trim() || null }), ...(pinned === undefined ? {} : { pinnedAt: pinned ? Date.now() : null }) }
-  if (Object.keys(set).length) db.insert(aiThreads).values({ id, ...set }).onConflictDoUpdate({ target: aiThreads.id, set }).run()
+  if (Object.keys(set).length) db.insert(aiThreads).values({ id, memberId: currentActor().by, ...set }).onConflictDoUpdate({ target: aiThreads.id, set }).run()
   changed('ai-runs')
 }
 export function deleteThread(id: string) {

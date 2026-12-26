@@ -6,6 +6,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Skeleton } from '@/components/ui/skeleton'
 import { narrowest, type Links } from '@/features/tasks/tasks'
 import { dayLabel, fileSize } from '@/lib/format'
+import { useMine } from '@/features/records/assign'
 import { DropZone, FileThumb, UploadButton, UploadProgress } from './file-parts'
 import { FilePreview } from './file-preview'
 import { downloadUrl, removeFile, useFiles } from './files'
@@ -13,7 +14,7 @@ import { downloadUrl, removeFile, useFiles } from './files'
 /** Files of one contact, company or opportunity, including anything sent or received in messages. */
 export function FileList(links: Links) {
   const { rows, isPending } = useFiles(narrowest(links))
-  const [openId, setOpenId] = useState<string | null>(null)
+  const [openId, setOpenId] = useState<string | null>(null), mine = useMine()
   const row = (f: FileRow) => (
     <li key={f.id} className="group/file flex items-center gap-1 rounded-md hover:bg-muted">
       <button type="button" onClick={() => setOpenId(f.id)} className="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
@@ -25,7 +26,7 @@ export function FileList(links: Links) {
         <DropdownMenuContent align="end">
           <DropdownMenuItem onSelect={() => setOpenId(f.id)}><Eye />Open</DropdownMenuItem>
           <DropdownMenuItem asChild><a href={downloadUrl(f)} download={f.name}><Download />Download</a></DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" onSelect={() => removeFile(f.id, `${f.name} deleted`)}><Trash2 />Delete</DropdownMenuItem>
+          {mine(f.memberId) && <DropdownMenuItem variant="destructive" onSelect={() => removeFile(f.id, `${f.name} deleted`)}><Trash2 />Delete</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
     </li>

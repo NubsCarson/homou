@@ -1,21 +1,25 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, gte, inArray, notInArray, sql, type SQL } from 'drizzle-orm'
 import type { ModelChoice } from '../../shared/models.ts'
+import { FIRST_ID } from '../../shared/team.ts'
 import type { AgentToolSetting, AiRun, AiStep } from '../../shared/types.ts'
 import { sells } from '../../shared/widget.ts'
-import { agents, aiRuns, approvals, companies, db, messages } from '../db/index.ts'
-import { changed, runAs } from '../lib/bus.ts'
+import { agents, aiRuns, approvals, companies, db, messages, withDeleted } from '../db/index.ts'
+import { asCrm, changed, currentActor, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
+import { toolLacks } from '../lib/rights.ts'
 import { getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { getAppointment } from '../services/calendars.ts'
 import { heldBack } from '../services/consent.ts'
 import { findContact } from '../services/contacts.ts'
 import { listMessages } from '../services/conversations.ts'
 import { namesCode } from '../services/knowledge.ts'
+import { alone, can, memberOf, noRight } from '../services/members.ts'
 import { missingForAi } from '../services/needs.ts'
 import { neverEmail } from '../services/never-email.ts'
 import { getOpportunity } from '../services/opportunities.ts'
+import { speakerFor } from '../services/speaker.ts'
 import { getTask } from '../services/tasks.ts'
 import { hasSecret } from '../providers/github.ts'
 import { ai } from '../lib/ai-hooks.ts'
@@ -26,14 +30,20 @@ import { isBest } from './companies.ts'
 import { conversationText } from './context.ts'
 import { findTool, getTool, parseArgs, TOOLS, type Tool } from './all-tools.ts'
 import { shareableFiles } from './tools-knowledge.ts'
-import { FILTERS, inReach, manual, MORE, takesFilters, USE } from './toolbox.ts'
+import { assertMay, useAs } from './use-as.ts'
+import { FILTERS, inReach, manual, MORE, takesFilters, USE, WHOSE } from './toolbox.ts'
 import { nowLine } from './voice.ts'
+import { inTheirName, payerOf } from './whose.ts'
 
 /** Everything a run with tools needs. Saved while it waits for a yes, so it can carry on days later or after a restart. */
 export type Session = {
   runId: string
   agentId: string | null
   contactId: string | null
+  /** Who asked, or who started the agent by hand. All of it goes on in their name, with what they may do and see by then. Null: an agent that works by itself, or there is no team. */
+  by?: string | null
+  /** An agent only: whose AI it runs on. Also a teammate's when it is theirs, or when their automation started it. */
+  who?: string
   /** Started by an event or a workflow, so by something people outside can cause, and not by the owner. */
   outside: boolean
   /** Started by the owner with a click, so also for an agent that is off, and also while a plan limit lasts. */
@@ -61,6 +71,17 @@ type Live = { onText?: (delta: string) => void; onStep?: (step: AiStep) => void 
 
 // ---- What a run may do. Decided here, never left to the prompt ----
 
+/** A question from before there was a team is the first person's. */
+const askerOf = (s: Session) => s.by ?? (s.agentId || alone() ? null : FIRST_ID)
+const payer = (s: Session) => s.who ?? (s.agentId ? payerOf(agentOf(s) ?? { memberId: null }, s.by) : askerOf(s) ?? FIRST_ID)
+/** Days can lie between a question and its answer. Whoever left, or may not use AI any more, gets none. */
+function assertStill(s: Session) {
+  const who = memberOf(askerOf(s)), right = s.agentId ? 'automations' as const : 'ai' as const
+  if (who?.status === 'active' && !can(who, right)) throw noRight(right)
+  inTheirName(who?.id ?? null, false, () => {})
+}
+/** Nobody is offered what they may not use, so it is never asked for and there is no yes that nobody may give. */
+const mayUse = (s: Session, t: Tool) => { const who = memberOf(askerOf(s)); return !who || !toolLacks(who, t.name, {}) }
 const agentOf = (s: Session) => (s.agentId ? db.select().from(agents).where(eq(agents.id, s.agentId)).get() : undefined)
 const MODES = ['off', 'ask', 'auto'] as const
 const modeIn = (tools: AgentToolSetting[], t: Tool) => MODES.indexOf(tools.find(x => x.name === t.name)?.mode ?? (t.risk === 'read' ? 'auto' : 'off'))
@@ -70,7 +91,7 @@ const modeOf = (s: Session, t: Tool) => MODES[Math.min(modeIn(s.tools!, t), mode
 const INVITES = ['book_appointment', 'update_appointment']
 /** An agent that outsiders can start and that sends without a yes could be talked into passing on other people's details. It only gets to see the person it is about. */
 const locked = (s: Session) => s.outside && !!s.contactId && s.tools!.some(x => x.mode === 'auto' && (findTool(x.name)?.risk === 'outbound' || INVITES.includes(x.name)))
-const offered = (s: Session, t: Tool) => (!t.available || t.available(s.agentId)) && (!s.tools || (!t.ownerOnly && modeOf(s, t) !== 'off' && !(t.wide && locked(s))))
+const offered = (s: Session, t: Tool) => (!t.available || t.available(s.agentId)) && mayUse(s, t) && (!s.tools || (!t.ownerOnly && modeOf(s, t) !== 'off' && !(t.wide && locked(s))))
 
 const SENDS_PER_DAY = 10
 const count = (where: SQL | undefined) => db.select({ n: sql<number>`count(*)` }).from(messages).where(where).get()!.n
@@ -116,11 +137,13 @@ export function decide(s: Session, t: Tool, args: Record<string, any>): 'auto' |
 
 /** Whether the owner's own words ask for something to be done, and not only for an answer. Anything it misses is just asked about first. */
 const ASKS = /\b(add|assign|block|book|build|cancel|change|clear|close|complete|create|do it|enroll|fill|finish|fix|go ahead|log|make|mark|merge|move|note|notify|ok|okay|pause|put|remind|remove|rename|reopen|repeat|reschedule|save|schedule|set|snooze|star|start|stop|sure|switch|tag|take|turn|unstar|untag|update|write|yes|yep)\b/i
+/** With a team, things can also be given to somebody. */
+const GIVES = /\b(give|hand|share|split|distribute)\b/i
 const POLITE = String.raw`^\W*((and|also|so|ok|okay|hey|hi|please|now|then)\W+)*`
 const REQUEST = new RegExp(String.raw`${POLITE}(can|could|would|will) you\b`, 'i')
 const QUESTION = new RegExp(String.raw`${POLITE}((can|could|would|will) you (please |just |quickly |also )*|i('d| would)? (want|need|like|love) (you )?to )?(who|whose|what|whats|when|where|which|why|how|is|are|am|was|were|do (i|we|you|they)|does|did|has|have|should|(can|could|would|will|may) (i|we|he|she|it|they|there)|any\w*|got any|show|list|find|read|tell|give me|get me|pull up|let me know|(update|fill) (me|us)|remind me (who|what|when|where|which|why|how|if)|help me (understand|see|find|figure|decide)|i wonder|figure out|know|see|say|look|check|count|compare|explain|summari[sz]e)\b`, 'i')
 /** A sentence that ends in a question mark is only an order when it starts like "Can you". */
-export const asksForChange = (message: string) => (message.match(/[^\n]+?([.?!]+(?=\s|$)|$)/gm) ?? []).some(x => ASKS.test(x) && !QUESTION.test(x) && (!/\?\W*$/.test(x) || REQUEST.test(x)))
+export const asksForChange = (message: string, team = false) => (message.match(/[^\n]+?([.?!]+(?=\s|$)|$)/gm) ?? []).some(x => (ASKS.test(x) || (team && GIVES.test(x))) && !QUESTION.test(x) && (!/\?\W*$/.test(x) || REQUEST.test(x)))
 
 const SENDS = ['send_sms', 'send_email']
 /** What a run is sending or deleting at this moment. It is only written down once it is done. */
@@ -140,14 +163,30 @@ function disclose(t: Tool, args: Record<string, any>) {
   }
 }
 
+/**
+ * Who a message goes out from, when that is a teammate. It is settled when the yes is asked for: by the time it comes the contact may be somebody else's, and then it would
+ * go out from another person than the card said.
+ */
+function spokenBy(s: Session, t: Tool, args: Record<string, any>, settle: boolean) {
+  const as = agentOf(s)?.scope.sendAs, told = as && as.kind !== 'usual' ? { as } : {}
+  if (!SENDS.includes(t.name) || alone()) return args
+  // An agent has a choice of its own, which it makes when it sends.
+  if (!settle || (s.agentId ? !told.as : !askerOf(s))) return { ...args, ...told }
+  const from = speakerFor({ contactId: args.contactId, channel: t.name === 'send_sms' ? 'sms' : 'email', ...told })
+  if ('skip' in from || 'nothing' in from) return { ...args, ...told }
+  const who = !told.as ? null : from.memberId ? { as: { kind: 'member', id: from.memberId, otherwise: 'usual' } } : told.as.kind === 'member' ? told : null
+  return { ...args, ...who, ...(from.mailboxId && { mailboxId: from.mailboxId }), ...(from.number && { fromNumbers: [from.number] }) }
+}
+
 const addStep = (s: Session, live: Live, step: AiStep) => {
-  const run = db.select({ steps: aiRuns.steps }).from(aiRuns).where(eq(aiRuns.id, s.runId)).get()
+  // Also when its contact was deleted while it worked, or this step would take the place of all the ones before.
+  const run = withDeleted(() => db.select({ steps: aiRuns.steps }).from(aiRuns).where(eq(aiRuns.id, s.runId)).get())
   saveRun(s.runId, { steps: [...run?.steps ?? [], step] })
   live.onStep?.(step)
 }
 /** One tool call from Claude: checked, then done, held for a yes, or only described in a test. */
 export async function useTool(s: Session, t: Tool, raw: unknown, live: Live = {}): Promise<{ text: string; failed?: boolean }> {
-  const given = (raw ?? {}) as Record<string, any>
+  const given = (raw ?? {}) as Record<string, any>, by = askerOf(s)
   let label = t.label
   const log = (status: 'done' | 'waiting' | 'failed', result: string, approvalId?: string) => {
     addStep(s, live, { type: 'tool', name: t.name, label, input: given, result: result.slice(0, 6000), status, ...(approvalId ? { approvalId } : {}), at: Date.now() })
@@ -155,18 +194,20 @@ export async function useTool(s: Session, t: Tool, raw: unknown, live: Live = {}
   }
   try {
     const args = parseArgs(t, locked(s) && 'contactId' in t.input.shape ? { contactId: s.contactId, ...given } : given)
-    label = t.title(args)
-    const verdict = decide(s, t, args)
+    assertStill(s)
+    // What it names has to be theirs to see. After that a change sees everything, so its title counts all that goes, and not only what they see of it.
+    const verdict = inTheirName(by, t.risk === 'read', () => { assertMay(t, args); label = t.title(args); return decide(s, t, args) })
     if (typeof verdict === 'object') return log('failed', verdict.no)
     if ((t.risk === 'outbound' || t.risk === 'destructive') && doneBefore(s, t, args)) return { text: 'You have already asked for exactly this in this run, and it is not done a second time. Carry on with the rest.' }
     if (s.test && t.risk !== 'read') return log('done', `Test run, so nothing happened. ${verdict === 'ask' ? 'You would be asked first' : 'It would do this by itself'}: ${label}`)
     if (verdict === 'ask') {
-      const held = requestApproval({ tool: t.name, args, title: label, contactId: args.contactId ?? s.contactId, agentId: s.agentId, runId: s.runId })
+      const held = requestApproval({ tool: t.name, args: inTheirName(by, false, () => spokenBy(s, t, args, true)), title: label, contactId: args.contactId ?? s.contactId, agentId: s.agentId, runId: s.runId, askedId: s.agentId ? by : null })
       return log('waiting', 'Not done yet. The owner has been asked to approve it, and you will hear back when they do. Do not try it again or another way. Finish anything that does not depend on it, then stop. The owner has the whole draft in front of them and knows that it waits, so in your last words only say why you did it like this and what they should know.', held.id)
     }
     const mine = { tool: t.name, args }
     underway.set(s.runId, [...underway.get(s.runId) ?? [], mine])
-    try { return log('done', await runAs({ actor: 'agent', runId: s.runId, depth: s.depth + 1 }, () => t.run(s.agentId && t.risk === 'outbound' ? disclose(t, args) : args, { agentId: s.agentId, runId: s.runId }))) }
+    const now = spokenBy(s, t, s.agentId && t.risk === 'outbound' ? disclose(t, args) : args, false)
+    try { return log('done', await inTheirName(by, false, () => runAs({ actor: 'agent', runId: s.runId, depth: s.depth + 1 }, () => useAs(t, now, { agentId: s.agentId, runId: s.runId })))) }
     finally { const left = underway.get(s.runId)!.filter(x => x !== mine); if (left.length) underway.set(s.runId, left); else underway.delete(s.runId) }
   } catch (err) {
     if (!(err instanceof AppError)) console.error(`[ai tool ${t.name}]`, err)
@@ -194,7 +235,9 @@ const pendingFor = (runId: string) => db.select({ id: approvals.id }).from(appro
 /** Steps left to round off a run that has used all of its own: answer, leave a comment, tell the owner. */
 const ROUND_OFF = 4
 /** Lets Claude work with its tools until it is finished or everything left needs a yes. `more` is added to the prompt this time only. Failures are saved on the run and thrown. */
-export async function runSession(s: Session, on: Live = {}, more = ''): Promise<AiRun> {
+export const runSession = (s: Session, on: Live = {}, more = ''): Promise<AiRun> => runAs({ ...currentActor(), by: askerOf(s), eyes: null, looks: false }, () => work(s, on, more))
+/** The CRM itself keeps the books of a run. Only its tools and its prompt are in somebody's name. */
+async function work(s: Session, on: Live, more: string): Promise<AiRun> {
   const stop = new AbortController()
   live.set(s.runId, { s, stop })
   let streamed = '', taken = 0, over = false
@@ -216,8 +259,8 @@ export async function runSession(s: Session, on: Live = {}, more = ''): Promise<
   }
   try {
     const reply = await callModel({
-      system: all.some(takesFilters) ? `${s.system}\n\n${FILTERS}` : s.system, prompt: s.prompt + more, files: modelFiles(s.fileIds ?? []), effort: !s.agentId && isBest(s.model) ? 'medium' : 'low', model: s.model, maxTurns: s.maxSteps + 1 + (s.agentId ? ROUND_OFF : 0), signal: stop.signal, timeoutMs: 10 * 60_000, urgent: !s.agentId, onUsage: u => addUsage(s.runId, u),
-      check: () => { assertReady({ background: !!s.agentId && !s.byHand, model: s.model }); const agent = agentOf(s); if (agent) assertWithinCap(agent) },
+      system: all.some(takesFilters) ? `${s.system}\n\n${FILTERS}${alone() ? '' : `\n${WHOSE}`}` : s.system, prompt: s.prompt + more, files: modelFiles(s.fileIds ?? []), effort: !s.agentId && isBest(s.model) ? 'medium' : 'low', model: s.model, who: payer(s), maxTurns: s.maxSteps + 1 + (s.agentId ? ROUND_OFF : 0), signal: stop.signal, timeoutMs: 10 * 60_000, urgent: !s.agentId, onUsage: u => addUsage(s.runId, u),
+      check: () => { assertStill(s); assertReady({ background: !!s.agentId && !s.byHand, model: s.model, who: payer(s) }); const agent = agentOf(s); if (agent) assertWithinCap(agent) },
       onText: delta => { streamed += delta; on.onText?.(delta) },
       tools: [
         ...near.map(t => ({ name: t.name, description: t.description, input: t.input, run: (args: unknown) => use(t, args) })),
@@ -244,7 +287,8 @@ export async function runSession(s: Session, on: Live = {}, more = ''): Promise<
 }
 
 /** Once everything a run was waiting for has been answered, tells Claude what came of it and lets it finish. */
-export async function resumeRun(runId: string): Promise<void> {
+export const resumeRun = (runId: string): Promise<void> => asCrm(() => resume(runId))
+async function resume(runId: string): Promise<void> {
   const run = db.select().from(aiRuns).where(eq(aiRuns.id, runId)).get()
   if (run?.status !== 'needs_approval' || pendingFor(runId).length) return
   const saved = getSetting<Session & { from: number }>(heldKey(runId))
@@ -265,16 +309,16 @@ export async function resumeRun(runId: string): Promise<void> {
 async function carryOn(s: Session, run: AiRun, asked: string[]) {
   try {
     if (s.wasOn && !s.byHand && !agentOf(s)?.enabled) throw new AppError('The agent was turned off, so it did not carry on')
-    assertReady({ background: true, model: s.model })
+    assertReady({ background: true, model: s.model, who: payer(s) })
     // Days may have passed since it asked.
     const done = run.steps.map(x => (x.type === 'text' ? `- You said: ${x.text}` : `- ${x.label}: ${x.status === 'failed' ? 'did not happen. ' : ''}${x.result}`)).join('\n')
     const answers = run.steps.flatMap(x => (x.type === 'tool' && x.approvalId && asked.includes(x.approvalId) ? [`- ${x.status === 'done' ? 'Yes, and it has been done just now' : 'Not done'}: ${x.label}. ${x.result}`] : []))
-    const news = s.contactId ? listMessages({ contactId: s.contactId, limit: 30 }).filter(m => m.createdAt > run.createdAt && m.runId !== run.id) : []
+    const { news, name } = inTheirName(askerOf(s), true, () => ({ news: s.contactId ? listMessages({ contactId: s.contactId, limit: 30 }).filter(m => m.createdAt > run.createdAt && m.runId !== run.id) : [], name: findContact(s.contactId)?.name ?? 'the contact' }))
     await runSession(s, {}, `\n\n${[
       `This run was paused for the owner's approval and carries on now. Everything above is from when it started. ${nowLine()}`,
       `What has happened in it so far:\n${done}`,
       `What the owner has answered since:\n${answers.join('\n')}`,
-      news.length && `New in the conversation since it started:\n${conversationText(news, findContact(s.contactId)?.name ?? 'the contact')}`,
+      news.length && `New in the conversation since it started:\n${conversationText(news, name)}`,
       'Carry on from here. What is done is done: do not do it again, and do not say that you left it out. If nothing is left to do, say in one short sentence what has been done now.',
     ].filter(Boolean).join('\n\n')}`)
   } catch (err) {

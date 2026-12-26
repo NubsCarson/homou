@@ -13,14 +13,15 @@ async function openCopy(dir: string = fs.mkdtempSync(path.join(os.tmpdir(), 'crm
   vi.resetModules()
   process.env.CRM_DATA_DIR = dir
   delete process.env.CRM_DB_MEMORY
-  const [{ db, sqlite, ...tables }, bus, duty, settings, sync, engine, state, supabase, duties, model, contacts, messages, files, ticker, workflows] = await Promise.all([
+  const [{ db, sqlite, ...tables }, bus, duty, settings, sync, engine, state, supabase, duties, model, contacts, messages, files, ticker, workflows, trash] = await Promise.all([
     import('../server/db/index.ts'), import('../server/lib/bus.ts'), import('../server/lib/duty.ts'), import('../server/lib/settings.ts'), import('../server/services/sync.ts'), import('../server/sync/engine.ts'), import('../server/sync/state.ts'),
-    import('../server/sync/supabase.ts'), import('../server/sync/duty.ts'), import('../server/sync/tables.ts'), import('../server/services/contacts.ts'), import('../server/services/messages.ts'), import('../server/services/files.ts'), import('../server/lib/ticker.ts'), import('../server/workflows/engine.ts'),
+    import('../server/sync/supabase.ts'), import('../server/sync/duty.ts'), import('../server/sync/tables.ts'), import('../server/services/contacts.ts'), import('../server/services/messages.ts'), import('../server/services/files.ts'), import('../server/lib/ticker.ts'), import('../server/workflows/engine.ts'), import('../server/services/trash.ts'),
   ])
   supabase.useFakeSupabase(fake.url, { lookMs: 1, requestMs: 120_000 })
-  const all = <T = any>(sql: string, ...args: unknown[]) => sqlite.prepare(sql).all(...args) as T[]
+  // Everything, also what is deleted and can come back.
+  const all = <T = any>(sql: string, ...args: unknown[]) => tables.withDeleted(() => sqlite.prepare(sql).all(...args)) as T[]
   const copy = {
-    dir, db, sqlite, tables, bus, duty: duty.duty, onDuty: duty.onDuty, settings, sync, engine, state, duties, model, contacts, messages, files, ticker, workflows, all,
+    dir, db, sqlite, tables, bus, duty: duty.duty, onDuty: duty.onDuty, settings, sync, engine, state, duties, model, contacts, messages, files, ticker, workflows, trash, all,
     one: <T = any>(sql: string, ...args: unknown[]) => all<T>(sql, ...args)[0],
     count: (table: string) => sqlite.prepare(`select count(*) from "${table}"`).pluck().get() as number,
     log: () => sqlite.prepare('select count(*) from sync_log').pluck().get() as number,
@@ -164,7 +165,7 @@ describe('setting up a project', () => {
 
   it('answers over its own routes, asks for a typed word before it replaces anything, and never sends a key back', async () => {
     const c = await openCopy(), { app } = await import('../server/app.ts')
-    const ask = async (method: string, route: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/supabase${route}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, text: await res.text() } }
+    const ask = async (method: string, route: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/supabase${route}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: res.status, text: await res.text() } }
     expect(JSON.parse((await ask('POST', '/projects', { token })).text).projects).toHaveLength(1)
     expect((await ask('POST', '/connect', { token, ref: project.ref, keep: 'mine' })).text).toMatch(/replace/)
     expect((await ask('POST', '/connect', { token, ref: 'nope' })).status).toBe(400)
@@ -465,6 +466,71 @@ describe('changed in two places', () => {
   })
 })
 
+describe('deleted, with 30 days to come back', () => {
+  const both = async (a: Copy, b: Copy) => { for (const c of [a, b, a, b]) await c.go() }
+  const ada = (c: Copy) => c.contacts.findByAddress({ email: 'ada@example.com' })
+  it('is deleted and back on both, and nothing is lost that was written on the other one meanwhile', async () => {
+    const { a, b } = await pair(), id = ada(a)!.id
+    b.trash.deleteContacts([id])
+    // This one has not heard of it yet.
+    a.contacts.updateContact(id, { city: 'London' }); a.db.insert(a.tables.notes).values({ contactId: id, body: 'Likes engines' }).run()
+    const rows = a.count('contacts')
+    await both(a, b)
+    expect([ada(a), ada(b), a.count('contacts'), a.count('notes')]).toEqual([null, null, rows - 1, 0])
+    expect((await there('select id from crm.contacts where id = $1', id)).length).toBe(1)
+    await expectSame(a, b)
+    a.trash.bringBack([id])
+    await both(a, b)
+    expect(ada(b)).toMatchObject({ id, city: 'London' })
+    expect(b.all('select body from notes')).toEqual([{ body: 'Likes engines' }])
+    await expectSame(a, b)
+  })
+  it('comes back when they wrote to the computer that had not heard of it', async () => {
+    const { a, b } = await pair(), id = ada(a)!.id
+    await a.go()
+    b.trash.deleteContacts([id])
+    a.messages.receiveMessage({ channel: 'email', from: 'ada@example.com', body: 'Are you there?', subject: 'Hello', provider: 'gmail', providerId: 'g1', createdAt: Date.now() + 1000 })
+    await both(a, b)
+    for (const c of [a, b]) { expect(ada(c)?.id).toBe(id); expect(c.count('trash')).toBe(0); expect(c.all('select title from notifications').map(n => n.title)).toContain('Ada is back') }
+    // Read once more from the start, as after an update, that does not happen again to whoever was deleted since.
+    a.trash.deleteContacts([id]); await both(a, b)
+    a.state.saveLink({ whole: true }); await both(a, b)
+    expect([ada(a), ada(b)]).toEqual([null, null])
+    await expectSame(a, b)
+  })
+  it('gives the computer that is in use its 30 days when the other one was away for a month', async () => {
+    const { a, b } = await pair(), id = ada(a)!.id, ago = Date.now() - 31 * 86_400_000
+    // Deleted there on the first day without internet. Here the work went on.
+    b.trash.deleteContacts([id]); b.sqlite.prepare('update trash set deleted_at = ?').run(ago)
+    a.db.insert(a.tables.notes).values({ contactId: id, body: 'Signed today' }).run()
+    await both(a, b)
+    expect(ada(a)).toBeNull()
+    expect(await a.trash.emptyTrash()).toBe(0)
+    a.trash.bringBack([id]); await both(a, b)
+    expect(b.all('select body from notes')).toEqual([{ body: 'Signed today' }])
+    await expectSame(a, b)
+  })
+  it('deletes nothing for good before it knows what others did meanwhile', async () => {
+    const { a, b } = await pair(), id = ada(a)!.id
+    a.trash.deleteContacts([id]); a.sqlite.prepare('update trash set deleted_at = ?').run(Date.now() - 29 * 86_400_000); await both(a, b)
+    b.trash.bringBack([id]); await b.go()
+    // The one that does the work is started again after a break.
+    a.close(); const again = await openCopy(a.dir)
+    expect([again.sync.inStep(), again.count('trash')]).toEqual([false, 1])
+    await again.go()
+    expect([again.sync.inStep(), again.count('trash'), ada(again)?.id]).toEqual([true, 0, id])
+  })
+  it('goes for good on both, and who asked for silence is remembered on both', async () => {
+    const { a, b } = await pair(), id = ada(a)!.id
+    a.contacts.setDnd(id, { email: true }); a.trash.deleteContacts([id]); await both(a, b)
+    expect(await a.trash.emptyTrash(Date.now() + 31 * 86_400_000)).toBe(1)
+    await both(a, b)
+    expect([a, b].map(c => c.all('select id from contacts where id = ?', id).length)).toEqual([0, 0])
+    expect(b.contacts.createContact({ firstName: 'Ada', email: 'ada@example.com' }).dnd).toEqual({ email: true })
+    await both(a, b); await expectSame(a, b)
+  })
+})
+
 describe('offline, crashes and trouble', () => {
   it('works without internet and catches up afterwards', async () => {
     const { a, b } = await pair()
@@ -614,6 +680,24 @@ describe('offline, crashes and trouble', () => {
     await expectSame(back, b)
   })
 
+  it('notices it also when only one more round went up since, and something new waits already', async () => {
+    const a = await openCopy()
+    a.contacts.createContact({ firstName: 'Ada' })
+    await a.connect()
+    const backup = path.join(a.dir, 'earlier.db')
+    await a.sqlite.backup(backup)
+    a.contacts.createContact({ firstName: 'Afterwards' })
+    await a.go()
+    a.close()
+    fs.copyFileSync(backup, path.join(a.dir, 'crm.db'))
+    for (const end of ['-wal', '-shm']) fs.rmSync(path.join(a.dir, `crm.db${end}`), { force: true })
+    const back = await openCopy(a.dir)
+    // Whatever goes up first would make the two look alike again, and then Afterwards comes back some day.
+    back.contacts.createContact({ firstName: 'Newer' })
+    await back.go()
+    expect(back.state.link()!.apart).toBe('rewound')
+    expect((await there(`select first_name from crm.contacts order by first_name`)).map((r: any) => r.first_name)).toEqual(['Ada', 'Afterwards'])
+  })
   it('stops on the others when one computer puts its own data there', async () => {
     const { a, b } = await pair(), c = await openCopy()
     c.contacts.createContact({ firstName: 'Fresh start' })

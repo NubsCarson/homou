@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm'
-import { getPath, matches } from '../../shared/conditions.ts'
+import { getPath } from '../../shared/conditions.ts'
 import type { Schedule, Workflow, WorkflowTrigger } from '../../shared/types.ts'
 import { triggerDef } from '../../shared/workflows.ts'
 import { db, opportunities } from '../db/index.ts'
@@ -12,6 +12,7 @@ import { listSmartLists } from '../services/lists.ts'
 import { enrollAs, type EnrollIds } from './engine.ts'
 import { publishedWorkflows } from './events.ts'
 import { alertOnce } from './runs.ts'
+import { asMaker, holds, keepers } from './team.ts'
 import { birthdayIn, clockTime, dateKey, lastDue, local, moments, savedDate, shift } from './time.ts'
 
 const DAY = 86_400_000
@@ -32,7 +33,7 @@ export function checkClock(now = Date.now()) {
   for (const { wf, version } of publishedWorkflows()) for (const t of version.graph.triggers) {
     const since = Math.max(from, version.createdAt)
     const start = (ids: EnrollIds, key: string) => {
-      if (t.filters?.conditions.length && !matches(buildContext(ids), t.filters, now)) return
+      if (t.filters?.conditions.length && !holds(wf, buildContext(ids), t.filters, now)) return
       if ('run' in runAs({ actor: 'workflow', depth: 0 }, () => enrollAs(wf, ids, { type: t.type, label: triggerDef(t.type)?.label, key }))) started = true
     }
     if (t.type === 'schedule') onSchedule(wf, t, since, now, start)
@@ -52,8 +53,8 @@ function onSchedule(wf: Workflow, t: WorkflowTrigger, since: number, now: number
   const key = `${t.id}:${at}`, { smartListId } = t.config
   if (!smartListId) return start({}, key)
   const list = listSmartLists('contact').find(l => l.id === smartListId)
-  if (!list) return alertOnce(`list:${wf.id}`, DAY, `"${wf.name}" did not run`, { body: 'The list it runs for was deleted. Pick another one in its trigger.', link: `/workflows/${wf.id}` })
-  for (const contactId of listContacts({ filters: list.filters, limit: 1 }).ids) start({ contactId }, key)
+  if (!list) return alertOnce(`list:${wf.id}`, DAY, `"${wf.name}" did not run`, { body: 'The list it runs for was deleted. Pick another one in its trigger.', link: `/workflows/${wf.id}`, to: keepers(wf) })
+  for (const contactId of asMaker(wf, () => listContacts({ filters: list.filters, limit: 1 })).ids) start({ contactId }, key)
 }
 
 function onBirthday(t: WorkflowTrigger, since: number, now: number, start: Start) {

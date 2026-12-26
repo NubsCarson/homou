@@ -7,10 +7,11 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { api } from '@/lib/api'
 import { ago } from '@/lib/format'
+import { useIsOwner } from './sections'
 
 export const STATUS = ['supabase', 'status']
 /** `watch`: keeps asking while someone looks at the card. A first upload moves along every second. */
-export const useSupabase = (watch = false) => useQuery({ queryKey: STATUS, queryFn: () => api.get<SupabaseStatus>('/supabase/status'), refetchInterval: q => watch && (q.state.data?.progress || q.state.data?.update ? 1_000 : 5_000) })
+export const useSupabase = (watch = false) => useQuery({ queryKey: STATUS, queryFn: () => api.get<SupabaseStatus>('/supabase/status'), enabled: useIsOwner(), refetchInterval: q => watch && (q.state.data?.progress || q.state.data?.update ? 1_000 : 5_000) })
 export const both = (list: string[]) => new Intl.ListFormat('en').format(list)
 
 /** Moves the sending and the automations to this computer, after saying what that means. */

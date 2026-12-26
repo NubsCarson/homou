@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { ANY_TIME, DEFAULT_EMAIL, DEFAULT_SENDING, OFFICE_HOURS, SPREAD_ONLY } from '@shared/campaigns'
 import type { EmailSettings, Sending, SettingsPatch } from '@shared/types'
 import type { WorkflowSummary } from '@shared/views'
-import { emailSteps } from '@shared/workflows'
+import { DAYTIME, emailSteps } from '@shared/workflows'
 import { DateTimePicker } from '@/components/app/date-time'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -39,7 +39,7 @@ export function SettingsTab({ workflow: w }: { workflow: WorkflowSummary }) {
   useEffect(() => { if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'center' }) }, [hash, coming])
   const rules = (
     <Group title="When someone answers">
-      <div className="space-y-3">
+      <div className={FIELDS}>
         <Toggle label="Stop when they answer" note="Takes someone out as soon as they answer a message from it." checked={s.stopOnResponse} onChange={stopOnResponse => save({ stopOnResponse })} />
         {list && <Toggle label="Also stop for their colleagues" note="One answer is enough for everyone at the same company." checked={list.stopForCompany} onChange={stopForCompany => set({ stopForCompany })} disabled={!s.stopOnResponse} />}
         {list && <Toggle label="Automatic answers count too" note="Such as out of office. Off, they keep getting follow-ups." checked={list.stopOnAutoReply} onChange={stopOnAutoReply => set({ stopOnAutoReply })} disabled={!s.stopOnResponse} />}
@@ -51,7 +51,7 @@ export function SettingsTab({ workflow: w }: { workflow: WorkflowSummary }) {
   const spread = emails && <Group id="spread" title="People you add" description={sending && w.draft.triggers.length ? 'People who start by themselves get everything right away, a list goes a little each day.' : undefined}><Toggle label="Spread their emails over the day" note="Emails go out a few at a time in the hours you choose, not all at once." checked={!!sending} onChange={on => save({ sending: on ? { ...DEFAULT_SENDING, ...SPREAD_ONLY, timezone: account?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone } : null })} /></Group>
   if (coming) return null
   return (
-    <div className="mx-auto max-w-2xl space-y-9 pb-10">
+    <div className="@container space-y-9 pb-10">
       {list && <When s={list} set={set} />}
       {list && <HowMuch workflow={w} s={list} set={set} />}
       {emails && <Group id="mailboxes" title={list ? 'Mailboxes' : 'Send emails from'}><Mailboxes workflow={w} /></Group>}
@@ -66,17 +66,17 @@ export function SettingsTab({ workflow: w }: { workflow: WorkflowSummary }) {
           <CollapsibleContent className="space-y-9 pt-5">
             {list && (
               <Group title="Order and pace">
-                <div className="space-y-4">
+                <div className={FIELDS}>
                   <Line label="Most new people a day" >{id => <Num id={id} placeholder="No limit" value={list.newPerDay} max={10_000} onChange={newPerDay => set({ newPerDay })} />}</Line>
                   <Toggle label="Follow-ups go first" note="When a day is full, people who already got an email come before new ones." checked={list.followUpsFirst} onChange={followUpsFirst => set({ followUpsFirst })} />
-                  <Line label="Minutes between two emails" note="From one mailbox, plus some more by chance. Empty is what the mailbox is set to, and the longer one counts."><span className="flex items-center gap-2"><Num label="Least minutes" value={list.gapMin} max={240} onChange={gapMin => set({ gapMin })} /><span className="text-muted-foreground">plus up to</span><Num label="More by chance" min={0} value={list.gapRandom} max={240} onChange={gapRandom => set({ gapRandom })} /></span></Line>
+                  <Line label="Minutes between two emails" note="From one mailbox, plus some more by chance. Empty is what the mailbox is set to, and the longer one counts."><span className="flex items-center gap-2"><Num label="Least minutes" value={list.gapMin} max={240} onChange={gapMin => set({ gapMin })} /><span className="shrink-0 text-muted-foreground">plus up to</span><Num label="More by chance" min={0} value={list.gapRandom} max={240} onChange={gapRandom => set({ gapRandom })} /></span></Line>
                   <Line label="People per company a day" note="Empty is the same as for all automations. 0 is no limit.">{id => <Num id={id} min={0} placeholder={protection && (protection.perCompany ? String(protection.perCompany) : 'No limit')} value={list.perCompanyDay} max={1000} onChange={perCompanyDay => set({ perCompanyDay })} />}</Line>
                 </div>
               </Group>
             )}
             {list && (
               <Group title="When emails bounce" description="Bounces hurt your name as a sender. People who bounce or unsubscribe never get another email.">
-                <div className="space-y-4">
+                <div className={FIELDS}>
                   <Toggle label="Pause it when too many bounce" checked={list.pauseOnBounces} onChange={pauseOnBounces => set({ pauseOnBounces })} />
                   {list.pauseOnBounces && <Line label="Too many is, in percent" note="Empty is the same as for all automations. You change that one under Mailboxes.">{id => <Num id={id} placeholder={protection && String(protection.bounceLimit)} value={list.bounceLimit} max={50} onChange={bounceLimit => set({ bounceLimit })} />}</Line>}
                 </div>
@@ -93,7 +93,7 @@ export function SettingsTab({ workflow: w }: { workflow: WorkflowSummary }) {
             {list && <Group title="When someone is interested" description="Adds an opportunity as soon as an answer is labelled Interested, Wants to meet or Has a question."><Interested s={list} set={set} /></Group>}
             {list && (
               <Group title="Who is left out">
-                <div className="space-y-3">
+                <div className={FIELDS}>
                   <Toggle label="Also write to customers" checked={list.includeCustomers} onChange={includeCustomers => set({ includeCustomers })} />
                   <Toggle label="Also write to people in another email campaign" note="They could hear from you twice in the same week." checked={list.includeBusy} onChange={includeBusy => set({ includeBusy })} />
                   <Toggle label="Also write to shared addresses" note="Such as info@, sales@ and contact@, which several people read." checked={list.sharedAddresses} onChange={sharedAddresses => set({ sharedAddresses })} />
@@ -101,7 +101,7 @@ export function SettingsTab({ workflow: w }: { workflow: WorkflowSummary }) {
               </Group>
             )}
             <Group title="On every email" description="People who asked for no emails, or are on your never-email list, are left off.">
-              <div className="space-y-4"><Line label="Cc">{id => <Addresses id={id} value={email.cc} onChange={cc => setEmail({ cc })} />}</Line><Line label="Bcc" note="Only you see that they got it.">{id => <Addresses id={id} value={email.bcc} onChange={bcc => setEmail({ bcc })} />}</Line></div>
+              <div className={FIELDS}><Line label="Cc">{id => <Addresses id={id} value={email.cc} onChange={cc => setEmail({ cc })} />}</Line><Line label="Bcc" note="Only you see that they got it.">{id => <Addresses id={id} value={email.bcc} onChange={bcc => setEmail({ bcc })} />}</Line></div>
             </Group>
             {!list && <Group title="How they can say no"><OptOut email={email} onChange={setEmail} /></Group>}
             {spread}
@@ -113,6 +113,9 @@ export function SettingsTab({ workflow: w }: { workflow: WorkflowSummary }) {
   )
 }
 
+/** Next to each other as far as there is room. */
+const FIELDS = 'cols-104 gap-x-8 gap-y-4'
+
 // ---- When and how much ----
 
 const PRESETS = [['any', 'Any time'], ['office', 'Office hours', 'Monday to Friday, 9 AM to 5 PM'], ['own', 'Own times']] as const
@@ -123,7 +126,7 @@ export function SendTimes({ windows, onChange }: { windows: Sending['windows']; 
   const at = (i: number, patch: Partial<Sending['windows'][number]>) => onChange(windows.with(i, { ...windows[i], ...patch }))
   const choose = (v: string) => { setOwn(v === 'own'); if (v === 'any') onChange(ANY_TIME); if (v === 'office') onChange(OFFICE_HOURS); if (v === 'own' && kind === 'any') onChange(OFFICE_HOURS) }
   return (
-    <div className="space-y-4">
+    <div className="max-w-2xl space-y-4">
       <Pick value={shown} onChange={choose} options={PRESETS.map(([v, label]) => [v, label])} inline />
       {shown === 'own' && (
         <div className="space-y-2">
@@ -147,9 +150,11 @@ function When({ s, set }: { s: Sending; set: (patch: Partial<Sending>) => void }
     <Group title="When it sends" description={`${windowsText(s.windows)}. Spread out, never all at once.`}>
       <div className="space-y-4">
         <SendTimes windows={s.windows} onChange={windows => set({ windows })} />
-        <Line label="Time zone">{id => <div className="w-72 max-w-full"><TimeZone id={id} value={s.timezone} onChange={timezone => set({ timezone })} /></div>}</Line>
-        <Line label="First day"><Day value={s.startDate} placeholder="As soon as you turn it on" onChange={startDate => set({ startDate })} /></Line>
-        <Line label="Last day" note={s.endDate ? 'It pauses after that day.' : undefined}><Day value={s.endDate} placeholder="No last day" onChange={endDate => set({ endDate })} /></Line>
+        <div className={FIELDS}>
+          <Line label="Time zone">{id => <div className="w-72 max-w-full"><TimeZone id={id} value={s.timezone} onChange={timezone => set({ timezone })} /></div>}</Line>
+          <Line label="First day"><Day value={s.startDate} placeholder="As soon as you turn it on" onChange={startDate => set({ startDate })} /></Line>
+          <Line label="Last day" note={s.endDate ? 'It pauses after that day.' : undefined}><Day value={s.endDate} placeholder="No last day" onChange={endDate => set({ endDate })} /></Line>
+        </div>
       </div>
     </Group>
   )
@@ -168,7 +173,7 @@ function Hours({ s, mixed, save }: { s: WorkflowSummary['settings']; mixed: bool
   return (
     <Group title="Hours">
       <div className="space-y-4">
-        <Toggle label={mixed ? 'Only message people who start by themselves between' : 'Only message them between'} note="Texts and emails outside these hours wait for the next opening." checked={!!w} onChange={on => save({ window: on ? { start: '09:00', end: '18:00', days: WEEK } : null })} />
+        <Toggle label={mixed ? 'Only message people who start by themselves between' : 'Only message them between'} note="Texts and emails outside these hours wait for the next opening." checked={!!w} onChange={on => save({ window: on ? DAYTIME : null })} />
         {w && (
           <div className="ml-11 max-w-md space-y-2">
             <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><Time label="From" value={w.start} onChange={start => save({ window: { ...w, start } })} />and<Time label="Until" value={w.end} onChange={end => save({ window: { ...w, end } })} /></span>
@@ -197,7 +202,7 @@ function Tracking({ email: e, onChange }: { email: EmailSettings; onChange: (pat
 function OptOut({ email: e, onChange }: { email: EmailSettings; onChange: (patch: Partial<EmailSettings>) => void }) {
   const link = useNeed('unsubscribe_links'), [text, setText] = useState<string | null>(null)
   return (
-    <div className="space-y-3">
+    <div className="max-w-2xl space-y-3">
       <Pick value={e.optOut} onChange={optOut => onChange({ optOut, ...(optOut === 'link' && /\breply\b/i.test(e.optOutText) ? { optOutText: 'Unsubscribe' } : optOut === 'line' && e.optOutText === 'Unsubscribe' ? { optOutText: DEFAULT_EMAIL.optOutText } : {}) })} options={[['line', 'Ask them to reply'], ['link', 'An unsubscribe link', link.missing ? (e.optOut === 'link' ? link.without : `Needs ${link.name}`) : undefined], ['none', 'Nothing', 'Many countries require a way to opt out of marketing emails']]} />
       {e.optOut === 'link' && <NeedNote name="unsubscribe_links" />}
       {e.optOut !== 'none' && <Input aria-label="Text at the end of each email" value={text ?? e.optOutText} maxLength={300} onChange={x => setText(x.target.value)} onBlur={() => { if (text?.trim() && text.trim() !== e.optOutText) onChange({ optOutText: text.trim() }); setText(null) }} onKeyDown={x => { if (x.key === 'Enter') x.currentTarget.blur() }} />}

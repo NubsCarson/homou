@@ -1,7 +1,9 @@
 import { CalendarDays, CircleCheckBig, Clock } from 'lucide-react'
 import type { CustomField, OpportunityView, TaskView } from '@shared/types'
 import { ContactAvatar } from '@/components/app/contact'
+import { usePeople } from '@/components/app/person'
 import { valueText } from '@/features/contacts/data'
+import { AssignFace } from '@/features/records/assign'
 import { dayLabel, phoneText, plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { daysInStage, isStale, statusOf, type StageView } from './deals'
@@ -18,10 +20,11 @@ export function customText(field: CustomField, value: unknown) {
   return field.type === 'checkbox' && value !== true ? '' : valueText(field.type, value)
 }
 
-export type CardContext = { show: string[]; stage: StageView; customFields: CustomField[]; money: (cents: number) => string }
-export function DealCard({ deal: o, task, ctx: { show, stage, customFields, money }, className }: { deal: OpportunityView; task?: TaskView; ctx: CardContext; className?: string }) {
-  const on = (key: string) => show.includes(key)
-  const people = [on('contact') && o.contactName !== o.name && o.contactName, on('company') && o.companyName !== o.name && o.companyName].filter(Boolean).join(' · ')
+/** `stageOf`: when the columns are teammates, the stage of each card. Then the card names it. */
+export type CardContext = { show: string[]; stage: StageView; stageOf?: Map<string, StageView>; customFields: CustomField[]; money: (cents: number) => string }
+export function DealCard({ deal: o, task, ctx: { show, stage: column, stageOf, customFields, money }, className }: { deal: OpportunityView; task?: TaskView; ctx: CardContext; className?: string }) {
+  const on = (key: string) => show.includes(key), team = usePeople().team.length > 0, stage = stageOf?.get(o.stageId) ?? column
+  const people = [stageOf && o.stageName, on('contact') && o.contactName !== o.name && o.contactName, on('company') && o.companyName !== o.name && o.companyName].filter(Boolean).join(' · ')
   const stale = isStale(o, stage)
   const extra = [on('source') && o.source, on('email') && o.contactEmail, on('phone') && phoneText(o.contactPhone), on('created') && `Added ${dayLabel(o.createdAt)}`].filter(Boolean) as string[]
   const custom = customFields.filter(f => on(`custom.${f.key}`)).map(f => ({ name: f.name, text: customText(f, o.custom[f.key]) })).filter(f => f.text)
@@ -33,7 +36,8 @@ export function DealCard({ deal: o, task, ctx: { show, stage, customFields, mone
           <p className="line-clamp-2 leading-snug font-medium">{o.name}</p>
           {people && <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{people}</p>}
         </div>
-        {on('contact') && o.contactName && <ContactAvatar name={o.contactName} className="size-6" />}
+        {/* Never two circles for one card. With a team it is the teammate, and the contact is named below. */}
+        {team ? <AssignFace things={{ what: 'opportunities', ids: [o.id], name: o.name, about: o.contactName }} value={o.assignedId} name={`card:${o.id}`} /> : on('contact') && o.contactName && <ContactAvatar name={o.contactName} className="size-6" />}
       </div>
       {extra.map(text => <p key={text} className="mt-1 truncate text-xs text-muted-foreground">{text}</p>)}
       {custom.map(f => <p key={f.name} className="mt-1 truncate text-xs"><span className="text-muted-foreground">{f.name}: </span>{f.text}</p>)}

@@ -14,7 +14,7 @@ const TAB = 'relative flex h-10 shrink-0 items-center px-2.5 text-sm whitespace-
 const ACTIVE = 'font-medium text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-brand'
 
 /** The overview first, then your own pages. Drag to reorder. When they no longer fit, they scroll and a menu lists them all. */
-export function DashboardTabs({ dashboards, active, search, onNew }: { dashboards: Dashboard[]; active: string | null; /** The dates, which stay the same from page to page. */ search: string; onNew: () => void }) {
+export function DashboardTabs({ dashboards, active, search, who, onNew }: { dashboards: Dashboard[]; /** Whose numbers the pages show. */ who?: string; active: string | null; /** The dates, which stay the same from page to page. */ search: string; onNew: () => void }) {
   const navigate = useNavigate(), strip = useRef<HTMLDivElement>(null), [cut, setCut] = useState(false)
   useLayoutEffect(() => {
     // Also when the strip gets narrower, because Ask AI opened next to it, the open page stays in sight.
@@ -28,7 +28,7 @@ export function DashboardTabs({ dashboards, active, search, onNew }: { dashboard
     <nav aria-label="Reports" className="flex shrink-0 items-center gap-1 border-b pr-2 print:hidden">
       <div ref={strip} className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden px-2 [scrollbar-width:none]">
         <Link to={to(null)} aria-current={active ? undefined : 'page'} className={cn(TAB, !active && ACTIVE)}>Overview</Link>
-        <SortableList horizontal ids={dashboards.map(d => d.id)} onReorder={orderDashboards}>{dashboards.map(d => <Tab key={d.id} d={d} active={d.id === active} to={to(d.id)} onNear={() => prefetchData(d, search)} />)}</SortableList>
+        <SortableList horizontal ids={dashboards.map(d => d.id)} onReorder={orderDashboards}>{dashboards.map(d => <Tab key={d.id} d={d} active={d.id === active} to={to(d.id)} onNear={() => prefetchData(d, search, who)} />)}</SortableList>
       </div>
       {cut && (
         <DropdownMenu>

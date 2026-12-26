@@ -5,19 +5,22 @@ import type { ConditionGroup, Contact, ContactView, Conversation, Dnd, Tag } fro
 import { matches } from '../../shared/conditions.ts'
 import { byName } from '../../shared/words.ts'
 import { triggerDef } from '../../shared/workflows.ts'
-import { activities, appointments, companies, contacts, contactTags, conversations, db, emailSends, files, forgotten, messages, calls, notes, opportunities, settings, tags, tasks, aiRuns, approvals, workflowPeople, workflowRuns } from '../db/index.ts'
+import { activities, appointments, companies, contacts, contactTags, conversations, db, emailSends, files, forgotten, messages, calls, notes, opportunities, settings, silenced, tags, tasks, aiRuns, approvals, withDeleted, workflowPeople, workflowRuns, seesAll, contactFollowers } from '../db/index.ts'
+import { ai } from '../lib/ai-hooks.ts'
 import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { byHundreds } from '../lib/parts.ts'
 import { normalizeEmail, normalizePhone, formatPhone } from '../lib/phone.ts'
 import { finish, GOING } from '../workflows/runs.ts'
-import { logActivity, logChanges, logMany } from './activity.ts'
+import { logActivity, logChanges, logMany, notify } from './activity.ts'
+import { adder, assign, follow, letFollowersGo, tell } from './assign.ts'
 import { refreshConsent } from './consent.ts'
-import { deleteAppointment, listAppointments } from './calendars.ts'
 import { keepAddresses } from './email-log.ts'
+import { forMe, nameOf, personForNew, team, whoseOnly } from './members.ts'
 import { letGo } from './opportunities.ts'
 import { arrange, foundIn, inOrder } from './search.ts'
 import { addTag, removeTag } from './tags.ts'
+import { bringBack } from './trash.ts'
 
 export type ContactInput = Partial<Omit<Contact, 'id' | 'createdAt' | 'updatedAt' | 'brief' | 'lastActivityAt'>> & { name?: string; companyName?: string; tags?: string[] }
 
@@ -30,7 +33,8 @@ function toViews(rows: { contact: Contact; companyName: string | null }[]): Cont
     ? db.select({ contactId: contactTags.contactId, tag: tags }).from(contactTags).innerJoin(tags, eq(tags.id, contactTags.tagId)).orderBy(inOrder(tags.name)).all()
     : db.select({ contactId: contactTags.contactId, tag: tags }).from(contactTags).innerJoin(tags, eq(tags.id, contactTags.tagId)).where(inArray(contactTags.contactId, ids)).orderBy(inOrder(tags.name)).all()
   for (const { contactId, tag } of tagRows) byContact.set(contactId, [...(byContact.get(contactId) ?? []), tag])
-  return rows.map(r => ({ ...r.contact, name: fullName(r.contact), companyName: r.companyName, tags: byContact.get(r.contact.id) ?? [] }))
+  // A company that is deleted, and may come back, is not theirs right now.
+  return rows.map(r => ({ ...r.contact, companyId: r.companyName == null ? null : r.contact.companyId, name: fullName(r.contact), companyName: r.companyName, tags: byContact.get(r.contact.id) ?? [] }))
 }
 const base = () => db.select({ contact: contacts, companyName: companies.name }).from(contacts).leftJoin(companies, eq(companies.id, contacts.companyId))
 
@@ -47,7 +51,7 @@ export const allContacts = () => toViews(base().all())
 export function contactRecord(c: ContactView, stats?: Stats) {
   const conv = stats ?? contactStats([c.id]).get(c.id)
   return {
-    ...c.custom,
+    assigned_id: c.assignedId, follower_ids: conv?.followerIds ?? [], ...c.custom,
     id: c.id, name: c.name, first_name: c.firstName, last_name: c.lastName, email: c.email, phone: formatPhone(c.phone), phone_raw: c.phone,
     company_name: c.companyName, job_title: c.jobTitle, type: c.type, source: c.source, website: c.website,
     address1: c.address1, city: c.city, state: c.state, postal_code: c.postalCode, country: c.country,
@@ -58,7 +62,7 @@ export function contactRecord(c: ContactView, stats?: Stats) {
     last_inbound_at: conv?.lastInboundAt ?? null, last_outbound_at: conv?.lastOutboundAt ?? null, open_opportunities: conv?.openOpportunities ?? 0,
   } as Record<string, any>
 }
-type Stats = { lastInboundAt: number | null; lastOutboundAt: number | null; openOpportunities: number }
+type Stats = { lastInboundAt: number | null; lastOutboundAt: number | null; openOpportunities: number; followerIds?: string[] }
 export const NO_STATS: Stats = { lastInboundAt: null, lastOutboundAt: null, openOpportunities: 0 }
 export function contactStats(ids?: string[]) {
   const out = new Map<string, Stats>()
@@ -66,6 +70,7 @@ export function contactStats(ids?: string[]) {
   const few = ids && ids.length <= 500
   for (const r of db.select({ id: conversations.contactId, i: conversations.lastInboundAt, o: conversations.lastOutboundAt }).from(conversations).where(few ? inArray(conversations.contactId, ids) : undefined).all()) Object.assign(get(r.id), { lastInboundAt: r.i, lastOutboundAt: r.o })
   for (const r of db.select({ id: opportunities.contactId, n: sql<number>`count(*)` }).from(opportunities).where(sql`${opportunities.status} = 'open'${few ? sql` and ${inArray(opportunities.contactId, ids)}` : sql``}`).groupBy(opportunities.contactId).all()) if (r.id) get(r.id).openOpportunities = r.n
+  for (const r of db.select({ id: contactFollowers.contactId, who: contactFollowers.memberId }).from(contactFollowers).where(few ? inArray(contactFollowers.contactId, ids) : undefined).all()) { const s = get(r.id); s.followerIds = [...s.followerIds ?? [], r.who] }
   return out
 }
 
@@ -81,13 +86,14 @@ const yes = (v: unknown) => v === 1
 const blocked = (channel: string) => ({ at: sql`coalesce(json_extract(${contacts.dnd}, '$.all') or json_extract(${contacts.dnd}, ${`$.${channel}`}), 0)`, read: yes })
 /** Where a filter finds what contactRecord calls these. Reading only that keeps a list of tens of thousands quick. A name that is not here is one of your own fields. */
 const FILTERED: Record<string, { at: SQL | SQLiteColumn; read?: (v: unknown) => unknown }> = {
-  id: { at: contacts.id }, name: { at: NAME }, first_name: { at: contacts.firstName }, last_name: { at: contacts.lastName }, email: { at: contacts.email },
+  id: { at: contacts.id }, assigned_id: { at: contacts.assignedId }, name: { at: NAME }, first_name: { at: contacts.firstName }, last_name: { at: contacts.lastName }, email: { at: contacts.email },
   // Filters compare digits, so the way it is shown makes no difference.
   phone: { at: contacts.phone }, phone_raw: { at: contacts.phone }, company_name: { at: companies.name }, job_title: { at: contacts.jobTitle }, type: { at: contacts.type }, source: { at: contacts.source }, website: { at: contacts.website },
   address1: { at: contacts.address1 }, city: { at: contacts.city }, state: { at: contacts.state }, postal_code: { at: contacts.postalCode }, country: { at: contacts.country },
   full_address: { at: sql`concat_ws(', ', nullif(${contacts.address1}, ''), nullif(${contacts.city}, ''), nullif(concat_ws(' ', nullif(${contacts.state}, ''), nullif(${contacts.postalCode}, '')), ''))` },
   timezone: { at: contacts.timezone }, date_of_birth: { at: contacts.dateOfBirth }, dnd_sms: blocked('sms'), dnd_email: blocked('email'), dnd_call: blocked('call'), created_at: { at: contacts.createdAt }, last_activity_at: { at: contacts.lastActivityAt },
   last_inbound_at: { at: sql`(select ${conversations.lastInboundAt} from ${conversations} where ${conversations.contactId} = ${contacts.id})` }, last_outbound_at: { at: sql`(select ${conversations.lastOutboundAt} from ${conversations} where ${conversations.contactId} = ${contacts.id})` },
+  follower_ids: { at: sql`(select json_group_array(member_id) from ${contactFollowers} where ${contactFollowers.contactId} = ${contacts.id})`, read: v => JSON.parse(v as string) },
   open_opportunities: { at: sql`(select count(*) from ${opportunities} where ${opportunities.contactId} = ${contacts.id} and ${opportunities.status} = 'open')` },
 }
 const COLUMNS = getTableColumns(contacts)
@@ -100,25 +106,25 @@ function tagsByContact<K extends 'id' | 'name'>(what: K, byName = false) {
 }
 
 export type ContactQuery = {
-  search?: string; filters?: ConditionGroup; sort?: string; dir?: 'asc' | 'desc'; limit?: number; offset?: number; companyId?: string
+  search?: string; filters?: ConditionGroup; sort?: string; dir?: 'asc' | 'desc'; limit?: number; offset?: number; companyId?: string; /** Whose: see `whose` in shared/inputs.ts. */ who?: string
   /** People who are only here because an automation writes to them. They are left out, unless the filters ask about the type or it is about one company. `last` lists them after everyone else. */
   cold?: 'only' | 'last'
 }
 /** `cold` is how many cold leads match too but were left out. */
 export function listContacts(q: ContactQuery = {}) {
-  const conditions = q.filters?.conditions ?? [], paths = [...new Set(conditions.map(c => c.field))].map(f => f.split('.'))
+  const filters = forMe(q.filters), conditions = filters?.conditions ?? [], paths = [...new Set(conditions.map(c => c.field))].map(f => f.split('.'))
   const cold = q.cold ?? (q.companyId ? 'last' : paths.some(([on, key]) => on === 'contact' && key === 'type') ? 'with' : 'out')
   const keys = [...new Set(paths.filter(([on, key]) => on === 'contact' && key).map(([, key]) => key))], read = keys.filter(k => k !== 'tag_ids' && k !== 'tags')
   const needle = q.search?.trim(), digits = needle && !/\p{L}/u.test(needle) ? needle.replace(/\D/g, '') : ''
   const newest = !q.sort || (q.sort === 'createdAt' && q.dir === 'desc')
   const sortBy = newest || q.sort === 'tags' ? null : q.sort === 'name' ? NAME : q.sort === 'companyName' ? sql`${companies.name}` : q.sort!.startsWith('custom.') ? own(q.sort!.slice(7)) : COLUMNS[q.sort as keyof typeof COLUMNS] ?? null
   const where = and(
-    q.companyId ? eq(contacts.companyId, q.companyId) : undefined, cold === 'only' ? eq(contacts.type, 'cold') : undefined,
+    q.companyId ? eq(contacts.companyId, q.companyId) : undefined, whoseOnly(contacts.assignedId, q.who), cold === 'only' ? eq(contacts.type, 'cold') : undefined,
     needle ? or(foundIn(HAYSTACK, needle), digits.length >= 3 ? sql`instr(coalesce(${contacts.phone}, '') || ' ' || ${contacts.additionalPhones}, ${digits}) > 0` : undefined) : undefined,
   )
   // Only what is asked about is read here. The rows on screen are looked up in full afterwards.
-  let rows = db.all<Record<string, any>>(sql`select ${contacts.id} id, ${contacts.type} = 'cold' cold${sortBy ? sql`, ${sortBy} v` : sql``}${sql.join(read.map((k, i) => sql`, ${FILTERED[k]?.at ?? own(k)} ${sql.raw(`f${i}`)}`))}
-    from ${contacts} left join ${companies} on ${companies.id} = ${contacts.companyId}${where ? sql` where ${where}` : sql``} order by ${contacts.createdAt} desc, ${contacts}.rowid`)
+  let rows = db.all<Record<string, any>>(sql`select ${contacts.id} id, ${contacts.createdAt} made, ${contacts}.rowid nr, ${contacts.type} = 'cold' cold${sortBy ? sql`, ${sortBy} v` : sql``}${sql.join(read.map((k, i) => sql`, ${FILTERED[k]?.at ?? own(k)} ${sql.raw(`f${i}`)}`))}
+    from ${contacts}${needle || read.length || q.sort === 'companyName' ? sql` left join ${companies} on ${companies.id} = ${contacts.companyId}` : sql``}${where ? sql` where ${where}` : sql``}`).sort((a, b) => b.made - a.made || a.nr - b.nr)
   if (conditions.length) {
     const ids = keys.includes('tag_ids') ? tagsByContact('id') : null, names = keys.includes('tags') ? tagsByContact('name', true) : null
     rows = rows.filter(r => {
@@ -126,14 +132,15 @@ export function listContacts(q: ContactQuery = {}) {
       read.forEach((k, i) => { const f = FILTERED[k]; contact[k] = f ? f.read ? f.read(r[`f${i}`]) : r[`f${i}`] : parse(r[`f${i}`]) })
       if (ids) contact.tag_ids = ids.get(r.id) ?? []
       if (names) contact.tags = names.get(r.id) ?? []
-      return matches({ contact }, q.filters)
+      return matches({ contact }, filters)
     })
   }
   const all = rows.length
   if (cold === 'out') rows = rows.filter(r => !r.cold)
   const left = all - rows.length
   if (q.sort && !newest) {
-    const names = q.sort === 'tags' ? tagsByContact('name') : null, custom = q.sort.startsWith('custom.')
+    const names = q.sort === 'tags' ? tagsByContact('name') : null, custom = q.sort.startsWith('custom.'), whose = q.sort === 'assignedId' ? new Map(team().map(p => [p.id, p.name])) : null
+    if (whose) for (const r of rows) r.v = whose.get(r.v)
     if (names || custom) for (const r of rows) r.v = names ? names.get(r.id)?.sort(byName).join(', ') : parse(r.v)
     rows = arrange(rows, q.dir)
   }
@@ -143,25 +150,28 @@ export function listContacts(q: ContactQuery = {}) {
 }
 export const countCold = () => db.select({ n: sql<number>`count(*)` }).from(contacts).where(eq(contacts.type, 'cold')).get()!.n
 
-export function findByAddress(address: { email?: string | null; phone?: string | null }): ContactView | null {
+type Address = { email?: string | null; phone?: string | null }
+function idsAt(address: Address) {
   const email = normalizeEmail(address.email), phone = normalizePhone(address.phone)
   if (!email && !phone) return null
-  const row = db.select({ id: contacts.id }).from(contacts).where(email
-    ? sql`${contacts.email} = ${email} or exists (select 1 from json_each(${contacts.additionalEmails}) where value = ${email})`
-    : sql`${contacts.phone} = ${phone} or exists (select 1 from json_each(${contacts.additionalPhones}) where value = ${phone})`).get()
-  return findContact(row?.id)
+  const [first, more, typed] = email ? [contacts.email, contacts.additionalEmails, email] : [contacts.phone, contacts.additionalPhones, phone]
+  // In two halves, so that both find their index. Together they read everybody, for each message that comes in.
+  return db.select({ id: contacts.id }).from(contacts).where(sql`${contacts.id} in (select id from ${contacts} where ${first} = ${typed} union all select id from ${contacts} where ${more} <> '[]' and exists (select 1 from json_each(${more}) where value = ${typed}))`)
 }
+export const findByAddress = (address: Address): ContactView | null => findContact(idsAt(address)?.get()?.id)
+/** Everybody who has this address, also who was deleted. A family shares a number, and somebody can be here twice until one of them is deleted. What any of them asked for counts for all. */
+export const everybodyAt = (address: Address): ContactView[] => withDeleted(() => [...contactsById(idsAt(address)?.all().map(c => c.id) ?? []).values()])
 
-/** Every number that somebody who wants no calls or no texts can be reached at. The wish belongs to the phone, whoever else is written down with it. */
+/** Every number that somebody who wants no calls or no texts can be reached at, also somebody who was deleted. The wish belongs to the phone, whoever else is written down with it. */
 export function silentNumbers(channel: 'sms' | 'call'): Set<string> {
-  const no = db.select({ phone: contacts.phone, more: contacts.additionalPhones }).from(contacts).where(sql`json_extract(${contacts.dnd}, '$.all') or json_extract(${contacts.dnd}, ${`$.${channel}`})`).all()
+  const no = withDeleted(() => db.select({ phone: contacts.phone, more: contacts.additionalPhones }).from(contacts).where(sql`json_extract(${contacts.dnd}, '$.all') or json_extract(${contacts.dnd}, ${`$.${channel}`})`).all())
   return new Set(no.flatMap(c => [c.phone, ...c.more]).filter(p => p != null))
 }
 
-/** People who may already be this person: the same email or phone, or exactly the same full name. */
+/** People who may already be this person: the same email or phone, or exactly the same full name. `deleted`: they can be brought back instead of adding them again. */
 export function findExisting(q: { email?: string; phone?: string; name?: string }) {
-  const out = new Map<string, { contact: ContactView; match: 'email' | 'phone' | 'name' }>()
-  for (const match of ['email', 'phone'] as const) { const c = q[match] ? findByAddress({ [match]: q[match] }) : null; if (c && !out.has(c.id)) out.set(c.id, { contact: c, match }) }
+  const out = new Map<string, { contact: ContactView; match: 'email' | 'phone' | 'name'; deleted?: true }>()
+  for (const match of ['email', 'phone'] as const) { const at = { [match]: q[match] }, here = q[match] ? findByAddress(at) : null, c = here ?? (q[match] ? withDeleted(() => findByAddress(at)) : null); if (c && !out.has(c.id)) out.set(c.id, { contact: c, match, ...(!here && { deleted: true }) }) }
   const name = q.name?.trim().replace(/\s+/g, ' ')
   if (name?.includes(' ')) for (const contact of toViews(base().where(sql`lower(${contacts.firstName} || ' ' || ${contacts.lastName}) = lower(${name})`).limit(3).all())) if (!out.has(contact.id)) out.set(contact.id, { contact, match: 'name' })
   return [...out.values()]
@@ -199,30 +209,57 @@ function lineUp(values: Partial<Contact>, before?: Contact) {
   return values
 }
 export function findOrCreateCompany(name: string) {
-  const found = db.select({ id: companies.id }).from(companies).where(sql`lower(${companies.name}) = lower(${name})`).get()
+  const find = () => db.select({ id: companies.id, assignedId: companies.assignedId }).from(companies).where(sql`lower(${companies.name}) = lower(${name})`).all(), all = find(), seen = (rows: typeof all) => rows.find(c => seesAll([c.id])), here = seen(all), found = here ?? seen(withDeleted(find))
+  // One that was deleted comes back, or there would be two of them as soon as somebody brings it back.
+  if (found && !here) bringBack([found.id])
   if (found) return found.id
+  const { by, depth } = currentActor(), [hidden] = all
+  // A link to one they do not see would show it to them, and a word about it would give it away. So they get one of their own, and whoever has the other one can put the two together.
+  if (hidden && depth < 99) notify(`${nameOf(by)} added a second "${name}"`, { to: hidden.assignedId ? [hidden.assignedId] : undefined, body: 'They do not see the one that is here already. Look whether the two belong together.', link: `/companies/${hidden.id}` })
   changed('companies')
   return db.insert(companies).values({ name }).returning({ id: companies.id }).get().id
 }
 function assertUnique(emails: (string | null | undefined)[], phones: (string | null | undefined)[], selfId?: string) {
   for (const address of [...emails.map(email => ({ email })), ...phones.map(phone => ({ phone }))]) {
-    const other = findByAddress(address)
-    if (other && other.id !== selfId) throw new AppError(`${other.name} already has that ${'email' in address ? 'email' : 'phone number'}`, { status: 409, code: 'duplicate', data: { contactId: other.id } })
+    const what = 'email' in address ? 'email' : 'phone number', other = findByAddress(address)
+    // Not even a name, or typing an address would be enough to find out who has it.
+    if (other && other.id !== selfId && !seesAll([other.id])) throw new AppError(other.assignedId ? `That ${what} is in the CRM already, with ${nameOf(other.assignedId)}. Ask them or an admin.` : `That ${what} is in the CRM already, but not with you. Ask an admin.`, { status: 409, code: 'taken' })
+    if (other && other.id !== selfId) throw new AppError(`${other.name} already has that ${what}`, { status: 409, code: 'duplicate', data: { contactId: other.id } })
+    // Two of them would be left once the old one is brought back.
+    const gone = other ? null : withDeleted(() => findByAddress(address))
+    if (gone && !seesAll([gone.id])) throw new AppError(`Somebody with that ${what} was deleted. Ask an admin to bring them back.`, { status: 409, code: 'taken' })
+    if (gone) throw new AppError(`${gone.name} has that ${what} and was deleted. Bring them back, with everything you had about them. It is under Settings, Data`, { status: 409, code: 'deleted', data: { contactId: gone.id, name: gone.name, what } })
   }
 }
 
 /** What someone typed to find a person, as the start of a new one. */
 export const typedPerson = (text: string): ContactInput => (text.includes('@') ? { email: text } : /^[\d\s()+.-]{7,}$/.test(text) ? { phone: text } : { name: text })
-export function createContact(input: ContactInput): ContactView {
+/** Whose somebody new is. Whoever adds them has them, and for the rest it says so under Settings, Team. `direct`: the teammate whose own number or mailbox they used. */
+const whoseNew = (direct?: string | null) => adder() ?? personForNew(direct)
+/** `direct`: the teammate whose own number or mailbox they used, when they got in touch. */
+export function createContact(input: ContactInput, direct?: string | null): ContactView {
   const values = lineUp(clean(input))
   if (!values.firstName && !values.lastName && !values.email && !values.phone) throw new AppError('Add a name, email or phone number')
   assertUnique([values.email, ...(values.additionalEmails ?? [])], [values.phone, ...(values.additionalPhones ?? [])])
-  return getContact(insertContact(values, input.tags))
+  return db.transaction(() => {
+    const id = insertContact(values, input.tags, direct), { actor, by } = currentActor()
+    if (values.assignedId && values.assignedId !== by && actor === 'me') tell(values.assignedId, [{ what: 'contacts', id, contactId: id }])
+    return getContact(id)
+  })
 }
+/** What somebody asked for before they were deleted for good, by the addresses they had. It still counts when they are brought in again. */
+export function askedBefore(addresses: (string | null | undefined)[]): Dnd | null {
+  const asked = db.select({ dnd: silenced.dnd }).from(silenced).where(sql`${silenced.address} in (select value from json_each(${JSON.stringify(addresses.filter(a => a))}))`).all()
+  return asked.length ? Object.assign({}, ...asked.map(a => a.dnd)) : null
+}
+const addressesOf = (c: Partial<Contact>) => [c.email, ...(c.additionalEmails ?? []), c.phone, ...(c.additionalPhones ?? [])]
+const ASKED = 'They had asked for this before you deleted them, and it still counts'
 /** For callers that already cleaned the values and checked for duplicates. */
-export function insertContact(values: Partial<Contact>, tagNames: string[] = []) {
-  const row = db.insert(contacts).values({ ...values, lastActivityAt: Date.now() }).returning().get()
+export function insertContact(values: Partial<Contact>, tagNames: string[] = [], direct?: string | null) {
+  const asked = askedBefore(addressesOf(values))
+  const row = db.insert(contacts).values({ ...values, assignedId: values.assignedId === undefined ? whoseNew(direct) : values.assignedId, ...(asked && { dnd: { ...values.dnd, ...asked } }), lastActivityAt: Date.now() }).returning().get()
   logActivity({ type: 'contact_created', title: 'Contact added', contactId: row.id, meta: { source: row.source } })
+  if (asked) logActivity({ type: 'dnd', title: ASKED, contactId: row.id, meta: { dnd: row.dnd } })
   for (const t of tagNames) addTag(row.id, t)
   emit('contact.created', { contactId: row.id, data: {} })
   changed('contacts', ...(row.companyId ? ['companies'] : []))
@@ -234,11 +271,13 @@ export function insertContact(values: Partial<Contact>, tagNames: string[] = [])
  * Nothing is announced: nobody has a workflow going yet, and a file never starts one.
  */
 export function insertContacts(people: { id: string; values: Partial<Contact>; tags: Tag[] }[]) {
+  const silent = people.flatMap(p => { const asked = askedBefore(addressesOf(p.values)); if (!asked) return []; p.values = { ...p.values, dnd: { ...p.values.dnd, ...asked } }; return [p] })
   const now = Date.now(), pairs = people.flatMap(p => [...new Map(p.tags.map(t => [t.id, t])).values()].map(tag => ({ contactId: p.id, tag })))
   byHundreds(people, some => db.insert(contacts).values(some.map(p => ({ ...p.values, id: p.id, lastActivityAt: now }))).run())
   byHundreds(pairs, some => db.insert(contactTags).values(some.map(p => ({ contactId: p.contactId, tagId: p.tag.id }))).run())
   logMany([
     ...people.map(p => ({ type: 'contact_created', title: 'Contact added', contactId: p.id, meta: { source: p.values.source ?? null } })),
+    ...silent.map(p => ({ type: 'dnd', title: ASKED, contactId: p.id, meta: { dnd: p.values.dnd } })),
     ...pairs.map(p => ({ type: 'tag_added', title: `Tag added: ${p.tag.name}`, contactId: p.contactId, meta: { tagId: p.tag.id } })),
   ])
   if (people.length) changed('contacts', 'companies', 'tags')
@@ -254,7 +293,7 @@ function dndTitle(was: Record<string, any>, now: Record<string, any>) {
   return text[0].toUpperCase() + text.slice(1)
 }
 /** `dndReason` is what the timeline says when do not disturb changes. Without it, it says what was turned off or on. */
-export function updateContact(id: string, input: ContactInput, dndReason?: string): ContactView {
+export function updateContact(id: string, { assignedId, ...input }: ContactInput, dndReason?: string): ContactView {
   const before = getContact(id)
   const values = lineUp(clean(input), before)
   if (input.custom) {
@@ -262,7 +301,10 @@ export function updateContact(id: string, input: ContactInput, dndReason?: strin
     for (const [k, v] of Object.entries(values.custom)) if (v == null || v === '') delete values.custom[k]
   }
   const added = (now: (string | null | undefined)[], was: (string | null)[]) => now.filter(v => !was.includes(v ?? null))
-  assertUnique(added([values.email, ...(values.additionalEmails ?? [])], [before.email, ...before.additionalEmails]), added([values.phone, ...(values.additionalPhones ?? [])], [before.phone, ...before.additionalPhones]), id)
+  const emails = added([values.email, ...(values.additionalEmails ?? [])], [before.email, ...before.additionalEmails]), phones = added([values.phone, ...(values.additionalPhones ?? [])], [before.phone, ...before.additionalPhones])
+  assertUnique(emails, phones, id)
+  const asked = askedBefore([...emails, ...phones])
+  if (asked) values.dnd = { ...before.dnd, ...values.dnd, ...asked }
   // What was known about the old address says nothing about a new one.
   if (values.email !== undefined && values.email !== before.email && values.emailStatus === undefined) values.emailStatus = null
   if (Object.keys(values).length) db.update(contacts).set(values).where(eq(contacts.id, id)).run()
@@ -271,10 +313,11 @@ export function updateContact(id: string, input: ContactInput, dndReason?: strin
     for (const t of before.tags) if (!wanted.has(t.id) && !wanted.has(t.name)) removeTag(id, t.id)
     for (const t of wanted) addTag(id, t)
   }
+  if (assignedId !== undefined) assign({ what: 'contacts', ids: [id], to: assignedId ? { kind: 'member', id: assignedId } : { kind: 'nobody' } })
   const after = getContact(id)
   // How many deals there are and when they last wrote is not compared, so nobody has to look it up.
   const was = contactRecord(before, NO_STATS), now = contactRecord(after, NO_STATS)
-  const fields = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter(k => !/^(tags|tag_ids|last_|open_)/.test(k) && JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null))
+  const fields = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter(k => !/^(tags|tag_ids|last_|open_|assigned_id|follower_ids)/.test(k) && JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null))
   const dndChanged = fields.some(k => k.startsWith('dnd_'))
   const changedFields = fields.filter(k => !k.startsWith('dnd_'))
   if (changedFields.length) {
@@ -306,26 +349,56 @@ export function setDnd(id: string, dnd: Dnd, reason?: string) {
 export function touchContact(id: string, at = Date.now()) {
   db.update(contacts).set({ lastActivityAt: sql`max(coalesce(${contacts.lastActivityAt}, 0), ${at})` }).where(eq(contacts.id, id)).run()
 }
-export function deleteContacts(ids: string[]) {
+/** Do not disturb outlives them, as nothing but their addresses. Turned off again before they were deleted, nothing is left of it. Whoever else has the same address gets it, so that it still counts there. */
+function keepSilence(ids: string[]) {
+  const said = new Map<string, Dnd>(), declined = new Set<string>(), listed = (list: string[]) => sql`(select value from json_each(${JSON.stringify(list)}))`
+  // Several of them can share an address. One who asked for silence counts for all.
+  for (const c of db.select().from(contacts).where(sql`${contacts.id} in ${listed(ids)}`).all()) if (!c.sample) for (const address of addressesOf(c)) if (address) {
+    const dnd = said.get(address) ?? {}
+    for (const [k, on] of Object.entries(c.dnd) as [keyof Dnd, boolean][]) dnd[k] ||= on
+    said.set(address, dnd)
+    // Asked and did not agree. With that forgotten, a yes in some old list would count.
+    if (address.startsWith('+') && c.custom.text_consent === 'none') declined.add(address)
+  }
+  const quiet = new Map<string, Dnd>()
+  for (const [address, now] of said) {
+    const asked = Object.fromEntries(Object.entries({ ...askedBefore([address]), ...now }).filter(([, on]) => on)) as Dnd, dnd = declined.has(address) ? { ...asked, sms: true } : asked
+    if (Object.keys(dnd).length) db.insert(silenced).values({ address, dnd, at: Date.now() }).onConflictDoUpdate({ target: silenced.address, set: { dnd, at: Date.now() } }).run()
+    else db.delete(silenced).where(eq(silenced.address, address)).run()
+    if (Object.keys(asked).length) quiet.set(address, asked)
+  }
+  if (!quiet.size) return
+  const list = listed([...quiet.keys()]), more = (column: typeof contacts.additionalEmails | typeof contacts.additionalPhones) => sql`exists (select 1 from json_each(${column}) where value in ${list})`
+  for (const c of db.select().from(contacts).where(sql`${contacts.id} not in ${listed(ids)} and (${contacts.email} in ${list} or ${contacts.phone} in ${list} or ${more(contacts.additionalEmails)} or ${more(contacts.additionalPhones)})`).all()) {
+    const asked: Dnd = Object.assign({}, ...addressesOf(c).map(a => quiet.get(a ?? '')))
+    if (Object.keys(asked).some(k => !c.dnd[k as keyof Dnd])) setDnd(c.id, asked, 'Asked for by somebody with the same address or number, whom you deleted')
+  }
+}
+/** For good, with everything that belongs to them. Whatever deletes somebody uses deleteContacts in trash.ts instead, so that they can come back. */
+export function eraseContacts(ids: string[]) {
+  ai.closeQuestionsAbout(ids)
   // At this depth automations stay quiet. There is nobody left for them to write to.
-  runAs({ ...currentActor(), depth: 99 }, () => db.transaction(tx => {
-    // Most people have neither, and looking for each of them takes most of the time.
-    const booked = new Set(tx.selectDistinct({ id: appointments.contactId }).from(appointments).all().map(r => r.id)), dealing = new Set(tx.selectDistinct({ id: opportunities.contactId }).from(opportunities).all().map(r => r.id))
+  runAs({ ...currentActor(), depth: 99 }, () => withDeleted(() => db.transaction(tx => {
+    keepSilence(ids)
+    // Most people have none, and looking for each of them takes most of the time.
+    const dealing = new Set(tx.selectDistinct({ id: opportunities.contactId }).from(opportunities).all().map(r => r.id))
     for (const id of ids) {
-      // One by one, so Google Calendar hears that they are off.
-      if (booked.has(id)) for (const a of listAppointments({ contactId: id, from: Date.now() })) deleteAppointment(a.id)
       // The plus keeps SQLite on the contact's few messages. It would rather go through every text there is.
       tx.run(sql`insert or ignore into ${forgotten} select provider_id from ${messages} where contact_id = ${id} and +provider = 'twilio' and provider_id is not null
         union select provider_sid from ${calls} where contact_id = ${id} and provider_sid is not null`)
       keepAddresses(id)
+      // What an automation did when it deleted them stays in its history.
+      tx.update(workflowRuns).set({ contactId: null, opportunityId: null }).where(and(eq(workflowRuns.contactId, id), eq(workflowRuns.reason, DELETED_THEM))).run()
       // A deal that was someone else's before may still be in one of their runs.
       tx.delete(workflowRuns).where(eq(workflowRuns.contactId, id)).run()
       if (dealing.has(id)) letGo(eq(opportunities.contactId, id))
       tx.delete(contacts).where(eq(contacts.id, id)).run()
     }
-  }))
-  changed('contacts', 'conversations', 'messages', 'notes', 'files', 'companies', 'tags', 'workflows', 'agents', ...NAMED_IN)
+  })))
+  changed('trash', 'contacts', 'conversations', 'messages', 'notes', 'files', 'companies', 'tags', 'workflows', 'agents', ...NAMED_IN)
 }
+/** How a run ends that deleted its contact. */
+export const DELETED_THEM = 'The contact was deleted'
 
 const MERGE_FIELDS = ['firstName', 'lastName', 'companyId', 'jobTitle', 'type', 'source', 'website', 'address1', 'city', 'state', 'postalCode', 'country', 'timezone', 'dateOfBirth'] as const
 /**
@@ -376,6 +449,8 @@ export function mergeContacts(keepId: string, otherId: string, take: string[] = 
     tx.update(settings).set({ value: sql`replace(${settings.value}, ${otherId}, ${keepId})` }).where(like(settings.key, 'ai_held:%')).run()
     for (const table of [messages, calls, notes, tasks, files, opportunities, appointments, activities, aiRuns, approvals, workflowRuns] as const)
       tx.update(table as typeof notes).set({ contactId: keepId }).where(eq((table as typeof notes).contactId, otherId)).run()
+    // Whoever had the other one, or followed them, still sees who is left.
+    tx.run(sql`update or ignore ${contactFollowers} set contact_id = ${keepId} where contact_id = ${otherId}`)
     // Email numbers and automations follow the person.
     tx.update(emailSends).set({ contactId: keepId }).where(eq(emailSends.contactId, otherId)).run()
     tx.run(sql`update or ignore ${workflowPeople} set contact_id = ${keepId} where contact_id = ${otherId}`)
@@ -395,10 +470,13 @@ export function mergeContacts(keepId: string, otherId: string, take: string[] = 
     const lastActivityAt = Math.max(keep.lastActivityAt ?? 0, other.lastActivityAt ?? 0) || null
     // Removing the sample people must never take a real one along.
     const sample = keep.sample && other.sample
-    tx.update(contacts).set({ ...patch, email, phone, additionalEmails, additionalPhones, dnd, custom, aiMode, sample, lastActivityAt, createdAt: Math.min(keep.createdAt, other.createdAt) }).where(eq(contacts.id, keepId)).run()
+    const assignedId = keep.assignedId ?? other.assignedId
+    if (other.assignedId && other.assignedId !== assignedId) follow(keepId, [other.assignedId])
+    tx.update(contacts).set({ ...patch, assignedId, email, phone, additionalEmails, additionalPhones, dnd, custom, aiMode, sample, lastActivityAt, createdAt: Math.min(keep.createdAt, other.createdAt) }).where(eq(contacts.id, keepId)).run()
   })
   logActivity({ type: 'contact_merged', title: `Merged with ${other.name}`, contactId: keepId })
   refreshConsent(keepId)
+  letFollowersGo(keepId)
   changed('contacts', 'conversations', 'messages', 'notes', 'files', 'companies', 'tags', 'workflows', 'agents', ...NAMED_IN)
   return getContact(keepId)
 }

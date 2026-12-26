@@ -11,23 +11,24 @@ import { ago, plural } from '@/lib/format'
 import { useContact } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { Details } from './action-view'
-import { useAiConnected } from './data'
+import { useAiConnected, useMayAsk } from './data'
 import { AiNotice, asProblem, NOT_CONNECTED } from './notice'
 import { OtherTime } from './other-time'
 
-type Brief = { text: string; updatedAt: number; stale: boolean } | null
+type Written = { text: string; updatedAt: number; stale: boolean } | null
 
 /** Who this is, where things stand and what is next, in a few lines. Written when asked and then kept. */
-export function ContactBrief({ contactId }: { contactId: string }) {
+export const ContactBrief = (p: { contactId: string }) => useMayAsk() && <Brief {...p} />
+function Brief({ contactId }: { contactId: string }) {
   const qc = useQueryClient()
   const connected = useAiConnected()
   const { data: contact } = useContact(contactId)
   // Anything that happens can make it out of date, and this topic is named on every change.
   const key = ['dashboard', 'brief', contactId]
-  const { data: brief } = useQuery({ queryKey: key, queryFn: () => api.get<Brief>(`/ai/brief/${contactId}`) })
+  const { data: brief } = useQuery({ queryKey: key, queryFn: () => api.get<Written>(`/ai/brief/${contactId}`) })
   const write = useMutation({
     mutationKey: key, onError: () => {},
-    mutationFn: () => (connected === false ? Promise.reject(Object.assign(new Error(''), NOT_CONNECTED)) : api.post<Brief>(`/ai/brief/${contactId}`)),
+    mutationFn: () => (connected === false ? Promise.reject(Object.assign(new Error(''), NOT_CONNECTED)) : api.post<Written>(`/ai/brief/${contactId}`)),
     onSuccess: b => qc.setQueryData(key, b),
   })
   if (brief === undefined || !contact) return <div><Skeleton className="h-20" /></div>

@@ -1,16 +1,26 @@
-import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { sql } from 'drizzle-orm'
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex, type SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type { BookingSettings } from '../../shared/booking.ts'
 import type { DnsHealth, InboxCheck, Interest } from '../../shared/campaigns.ts'
 import type { Widget } from '../../shared/metrics.ts'
 import type { Duration } from '../../shared/workflows.ts'
-import type { AgentScope, AgentShare, AgentToolSetting, AgentTrigger, Availability, ConditionGroup, Dnd, WorkflowGraph, WorkflowSettings, WaitFor, AiStep, KnowledgeConfig } from '../../shared/types.ts'
+import type { AssignedItems, CalendarTeam, NoticeKind, Notices, Right, Ring, StillLeaving, Who } from '../../shared/team.ts'
+import type { Actor, AgentScope, AgentShare, AgentToolSetting, AgentTrigger, Availability, ConditionGroup, Dnd, WorkflowGraph, WorkflowSettings, WaitFor, AiStep, KnowledgeConfig } from '../../shared/types.ts'
 import type { ModelChoice } from '../../shared/models.ts'
+import type { DayOff } from '../../shared/slots.ts'
 
 const id = () => text().primaryKey().$defaultFn(() => crypto.randomUUID())
 const createdAt = () => integer().notNull().$defaultFn(() => Date.now())
 const updatedAt = () => integer().notNull().$defaultFn(() => Date.now()).$onUpdateFn(() => Date.now())
 const bool = () => integer({ mode: 'boolean' }).notNull().default(false)
 const json = <T>() => text({ mode: 'json' }).$type<T>()
+/** Finds what belongs to somebody. Only what has a person is in it, so it costs nothing while you work alone. */
+const whose = (name: string, person: SQLiteColumn, ...more: [] | [SQLiteColumn]) => index(name).on(person, ...more).where(sql`${person} is not null`)
+
+/**
+ * Whose something is (`assignedId`) and who did it (`memberId`) are ids of `members` without a link in the database: nobody who joined is ever deleted,
+ * and a link would close a circle of tables. Null in `assignedId` is nobody. Null in `memberId` is the first person, or the CRM itself.
+ */
 
 export const settings = sqliteTable('settings', {
   key: text().primaryKey(),
@@ -33,9 +43,10 @@ export const companies = sqliteTable('companies', {
   postalCode: text(),
   country: text(),
   custom: json<Record<string, unknown>>().notNull().default({}),
+  assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-})
+}, t => [whose('companies_assigned', t.assignedId)])
 
 export const contacts = sqliteTable('contacts', {
   id: id(),
@@ -66,9 +77,12 @@ export const contacts = sqliteTable('contacts', {
   custom: json<Record<string, unknown>>().notNull().default({}),
   sample: bool(),
   lastActivityAt: integer(),
+  assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [index('contacts_email').on(t.email), index('contacts_phone').on(t.phone), index('contacts_company').on(t.companyId)])
+}, t => [index('contacts_email').on(t.email), index('contacts_phone').on(t.phone), index('contacts_company').on(t.companyId), index('contacts_created').on(t.createdAt, t.id, t.type), index('contacts_type').on(t.type),
+  // Hardly anybody has a second address, and every message that comes in asks whose it is.
+  index('contacts_more_emails').on(t.id).where(sql`${t.additionalEmails} <> '[]'`), index('contacts_more_phones').on(t.id).where(sql`${t.additionalPhones} <> '[]'`), whose('contacts_assigned', t.assignedId)])
 
 export const tags = sqliteTable('tags', {
   id: id(),
@@ -88,7 +102,7 @@ export const customFields = sqliteTable('custom_fields', {
   object: text({ enum: ['contact', 'company', 'opportunity'] }).notNull(),
   key: text().notNull(),
   name: text().notNull(),
-  type: text({ enum: ['text', 'longtext', 'number', 'money', 'date', 'select', 'multiselect', 'checkbox', 'url', 'email', 'phone'] }).notNull().default('text'),
+  type: text({ enum: ['text', 'longtext', 'number', 'money', 'date', 'select', 'multiselect', 'checkbox', 'url', 'email', 'phone', 'member'] }).notNull().default('text'),
   options: json<string[]>().notNull().default([]),
   position: integer().notNull().default(0),
   createdAt: createdAt(),
@@ -106,6 +120,9 @@ export const pipelines = sqliteTable('pipelines', {
   id: id(),
   name: text().notNull(),
   position: integer().notNull().default(0),
+  /** Who saved the whole of it last, and when. Whoever has an older one open is asked first. */
+  editedId: text(),
+  editedAt: integer(),
   createdAt: createdAt(),
 })
 
@@ -134,9 +151,31 @@ export const opportunities = sqliteTable('opportunities', {
   stageChangedAt: integer().notNull().$defaultFn(() => Date.now()),
   closedAt: integer(),
   custom: json<Record<string, unknown>>().notNull().default({}),
+  assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [index('opps_stage').on(t.stageId), index('opps_contact').on(t.contactId)])
+}, t => [index('opps_stage').on(t.stageId), index('opps_contact').on(t.contactId), whose('opps_assigned', t.assignedId)])
+
+/**
+ * What was deleted and can still come back, for 30 days (services/trash.ts). Nothing else about it changes: while it has a row here,
+ * db/eyes.ts leaves it and everything that belongs to it out of every question.
+ */
+export const trash = sqliteTable('trash', {
+  /** The id of the contact, company or opportunity. The same one is in the column for its kind. */
+  id: text().primaryKey(),
+  contactId: text().references(() => contacts.id, { onDelete: 'cascade' }),
+  companyId: text().references(() => companies.id, { onDelete: 'cascade' }),
+  opportunityId: text().references(() => opportunities.id, { onDelete: 'cascade' }),
+  /** Who deleted it, and what the automation or agent was called then. */
+  actor: text().$type<Actor>().notNull().default('me'),
+  byName: text(),
+  /** The teammate. Null: the first person. */
+  memberId: text(),
+  deletedAt: integer().notNull(),
+}, t => [index('trash_contact').on(t.contactId), index('trash_company').on(t.companyId), index('trash_opportunity').on(t.opportunityId)])
+
+/** Addresses and numbers of people who asked for silence and were then deleted for good. Nothing else about them is kept. Whoever comes in with one of these is silent from the start. */
+export const silenced = sqliteTable('silenced', { address: text().primaryKey(), dnd: json<Dnd>().notNull(), at: integer().notNull() })
 
 export const conversations = sqliteTable('conversations', {
   id: id(),
@@ -152,7 +191,7 @@ export const conversations = sqliteTable('conversations', {
   lastChannel: text(),
   lastDirection: text({ enum: ['in', 'out'] }),
   createdAt: createdAt(),
-}, t => [index('conversations_last').on(t.lastMessageAt)])
+}, t => [index('conversations_last').on(t.lastMessageAt), index('conversations_snoozed').on(t.snoozedUntil).where(sql`${t.snoozedUntil} is not null`), index('conversations_unread').on(t.unread).where(sql`${t.unread} > 0`)])
 
 export const messages = sqliteTable('messages', {
   id: id(),
@@ -184,6 +223,10 @@ export const messages = sqliteTable('messages', {
   /** A text that offers something. By itself it only goes to people who said yes to marketing. */
   offer: bool(),
   scheduledAt: integer(),
+  /** Who wrote it, or as whom an automation sent it. `source` says which. */
+  memberId: text(),
+  /** Whom a comment names with @. */
+  mentionIds: json<string[]>(),
   createdAt: createdAt(),
 }, t => [
   index('messages_conversation').on(t.conversationId, t.createdAt),
@@ -194,6 +237,10 @@ export const messages = sqliteTable('messages', {
   // Every email that comes in asks for its conversation this way.
   index('messages_thread').on(t.threadId),
   index('messages_rfc').on(t.rfcMessageId),
+  whose('messages_member', t.memberId, t.createdAt),
+  index('messages_run').on(t.runId).where(sql`${t.runId} is not null`),
+  // Texts that went out and may still be on their way. Asked every few seconds.
+  index('messages_texted').on(t.fromAddress, t.createdAt).where(sql`${t.provider} = 'twilio' and ${t.direction} = 'out'`),
 ])
 
 /** Twilio ids of the texts and calls of deleted contacts, so the next look at recent ones does not bring the person back. */
@@ -212,10 +259,15 @@ export const calls = sqliteTable('calls', {
   durationSec: integer().notNull().default(0),
   outcome: text(),
   notes: text(),
+  /** Empty: it was deleted here, so it is not fetched from Twilio again. */
   recordingFileId: text(),
   transcript: text(),
   summary: text(),
-}, t => [index('calls_message').on(t.messageId), index('calls_contact').on(t.contactId)])
+  /** Who made or took it. */
+  memberId: text(),
+}, t => [index('calls_message').on(t.messageId), index('calls_contact').on(t.contactId), whose('calls_member', t.memberId, t.startedAt),
+  // The call log, the newest first.
+  index('calls_started').on(t.startedAt, t.id)])
 
 export const files = sqliteTable('files', {
   id: id(),
@@ -228,6 +280,7 @@ export const files = sqliteTable('files', {
   companyId: text().references(() => companies.id, { onDelete: 'cascade' }),
   opportunityId: text().references(() => opportunities.id, { onDelete: 'cascade' }),
   messageId: text().references(() => messages.id, { onDelete: 'cascade' }),
+  memberId: text(),
   createdAt: createdAt(),
 }, t => [index('files_contact').on(t.contactId), index('files_message').on(t.messageId), index('files_opportunity').on(t.opportunityId)])
 
@@ -239,6 +292,8 @@ export const notes = sqliteTable('notes', {
   body: text().notNull(),
   pinned: bool(),
   source: text({ enum: ['me', 'workflow', 'agent'] }).notNull().default('me'),
+  memberId: text(),
+  mentionIds: json<string[]>(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, t => [index('notes_contact').on(t.contactId), index('notes_opportunity').on(t.opportunityId)])
@@ -258,9 +313,12 @@ export const tasks = sqliteTable('tasks', {
   /** The automation and the step that added it. */
   workflowId: text(),
   stepId: text(),
+  /** Whose it is, and who added it. */
+  assignedId: text(),
+  memberId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [index('tasks_due').on(t.completedAt, t.dueAt), index('tasks_contact').on(t.contactId), index('tasks_opportunity').on(t.opportunityId), index('tasks_workflow').on(t.workflowId, t.stepId)])
+}, t => [index('tasks_due').on(t.completedAt, t.dueAt), index('tasks_contact').on(t.contactId), index('tasks_opportunity').on(t.opportunityId), index('tasks_workflow').on(t.workflowId, t.stepId), whose('tasks_assigned', t.assignedId)])
 
 export const calendars = sqliteTable('calendars', {
   id: id(),
@@ -288,6 +346,8 @@ export const calendars = sqliteTable('calendars', {
   googleCalendarId: text(),
   /** Google calendars whose events block times here. Null is every one that is switched on. */
   conflictIds: json<string[]>(),
+  /** Who it is with. Null: the first person. */
+  team: json<CalendarTeam>(),
   createdAt: createdAt(),
 })
 
@@ -329,9 +389,13 @@ export const appointments = sqliteTable('appointments', {
   answers: json<{ label: string; value: string }[]>(),
   guestTimezone: text(),
   syncError: text(),
+  /** Whose time it is, who booked it, and the others of the team who are in it. */
+  assignedId: text(),
+  memberId: text(),
+  withIds: json<string[]>().notNull().default([]),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [index('appointments_start').on(t.startAt), index('appointments_contact').on(t.contactId), index('appointments_opportunity').on(t.opportunityId)])
+}, t => [index('appointments_start').on(t.startAt), index('appointments_end').on(t.endAt), index('appointments_contact').on(t.contactId), index('appointments_opportunity').on(t.opportunityId), whose('appointments_assigned', t.assignedId)])
 
 export const googleEvents = sqliteTable('google_events', {
   id: text().primaryKey(),
@@ -355,8 +419,9 @@ export const activities = sqliteTable('activities', {
   opportunityId: text().references(() => opportunities.id, { onDelete: 'cascade' }),
   actor: text({ enum: ['me', 'workflow', 'agent', 'sync', 'contact', 'campaign'] }).notNull().default('me'),
   meta: json<Record<string, unknown>>().notNull().default({}),
+  memberId: text(),
   createdAt: createdAt(),
-}, t => [index('activities_contact').on(t.contactId, t.createdAt), index('activities_type').on(t.type, t.createdAt), index('activities_opportunity').on(t.opportunityId)])
+}, t => [index('activities_contact').on(t.contactId, t.createdAt), index('activities_type').on(t.type, t.createdAt), index('activities_opportunity').on(t.opportunityId), whose('activities_member', t.memberId, t.createdAt)])
 
 export const smartLists = sqliteTable('smart_lists', {
   id: id(),
@@ -365,6 +430,8 @@ export const smartLists = sqliteTable('smart_lists', {
   filters: json<ConditionGroup>().notNull(),
   columns: json<string[]>(),
   position: integer().notNull().default(0),
+  /** Null: everybody's. */
+  memberId: text(),
   createdAt: createdAt(),
 })
 
@@ -374,6 +441,11 @@ export const templates = sqliteTable('templates', {
   channel: text({ enum: ['sms', 'email'] }).notNull(),
   subject: text(),
   body: text().notNull().default(''),
+  /** Null: everybody's. */
+  memberId: text(),
+  /** Who saved the whole of it last, and when. Whoever has an older one open is asked first. */
+  editedId: text(),
+  editedAt: integer(),
   updatedAt: updatedAt(),
 })
 
@@ -396,6 +468,11 @@ export const workflows = sqliteTable('workflows', {
   finishedAt: integer(),
   /** Wordings that are switched off, as "<step id>/<wording id>". Not in the steps, so an open builder never switches one back on. */
   wordingsOff: json<string[]>().notNull().default([]),
+  /** Who made it. */
+  memberId: text(),
+  /** Who saved the whole of it last, and when. Whoever has an older one open is asked first. */
+  editedId: text(),
+  editedAt: integer(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 })
@@ -407,6 +484,7 @@ export const workflowVersions = sqliteTable('workflow_versions', {
   graph: json<WorkflowGraph>().notNull(),
   /** As they were on that day. The ones that count are in `workflows`. */
   settings: json<WorkflowSettings>().notNull(),
+  memberId: text(),
   createdAt: createdAt(),
 })
 
@@ -466,6 +544,8 @@ export const workflowPeople = sqliteTable('workflow_people', {
   /** What their answer means, and since when it says so. */
   interest: text().$type<Interest>(),
   interestAt: integer(),
+  /** Who added them. */
+  memberId: text(),
   createdAt: createdAt(),
 }, t => [uniqueIndex('workflow_people_once').on(t.workflowId, t.contactId), index('workflow_people_start').on(t.workflowId, t.runId, t.startAt), index('workflow_people_contact').on(t.contactId)])
 
@@ -499,6 +579,10 @@ export const agents = sqliteTable('agents', {
   scope: json<AgentScope>().notNull().default({}),
   enabled: bool(),
   lastRunAt: integer(),
+  /** Who made it. */
+  memberId: text(),
+  /** Who gets what it passes on. Null: the assigned person, or else the first. */
+  handTo: json<Who>(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 })
@@ -524,6 +608,8 @@ export const aiRuns = sqliteTable('ai_runs', {
   /** What the same use costs at API prices, for per-agent limits. */
   valueUsd: real().notNull().default(0),
   error: text(),
+  /** Who asked, or who started it by hand. */
+  memberId: text(),
   createdAt: createdAt(),
   finishedAt: integer(),
 }, t => [index('ai_runs_kind').on(t.kind, t.createdAt), index('ai_runs_agent').on(t.agentId, t.createdAt), index('ai_runs_contact').on(t.contactId)])
@@ -538,6 +624,9 @@ export const approvals = sqliteTable('approvals', {
   title: text().notNull(),
   status: text({ enum: ['pending', 'approved', 'denied', 'failed', 'expired'] }).notNull().default('pending'),
   result: text(),
+  /** Whom it asks, and who said yes or no. */
+  askedId: text(),
+  decidedId: text(),
   createdAt: createdAt(),
   decidedAt: integer(),
 }, t => [index('approvals_status').on(t.status, t.createdAt), index('approvals_contact').on(t.contactId), index('approvals_run').on(t.runId)])
@@ -547,6 +636,7 @@ export const aiThreads = sqliteTable('ai_threads', {
   id: text().primaryKey(),
   title: text(),
   pinnedAt: integer(),
+  memberId: text(),
   createdAt: createdAt(),
 })
 
@@ -589,6 +679,11 @@ export const dashboards = sqliteTable('dashboards', {
   /** A preset such as "30d". What is picked on screen lives in the address. */
   range: text().notNull().default('30d'),
   position: integer().notNull().default(0),
+  /** Null: everybody's. */
+  memberId: text(),
+  /** Who saved the whole of it last, and when. Whoever has an older one open is asked first. */
+  editedId: text(),
+  editedAt: integer(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 })
@@ -629,6 +724,10 @@ export const mailboxes = sqliteTable('mailboxes', {
   /** How many days of older email with people who are not in the CRM came in when it was added. 0 is from then on. */
   importDays: integer().notNull().default(0),
   dns: json<DnsHealth>(),
+  /** Whose it is. Null: the team's, and the first person's while there is no team. */
+  memberId: text(),
+  /** Whether the others may send from it. */
+  othersSend: bool(),
   createdAt: createdAt(),
 })
 
@@ -646,6 +745,8 @@ export const emailSends = sqliteTable('email_sends', {
   stepId: text(),
   variantId: text(),
   mailboxId: text(),
+  /** Who wrote it. Also in here, because its message can be deleted. */
+  memberId: text(),
   sentAt: integer().notNull(),
   practice: bool(),
   /** Went out in its turn from the sender, not right away. */
@@ -662,7 +763,7 @@ export const emailSends = sqliteTable('email_sends', {
   unsubscribedAt: integer(),
   /** The answer was a good one. Copied from the person, so it can be counted per step. */
   positive: bool(),
-}, t => [index('email_sends_flow').on(t.workflowId, t.sentAt), index('email_sends_workflow').on(t.workflowId, t.stepId), index('email_sends_mailbox').on(t.mailboxId, t.sentAt), index('email_sends_contact').on(t.contactId, t.sentAt), index('email_sends_run').on(t.runId)])
+}, t => [index('email_sends_flow').on(t.workflowId, t.sentAt), index('email_sends_workflow').on(t.workflowId, t.stepId), index('email_sends_mailbox').on(t.mailboxId, t.sentAt), index('email_sends_contact').on(t.contactId, t.sentAt), index('email_sends_run').on(t.runId), whose('email_sends_member', t.memberId, t.sentAt)])
 
 export const emailEvents = sqliteTable('email_events', {
   id: id(),
@@ -691,8 +792,106 @@ export const notifications = sqliteTable('notifications', {
   body: text(),
   link: text(),
   readAt: integer(),
+  /** Whose bell it is in. Null: the first person's. */
+  memberId: text(),
+  kind: text().$type<NoticeKind>(),
+  /** On its way by email. */
+  mail: text({ enum: ['due', 'sent', 'failed'] }),
   createdAt: createdAt(),
-}, t => [index('notifications_created').on(t.createdAt)])
+}, t => [index('notifications_created').on(t.createdAt), whose('notifications_member', t.memberId, t.createdAt)])
+
+// ---- The team ----
+
+/** Everybody who works in here. Nobody who joined is deleted, only "left". The first person is `owner`, and has no row before there is a team (services/members.ts). */
+export const members = sqliteTable('members', {
+  id: id(),
+  name: text().notNull().default(''),
+  email: text().unique(),
+  phone: text(),
+  /** What they do, such as "Sales". */
+  title: text(),
+  color: text().notNull().default('#2563EB'),
+  photoId: text(),
+  role: text({ enum: ['owner', 'admin', 'member'] }).notNull().default('member'),
+  sees: text({ enum: ['all', 'open', 'own'] }).notNull().default('all'),
+  /** Only what differs from the default of the role. */
+  rights: json<Partial<Record<Right, boolean>>>().notNull().default({}),
+  status: text({ enum: ['invited', 'active', 'paused', 'leaving', 'left'] }).notNull().default('invited'),
+  /** Six letters and digits, for Twilio and the booking page. "0" is the first person. */
+  short: text().notNull().unique(),
+  timezone: text(),
+  /** How dates and times look to them, such as "en-GB". Null: the way the browser does it. */
+  locale: text(),
+  hours: json<Availability>(),
+  daysOff: json<DayOff[]>().notNull().default([]),
+  /** Away until then. Sharing out leaves them out and their number does not ring. */
+  awayUntil: integer(),
+  signature: text(),
+  /** The main ones, when they have several. */
+  number: text(),
+  mailboxId: text(),
+  /** Also rings their own phone. That costs money, so only an owner switches it on. */
+  ringPhone: bool(),
+  /** Rings only in their hours. */
+  ringInHours: bool(),
+  notices: json<Notices>().notNull().default({}),
+  /** The most their AI may cost in a month. Null: only the limit for everybody. */
+  aiCapUsd: real(),
+  joinedAt: integer(),
+  leftAt: integer(),
+  /** What is still to do after they left. */
+  leaving: json<StillLeaving>(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+})
+
+/** Sees a contact without being the assigned person. `endsAt`: it was only for a task, a deal or a meeting, and that is over. */
+export const contactFollowers = sqliteTable('contact_followers', {
+  contactId: text().notNull().references(() => contacts.id, { onDelete: 'cascade' }),
+  memberId: text().notNull(),
+  why: text({ enum: ['hand', 'mention', 'task', 'deal', 'meeting', 'automation'] }).notNull().default('hand'),
+  endsAt: integer(),
+  createdAt: createdAt(),
+}, t => [primaryKey({ columns: [t.memberId, t.contactId] }), index('contact_followers_contact').on(t.contactId)])
+
+/** What the others have read and put aside. For the first person that stands in the conversation itself. No row: everything from before they joined is read. */
+export const conversationMarks = sqliteTable('conversation_marks', {
+  conversationId: text().notNull().references(() => conversations.id, { onDelete: 'cascade' }),
+  memberId: text().notNull(),
+  readAt: integer(),
+  snoozedUntil: integer(),
+}, t => [primaryKey({ columns: [t.memberId, t.conversationId] }), index('conversation_marks_conversation').on(t.conversationId)])
+
+/** Whose a number is. No person: everybody's. `ring`: who rings, one group after the other. Null: its person, or else the first. */
+export const numbers = sqliteTable('numbers', { number: text().primaryKey(), memberId: text(), ring: json<Ring>(), updatedAt: updatedAt() })
+
+/** Whose turn it is, for everything that is shared out (services/turns.ts). `listId`: "<workflow>/<step>", "calendar/<id>", "new". */
+export const turns = sqliteTable('turns', { listId: text().notNull(), memberId: text().notNull(), given: integer().notNull().default(0), lastAt: integer().notNull().default(0) }, t => [primaryKey({ columns: [t.listId, t.memberId] })])
+
+// From here on it stays on this computer, see LOCAL_TABLES in server/sync/tables.ts.
+export const memberLogins = sqliteTable('member_logins', { memberId: text().primaryKey(), password: text(), passwordAt: integer(), totp: text(), totpLast: integer(), recovery: json<string[]>().notNull().default([]) })
+/** `id` is only the fingerprint of what the browser holds. */
+export const sessions = sqliteTable('sessions', { id: text().primaryKey(), memberId: text().notNull(), createdAt: createdAt(), seenAt: integer().notNull(), endsAt: integer().notNull(), provedAt: integer(), device: text(), ip: text() }, t => [index('sessions_member').on(t.memberId)])
+/** Invitations and new passwords. Only the fingerprint of the link. */
+export const links = sqliteTable('links', { id: id(), kind: text({ enum: ['invite', 'reset'] }).notNull(), tokenHash: text().notNull().unique(), memberId: text().notNull(), byId: text().notNull(), createdAt: createdAt(), expiresAt: integer().notNull(), usedAt: integer(), revokedAt: integer() })
+/** Half a sign-in (`code`), and one at Google that is under way (`google`). */
+export const signInSteps = sqliteTable('sign_in_steps', { id: text().primaryKey(), memberId: text(), kind: text({ enum: ['code', 'google'] }).notNull(), data: json<unknown>(), tries: integer().notNull().default(0), expiresAt: integer().notNull() })
+export const signInTries = sqliteTable('sign_in_tries', { key: text().primaryKey(), count: integer().notNull().default(0), until: integer(), at: integer().notNull() })
+/** Sign-ins, rights, links, and what was deleted or given away in bulk. Kept for a year. */
+export const audit = sqliteTable('audit', { id: id(), at: integer().notNull(), memberId: text(), door: text(), ip: text(), what: text().notNull(), about: text(), detail: json<Record<string, unknown>>() }, t => [index('audit_at').on(t.at)])
+/** What was handed over: for Undo, for giving back what somebody was away for, and for bringing somebody back. */
+export const assignLog = sqliteTable('assign_log', {
+  id: id(),
+  at: integer().notNull(),
+  byId: text(),
+  why: text({ enum: ['hand', 'away', 'leaving'] }).notNull().default('hand'),
+  /** Whose all of it was, when somebody is away or leaves. */
+  fromId: text(),
+  /** Null: shared out between several, or to nobody. */
+  toId: text(),
+  items: json<AssignedItems>().notNull(),
+  undoneAt: integer(),
+}, t => [index('assign_log_at').on(t.at)])
 
 // ---- Supabase ----
 

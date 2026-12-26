@@ -3,9 +3,11 @@ import { ChevronDown, ExternalLink, ImagePlus, Monitor, X } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
+import type { Shares } from '@shared/team'
 import type { FieldRule, WidgetSettings as Settings, WidgetView } from '@shared/widget'
 import { dollars, FEES } from '@shared/registration'
 import { DEFAULT_WIDGET } from '@shared/widget'
+import { PeopleShare, PersonPicker, sharesAddUp, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
@@ -49,17 +51,17 @@ export function WidgetSettings() {
   const { settings: s } = view, online = !!view.page, missing = view.missing.filter(m => m !== 'address' || s.on)
   const turn = async (on: boolean) => { if (await save({ on }) && on && need.missing) need.ask() }
   return (
-    <div className="@container">
+    <div className="@container/chat">
       <div className="grid gap-8 @3xl:grid-cols-[minmax(0,1fr)_21.5rem] @3xl:gap-10">
-        <div className="flex min-w-0 flex-col gap-10">
+        <div className="@container flex min-w-0 flex-col gap-10">
           <div className="flex flex-col gap-3">
             <div className="flex flex-col divide-y rounded-lg border">
               <Line label="Website chat" text={s.on ? online ? 'People can write to you from your website. When off, the button disappears.' : 'On, but nobody sees it until Cloudflare is connected.' : 'A button on your website. Messages land in Conversations, and people can agree to get texts from you.'}><Switch aria-label="Website chat" checked={s.on} onCheckedChange={on => void turn(on)} /></Line>
               {s.on && view.links && <div className="flex items-center gap-1 py-1.5 pr-1.5 pl-3.5"><span className="shrink-0 text-muted-foreground">Your own page</span><a href={view.links.join} target="_blank" rel="noreferrer" className="ml-1 min-w-0 flex-1 truncate text-right text-brand hover:underline">{shortUrl(view.links.join)}</a><Button variant="ghost" size="icon-sm" aria-label="Open the page" title="Open" asChild><a href={view.links.join} target="_blank" rel="noreferrer"><ExternalLink /></a></Button></div>}
             </div>
-            {missing.length > 0 && <Hint action="Your business" onClick={() => go(({ name: 'business_name', email: 'your_email', address: 'address' } as const)[missing[0]])}>{`Add ${new Intl.ListFormat('en').format(missing.map(m => ({ name: 'the name of your business', email: 'your email', address: 'your address' })[m]))}, so people and phone carriers see who they are dealing with.`}</Hint>}
+            {missing.length > 0 && <Hint action={missing[0] === 'email' ? 'My profile' : 'Your business'} onClick={() => go(({ name: 'business_name', email: 'your_email', address: 'address' } as const)[missing[0]])}>{`Add ${new Intl.ListFormat('en').format(missing.map(m => ({ name: 'the name of your business', email: 'your email', address: 'your address' })[m]))}, so people and phone carriers see who they are dealing with.`}</Hint>}
             {!online && <NeedNote name="website_chat" />}
-            <Button variant="ghost" size="sm" className="self-start @3xl:hidden" asChild><a href={previewUrl('open')} target="_blank" rel="noreferrer"><Monitor />See how it looks</a></Button>
+            <Button variant="ghost" size="sm" className="self-start @3xl/chat:hidden" asChild><a href={previewUrl('open')} target="_blank" rel="noreferrer"><Monitor />See how it looks</a></Button>
           </div>
           {s.on && online && (
             <>
@@ -69,6 +71,7 @@ export function WidgetSettings() {
           )}
           <Looks s={s} save={save} />
           <Questions s={s} save={save} />
+          <Whose s={s} save={save} />
           <Agreeing view={view} save={save} />
           <Legal view={view} save={save} />
         </div>
@@ -112,9 +115,11 @@ function Looks({ s, save }: { s: Settings; save: Save }) {
           <Choice label="Light or dark" value={s.theme} choices={[['auto', 'Like their device'], ['light', 'Light'], ['dark', 'Dark']]} onChange={theme => void save({ theme })} />
         </div>
         <Picture value={s.picture} onSave={picture => save({ picture })} />
-        <Words label="Greeting" help="Shown next to the button and at the top of the chat." value={s.greeting} placeholder={DEFAULT_WIDGET.greeting} max={120} onSave={greeting => save({ greeting })} />
-        <Words label="Line below it" value={s.intro} placeholder={DEFAULT_WIDGET.intro} max={300} onSave={intro => save({ intro })} />
-        <Words label="After they sent it" value={s.thanks} placeholder={DEFAULT_WIDGET.thanks} max={300} onSave={thanks => save({ thanks: thanks || DEFAULT_WIDGET.thanks })} />
+        <div className="cols-80 gap-5">
+          <Words label="Greeting" help="Shown next to the button and at the top of the chat." value={s.greeting} placeholder={DEFAULT_WIDGET.greeting} max={120} onSave={greeting => save({ greeting })} />
+          <Words label="Line below it" value={s.intro} placeholder={DEFAULT_WIDGET.intro} max={300} onSave={intro => save({ intro })} />
+          <Words label="After they sent it" value={s.thanks} placeholder={DEFAULT_WIDGET.thanks} max={300} onSave={thanks => save({ thanks: thanks || DEFAULT_WIDGET.thanks })} />
+        </div>
       </div>
     </Group>
   )
@@ -160,6 +165,26 @@ function Questions({ s, save }: { s: Settings; save: Save }) {
       <div className="flex flex-col divide-y rounded-lg border">
         {row('email', 'Email', 'You answer by email when they did not agree to texts.')}
         {row('phone', 'Phone number', s.phone === 'off' ? 'Without it nobody can agree to texts here.' : 'With two boxes for texts next to it.')}
+      </div>
+    </Group>
+  )
+}
+
+// ---- Who gets them ----
+
+const GO = { like: 'Like all new contacts', member: 'One teammate', shared: 'Several, shared out', first: 'Whoever answers first', nobody: 'Nobody' } as const
+/** Whose somebody new from the website is. */
+function Whose({ s, save }: { s: Settings; save: Save }) {
+  const { team, me } = usePeople(), [draft, setDraft] = useState<Shares | null>(null), to = s.newContacts, kind = !to || to.kind === 'field' ? 'like' : to.kind
+  if (!team.length) return null
+  const choose = (k: string) => { setDraft(null); void save({ newContacts: k === 'member' ? { kind: k, id: me.id } : k === 'shared' ? { kind: k, people: 'everyone', skipAway: true } : k === 'first' || k === 'nobody' ? { kind: k } : null }) }
+  const share = (people: Shares) => { if (sharesAddUp(people) && people.length) { setDraft(null); void save({ newContacts: { kind: 'shared', people, skipAway: true } }) } else setDraft(people) }
+  return (
+    <Group title="New contacts from here go to" description="Somebody you have already stays with their teammate.">
+      <div className="flex flex-col gap-2 sm:max-w-md">
+        <Select value={kind} onValueChange={choose}><SelectTrigger aria-label="New contacts from here go to" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{Object.entries(GO).map(([k, text]) => <SelectItem key={k} value={k}>{text}</SelectItem>)}</SelectContent></Select>
+        {to?.kind === 'member' && <PersonPicker aria-label="Teammate" value={to.id} nobody={false} onChange={id => { if (id) void save({ newContacts: { kind: 'member', id } }) }} />}
+        {to?.kind === 'shared' && <><PeopleShare value={draft ?? to.people} onChange={share} /><p className="text-[13px] text-muted-foreground">Whoever is away or not working right now is left out.</p></>}
       </div>
     </Group>
   )

@@ -1,46 +1,47 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import fs from 'node:fs'
-import path from 'node:path'
 import { eq, like, sql } from 'drizzle-orm'
 import { COMPANIES, COMPANY, type CompanyKey } from '../../shared/models.ts'
 import type { AccountSettings } from '../../shared/types.ts'
 import { db, settings } from '../db/index.ts'
 import { notify } from '../services/activity.ts'
-import { changed } from './bus.ts'
-import { DATA_DIR } from './paths.ts'
-
-const KEY_FILE = path.join(DATA_DIR, '.key')
-if (!fs.existsSync(KEY_FILE)) fs.writeFileSync(KEY_FILE, randomBytes(32), { mode: 0o600 })
-const key = fs.readFileSync(KEY_FILE)
-
-function encrypt(plain: string) {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', key, iv)
-  const body = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()])
-  return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64')
-}
-function decrypt(packed: string) {
-  const raw = Buffer.from(packed, 'base64')
-  const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12))
-  decipher.setAuthTag(raw.subarray(12, 28))
-  return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')
-}
+import { FIRST_ID } from '../../shared/team.ts'
+import { changed, currentActor } from './bus.ts'
+import { seal, unseal } from './seal.ts'
 
 /** Read all the time, so it is only put together once. */
 const readSetting = db.select().from(settings).where(eq(settings.key, sql.placeholder('name'))).prepare()
 export function getSetting<T>(name: string): T | null {
   const row = readSetting.get({ name })
   if (!row || row.value == null) return null
-  return (row.secret ? JSON.parse(decrypt(row.value as string)) : row.value) as T
+  if (!row.secret) return row.value as T
+  // Without the .key file it was locked with, nobody can read it, and it has to be connected again.
+  try { return JSON.parse(unseal(row.value as string)) as T } catch { return null }
 }
-/** Every per-screen choice at once, by its short name. */
-export const allPrefs = () => Object.fromEntries(db.select().from(settings).where(like(settings.key, 'pref_%')).all().map(row => [row.key.slice(5), row.value]))
-function write(name: string, value: unknown, secret: boolean) {
-  const stored = secret ? encrypt(JSON.stringify(value)) : value
+/** Choices for the whole team. Everything else is saved for each person. */
+const SHARED_PREFS = ['file_folders', 'setup_dismissed']
+/** The first person keeps the names from before there was a team. */
+export function prefKey(name: string) {
+  const { by } = currentActor()
+  return `pref_${name}${by && by !== FIRST_ID && !SHARED_PREFS.includes(name) ? `:${by}` : ''}`
+}
+export const getPref = <T>(name: string) => getSetting<T>(prefKey(name))
+export const setPref = (name: string, value: unknown) => setSetting(prefKey(name), value)
+/** Every per-screen choice of this person at once, by its short name. Somebody who only looks at it as them gets none: what AI wrote about their day is in there too. */
+export function allPrefs() {
+  const out: Record<string, unknown> = {}, guest = currentActor().eyes?.guest
+  for (const row of db.select().from(settings).where(like(settings.key, 'pref_%')).all()) {
+    const name = row.key.slice(5).split(':')[0]
+    if (row.key === prefKey(name) && (!guest || SHARED_PREFS.includes(name))) out[name] = row.value
+  }
+  return out
+}
+function write(name: string, value: unknown, secret: boolean, quiet = false) {
+  const stored = secret ? seal(JSON.stringify(value)) : value
   db.insert(settings).values({ key: name, value: stored, secret }).onConflictDoUpdate({ target: settings.key, set: { value: stored, secret, updatedAt: Date.now() } }).run()
-  changed('settings', 'connections')
+  if (!quiet) changed('settings', 'connections')
 }
 export const setSetting = (name: string, value: unknown) => write(name, value, false)
+/** For what the CRM only remembers for itself. No screen shows it, so no open tab asks for everything again. */
+export const setQuietly = (name: string, value: unknown) => write(name, value, false, true)
 /** Encrypted at rest. Never return a secret from an API route. */
 export const setSecret = (name: string, value: unknown) => write(name, value, true)
 export function removeSetting(name: string) {
@@ -53,7 +54,7 @@ export function removeSetting(name: string) {
  * so everything can be connected again.
  */
 export function forgetLostSecrets() {
-  const lost = db.select().from(settings).where(eq(settings.secret, true)).all().filter(row => { try { decrypt(row.value as string); return false } catch { return true } }).map(row => row.key)
+  const lost = db.select().from(settings).where(eq(settings.secret, true)).all().filter(row => { try { unseal(row.value as string); return false } catch { return true } }).map(row => row.key)
   if (!lost.length) return
   for (const name of lost) removeSetting(name)
   const ais = COMPANIES.filter(c => lost.includes(`ai_key_${c}`) || lost.includes(`ai_plan_${c}`))

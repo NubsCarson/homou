@@ -20,7 +20,7 @@ export function AllEmailStats() {
   // Nobody ever got into one with emails, so ten zeros would say nothing.
   if (data && !data.totals.sent && !data.previous?.sent && all && !all.some(w => w.people.total && emailSteps(w.draft).length)) return <EmptyState icon={ChartNoAxesColumn} title="No emails yet" description="Once an automation has sent some, you see here how many people opened, answered and booked." className="py-20"><Button asChild variant="outline"><Link to="/workflows/new">New automation</Link></Button></EmptyState>
   return (
-    <div className="mx-auto max-w-6xl space-y-4">
+    <div className="space-y-4">
       <DateBar span={span} all={false}>
         <Tabs value={kind} onValueChange={v => setParams(p => { if (v === 'all') p.set('kind', v); else p.delete('kind'); return p }, { replace: true })}><TabsList aria-label="Which emails"><TabsTrigger value="campaigns">Email campaigns</TabsTrigger><TabsTrigger value="all">Every automation</TabsTrigger></TabsList></Tabs>
       </DateBar>

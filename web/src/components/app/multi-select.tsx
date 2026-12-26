@@ -57,7 +57,7 @@ export function MultiSelect({ options, value, onChange, placeholder = 'Choose', 
   )
 }
 /** The first of these that has room, so a name is never cut in half. */
-function Fit({ ways }: { ways: string[] }) {
+export function Fit({ ways }: { ways: string[] }) {
   const box = useRef<HTMLSpanElement>(null), [at, setAt] = useState(0)
   useLayoutEffect(() => {
     const el = box.current!, rulers = [...el.querySelectorAll<HTMLElement>('[data-way]')]

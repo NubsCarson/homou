@@ -22,6 +22,7 @@ const to = (method: string, path: string) => asked.filter(a => a.method === meth
 function answer(method: string, path: string, body: any): [number, unknown] {
   if (path.startsWith('/phone/list')) return [200, rows]
   if (path === '/phone/results') return [200, RESULTS]
+  if (path === '/me') return [200, { id: 'owner', alone: true, team: [], rights: { calls: true } }]
   if (path === '/connections') return [200, { phone: { connected: line.connected }, google: {} }]
   if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line }]
   if (path.startsWith('/phone/calls?since')) return [200, dialed().map(id => ({ id: `k_${id}`, contactId: id, outcome: 'answered' }))]

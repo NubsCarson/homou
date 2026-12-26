@@ -11,7 +11,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { useFilm } from '@/features/opening/play'
 import { api, qs, showError, type ApiError } from '@/lib/api'
 import { phoneText } from '@/lib/format'
-import { useAccount } from '@/lib/queries'
+import { useAccount, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { Note, Pill } from './parts'
 import { useAct, useRegistration } from './use-registration'
@@ -85,8 +85,9 @@ function TryIt({ n, open, onOpenChange }: { n: RegisteredNumber; open: boolean; 
 
 /** Under a text that carriers would stop, before it is written for nothing. */
 export function CarrierNotice({ from, to }: { from: string; to: string }) {
+  const me = useMe(), owner = !me || me.role === 'owner'
   const { data } = useQuery({ queryKey: ['registration', 'carriers', from, to], queryFn: () => api.get<{ why: string; link: string } | null>(`/phone/registration/carriers${qs({ from, to })}`), staleTime: 60_000, placeholderData: prev => prev })
-  return data ? <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pt-1.5 text-xs text-pretty text-muted-foreground"><span className="min-w-52 flex-1">{data.why}</span><Link to={data.link} className="shrink-0 font-medium text-foreground underline underline-offset-4">{data.link === REGISTRATION ? 'Open registration' : 'Open phone numbers'}</Link></p> : null
+  return data ? <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pt-1.5 text-xs text-pretty text-muted-foreground"><span className="min-w-52 flex-1">{data.why}</span>{owner && <Link to={data.link} className="shrink-0 font-medium text-foreground underline underline-offset-4">{data.link === REGISTRATION ? 'Open registration' : 'Open phone numbers'}</Link>}</p> : null
 }
 
 /** Where numbers are bought: what works right away, and what waits. */

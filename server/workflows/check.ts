@@ -1,10 +1,11 @@
 import { eq, inArray, sql } from 'drizzle-orm'
-import { boxesOf, type Check } from '../../shared/campaigns.ts'
+import { boxesOf, sendsAs, type Check } from '../../shared/campaigns.ts'
 import { accountFields } from '../../shared/fields.ts'
 import { isLink, lookUp, needOfTag, needText, type UseKey } from '../../shared/needs.ts'
 import type { ConditionGroup, ContactView, Workflow, WorkflowGraph, WorkflowStep } from '../../shared/types.ts'
+import type { SendAs } from '../../shared/team.ts'
 import { sells } from '../../shared/widget.ts'
-import { durationMs, eachStep, emailsBefore, emailSteps, findProblems, startsWithEmail, stepDef, threadOf, wordingLetter, wordingsOf, type Problem } from '../../shared/workflows.ts'
+import { durationMs, eachStep, emailsBefore, emailSteps, findProblems, peopleIn, startsWithEmail, stepDef, threadOf, triggerDef, wordingLetter, wordingsOf, type Problem } from '../../shared/workflows.ts'
 import { whyNot } from '../ai/companies.ts'
 import { agents, db } from '../db/index.ts'
 import { companies } from '../db/schema.ts'
@@ -14,12 +15,14 @@ import { listCalendars } from '../services/calendars.ts'
 import { companyRecord } from '../services/companies.ts'
 import { heldBackAmong } from '../services/consent.ts'
 import { contactRecord, contactsById } from '../services/contacts.ts'
-import { buildContext } from '../services/context.ts'
+import { buildContext, personRecord } from '../services/context.ts'
 import { brokenTags, isBlank, needsOf, tagsIn, toPlain } from '../services/email-text.ts'
 import { listMailboxes } from '../services/mailboxes.ts'
+import { alone, isHere, memberOf, nameOf } from '../services/members.ts'
 import { isThere } from '../services/needs.ts'
+import { numberOf } from '../services/phone-numbers.ts'
 import { protection } from '../services/protection.ts'
-import { listSenders, picksBoxes } from './boxes.ts'
+import { listSenders, picksBoxes, theirBox } from './boxes.ts'
 import { lookOf } from './email.ts'
 import { after, isAhead, locate } from './graph.ts'
 import { people as say } from './outlook.ts'
@@ -142,7 +145,7 @@ function modelGaps(w: Workflow, bad: (p: Problem) => void) {
   const all = emailSteps(w.draft)
   eachStep(w.draft.steps, s => {
     if (s.disabled || !stepDef(s.type)?.ai) return
-    const agent = s.type === 'ai_agent' ? db.select({ name: agents.name, model: agents.model }).from(agents).where(eq(agents.id, s.config.agentId ?? '')).get() : null, why = whyNot(agent ? agent.model : s.config.model)
+    const agent = s.type === 'ai_agent' ? db.select({ name: agents.name, model: agents.model }).from(agents).where(eq(agents.id, s.config.agentId ?? '')).get() : null, why = whyNot(agent ? agent.model : s.config.model, w.memberId ?? undefined)
     if (why) bad({ stepId: s.id, message: `${agent ? agent.name : `"${stepTitle(s, w.draft, all)}"`} cannot work. ${why}`.replace(/\.$/, '') })
   })
 }
@@ -178,13 +181,38 @@ function hiddenOffers(w: Workflow, note: (p: Problem) => void) {
   eachStep(w.draft.steps, s => { if (!s.disabled && s.type === 'send_sms' && s.config.about !== 'offer' && sells(s.config.body ?? '')) note({ stepId: s.id, message: `"${stepTitle(s, w.draft, all)}" reads like an offer. Offers only go to people who agreed to those`, fix: { label: 'Mark it as an offer', step: { id: s.id, config: { about: 'offer' } } } }) })
 }
 
+/** Teammates who are named and left, and people who are with nobody, or with somebody who has nothing to send from. */
+function teamGaps(w: Workflow, people: ContactView[], practice: boolean, bad: (p: Problem) => void, note: (p: Problem) => void) {
+  if (alone()) return
+  const all = emailSteps(w.draft), left = (ids: string[]) => [...new Set(ids)].filter(id => { const p = memberOf(id); return !p || p.status === 'left' || p.status === 'leaving' })
+  const say = (at: Pick<Problem, 'stepId' | 'triggerId' | 'tab'>, what: string, ids: string[]) => { for (const id of left(ids)) note({ ...at, message: `${what} still names ${nameOf(id) || 'somebody'}, who is not in the team any more` }) }
+  for (const t of w.draft.triggers) say({ triggerId: t.id }, triggerDef(t.type)?.label ?? 'The trigger', peopleIn(t.config))
+  eachStep(w.draft.steps, s => { if (!s.disabled) say({ stepId: s.id }, `"${stepTitle(s, w.draft, all)}"`, peopleIn(s.config)) })
+  const as = sendsAs(w.settings.email), whose = Map.groupBy(people, p => p.assignedId), mails = all.some(e => !e.step.disabled)
+  /** `has`: whether somebody can send. `usual`: where it comes from otherwise. */
+  const check = (as: SendAs, has: (id: string) => boolean, what: 'mailbox' | 'number', usual: string, at: Pick<Problem, 'stepId' | 'tab'>) => {
+    if (as.kind === 'usual') return
+    const can = (id: string | null) => { const p = memberOf(id); return !!p && isHere(p) && has(p.id) }, thing = what === 'mailbox' ? 'email' : 'text'
+    const other = as.otherwise === 'skip' ? `so nobody would get this ${thing}` : `so it goes out from ${usual}`
+    if (as.kind === 'member') { if (!can(as.id)) (as.otherwise === 'skip' && !practice ? bad : note)({ ...at, message: `${nameOf(as.id) || 'Whoever it sends as'} has no ${what}, ${other}` }); return }
+    if (typeof as.otherwise === 'object' && !can(as.otherwise.id)) note({ ...at, message: `${nameOf(as.otherwise.id)} has no ${what}, so whoever is with nobody hears from ${usual}` })
+    const n = [...whose].reduce((n, [id, some]) => n + (can(id) ? 0 : some.length), 0), from = typeof as.otherwise === 'object' && can(as.otherwise.id) ? nameOf(as.otherwise.id) : usual
+    if (n) note({ tab: 'people', ...(at.stepId && { stepId: at.stepId }), message: `${n.toLocaleString('en-US')} of ${people.length.toLocaleString('en-US')} ${people.length === 1 ? 'person' : 'people'} ${n === 1 ? 'is' : 'are'} with nobody, or with somebody who has no ${what}. ${as.otherwise === 'skip' ? `They get no ${thing}` : `They hear from ${from}`}` })
+  }
+  if (as && mails) check(as, id => !!listMailboxes().find(m => m.memberId === id), 'mailbox', listMailboxes().find(m => m.main)?.email ?? 'the main mailbox', { tab: 'settings' })
+  eachStep(w.draft.steps, s => { if (!s.disabled && s.type === 'send_sms' && s.config.sendAs) check(s.config.sendAs, id => !!numberOf(id), 'number', 'the number they know', { stepId: s.id }) })
+}
+
 /** Values only known once someone gets there. */
-const LATER = /^(steps|message|appointment|calendar|opportunity)\./
+const LATER = /^(steps|message|appointment|calendar|opportunity|host)\./
 /** Tags in the emails that are blank for some of the people who are still to be written to, and for how many. */
 function blankTags(w: Workflow, crowd: Person[]): { tag: string; people: number; stepId?: string }[] {
-  const needs = [...new Map(emailSteps(w.draft).filter(e => !e.step.disabled).flatMap(({ step }) => wordingsOf(step).filter(x => usable(x) && !w.wordingsOff.includes(`${step.id}/${x.id}`)).flatMap(x => [...(threadOf(w.draft, step) === 'reply' ? [] : needsOf(x.subject)), ...needsOf(x.html)])).filter(n => !n.some(t => LATER.test(t))).map(n => [n.join('|'), n])).values()]
+  // Whoever is given to somebody on the way has a name there by then.
+  let gives = false
+  eachStep(w.draft.steps, s => { if (s.type === 'assign' && !s.disabled) gives = true })
+  const needs = [...new Map(emailSteps(w.draft).filter(e => !e.step.disabled).flatMap(({ step }) => wordingsOf(step).filter(x => usable(x) && !w.wordingsOff.includes(`${step.id}/${x.id}`)).flatMap(x => [...(threadOf(w.draft, step) === 'reply' ? [] : needsOf(x.subject)), ...needsOf(x.html)])).filter(n => !n.some(t => LATER.test(t) || (gives && t.startsWith('assigned.')))).map(n => [n.join('|'), n])).values()]
   if (!needs.length || !crowd.length) return []
-  const shared = buildContext(), none = { lastInboundAt: null, lastOutboundAt: null, openOpportunities: 0 }, blanks = new Map<string, number>()
+  const shared = buildContext(), records = new Map<string | null, Record<string, any>>(), person = (id: string | null) => records.get(id) ?? records.set(id, personRecord(memberOf(id))).get(id)!, none = { lastInboundAt: null, lastOutboundAt: null, openOpportunities: 0 }, blanks = new Map<string, number>()
   // What is the same for everyone, such as your own name, is looked at once.
   const open = needs.filter(n => n.every(t => isBlank({ ctx: shared, vars: {} }, t)))
   if (!open.length) return []
@@ -192,7 +220,7 @@ function blankTags(w: Workflow, crowd: Person[]): { tag: string; people: number;
     const some = crowd.slice(i, i + 500), who = contactsById(some.map(p => p.contactId)), theirs = [...who.values()].flatMap(c => c.companyId ?? [])
     const firms = new Map(theirs.length ? db.select().from(companies).where(inArray(companies.id, theirs)).all().map(c => [c.id, companyRecord(c)]) : [])
     for (const p of some) {
-      const contact = who.get(p.contactId)!, reader = { ctx: { ...shared, contact: contactRecord(contact, none), company: firms.get(contact.companyId ?? '') ?? {} }, vars: JSON.parse(p.vars) }
+      const contact = who.get(p.contactId)!, reader = { ctx: { ...shared, contact: contactRecord(contact, none), company: firms.get(contact.companyId ?? '') ?? {}, ...(contact.assignedId && { assigned: person(contact.assignedId) }) }, vars: JSON.parse(p.vars) }
       for (const tag of new Set(open.filter(n => n.every(t => isBlank(reader, t))).map(n => n.at(-1)!))) blanks.set(tag, (blanks.get(tag) ?? 0) + 1)
     }
   }
@@ -240,6 +268,7 @@ export function checkWorkflow(id: string, practice = false): Check {
   const going = crowd.filter(p => !refused.has(p.id)), theirs = going.flatMap(p => who.get(p.contactId) ?? [])
   hiddenOffers(w, note)
   saysNo(w, theirs, practice || pretend, note)
+  teamGaps(w, theirs, practice, bad, note)
   if (!ways.email) return { ...none, people: going.length }
 
   if (sending) {
@@ -249,18 +278,18 @@ export function checkWorkflow(id: string, practice = false): Check {
     else if (sending.endDate && sending.endDate < dayOf(Date.now(), sending.timezone)) bad({ tab: 'settings', message: 'The last day has already passed' })
     if (!crowd.length && alone && !db.get(sql`select 1 from workflow_people where workflow_id = ${w.id}`)) note({ tab: 'people', message: 'Nobody is in it yet' })
   }
-  const boxes = listMailboxes(), senders = [...listSenders({ settings: w.settings, practice: false }, boxes).values()], mine = senders.filter(m => m.chosen), able = mine.filter(m => !m.why), named = boxesOf(look, boxes).length
+  const boxes = listMailboxes(), senders = [...listSenders({ settings: w.settings, practice: false }, boxes).values()], mine = senders.filter(m => m.chosen), able = mine.filter(m => !m.why), named = boxesOf(look, boxes).length, as = sendsAs(look)
   if (!practice) {
-    if (!able.length && (sending || picksBoxes(w))) bad({ tab: mine.length || !senders.length ? 'mailboxes' : 'settings', ...(!senders.length && { need: 'email', link: '/workflows?tab=mailboxes' }), message: !senders.length ? 'Connect a mailbox to send from' : mine.length === 1 ? `${mine[0].email} ${mine[0].why}` : mine.length ? 'None of its mailboxes can send' : named ? 'Its mailboxes were removed. Pick another one' : 'Pick at least one mailbox to send from' })
+    if (!able.length && (sending || picksBoxes(w))) bad({ tab: mine.length || !senders.length ? 'mailboxes' : 'settings', ...(!senders.length && { need: 'email', link: '/workflows?tab=mailboxes' }), message: !senders.length ? 'Connect a mailbox to send from' : mine.length === 1 ? `${mine[0].email} ${mine[0].why}` : mine.length ? 'None of its mailboxes can send' : as ? 'Nobody it sends as has a mailbox' : named ? 'Its mailboxes were removed. Pick another one' : 'Pick at least one mailbox to send from' })
     else {
-      for (const m of mine) if (m.why) note({ tab: 'mailboxes', message: `${m.email} ${m.why}. ${look.shares ? 'Its people wait for it' : `The other ${able.length === 1 ? 'one does' : `${able.length} do`} the work`}` })
+      for (const m of mine) if (m.why) note({ tab: 'mailboxes', message: `${m.email} ${m.why}. ${look.shares || as ? 'Its people wait for it' : `The other ${able.length === 1 ? 'one does' : `${able.length} do`} the work`}` })
       for (const m of boxes.filter(m => mine.some(x => x.id === m.id))) {
         if (m.health === 'bad' && m.healthNote) note({ tab: 'mailboxes', message: `${m.email}: ${m.healthNote}` })
         if (m.answersLost) note({ tab: 'mailboxes', message: `Answers to ${m.email} go to ${m.replyTo}, which is not connected here. Nobody counts them, and people who answer still get the follow-ups` })
       }
     }
     // New lists take every mailbox there is. Whoever has some just for this rarely wants the everyday one among them.
-    const main = boxes.find(m => m.main && look.mailboxes.includes(m.id)), rest = look.mailboxes.filter(m => m !== main?.id)
+    const main = as ? undefined : boxes.find(m => m.main && look.mailboxes.includes(m.id)), rest = look.mailboxes.filter(m => m !== main?.id)
     if (main && sending && !sending.includeCustomers && !look.shares && boxes.some(m => rest.includes(m.id))) note({ tab: 'settings', message: `${main.email} is your everyday mailbox and sends these too. When people mark them as spam, your normal email suffers`, fix: { label: 'Leave it out', settings: { email: { mailboxes: rest } } } })
     if (look.optOut === 'link' && !isThere('unsubscribe_links')) note({ tab: 'settings', ...without('unsubscribe_links') })
     if ((look.trackOpens || look.trackClicks) && !isThere('opens_clicks') && !problems.some(p => p.need === 'opens_clicks')) note({ tab: 'settings', at: 'tracking', ...without('opens_clicks') })
@@ -287,5 +316,8 @@ export function checkWorkflow(id: string, practice = false): Check {
     const each = able.map(m => ({ m, days: estimate(Math.ceil(fresh * (look.shares![m.id] ?? 0) / 100), m.room) ?? 0 })).sort((a, b) => b.days - a.days)
     if (each[0].days > each[1].days * 1.5 && each[0].days - each[1].days > 3) note({ tab: 'settings', message: `${each[0].m.email} needs about ${each[0].days} days for its share, the ${each.length === 2 ? 'other' : 'others'} ${each[1].days}` })
   }
-  return { ...none, people: going.length, perDay: perDay(1_000), perDayNow: perDay(1), daysToReach: estimate(fresh, perDay, way.slice(0, 1)), daysToFinish: estimate(fresh, perDay) }
+  // Everybody waits for the one mailbox of their person, so it takes as long as the busiest of them.
+  const each = as && fresh ? [...Map.groupBy(going.filter(p => p.fresh || again), p => who.get(p.contactId)?.assignedId)].flatMap(([, some]) => { const box = theirBox(w, some[0].contactId, boxes), s = box && 'id' in box ? senders.find(x => x.id === box.id) : undefined; return s && !s.why ? [{ n: some.length, room: s.room }] : [] }) : []
+  const slowest = (steps?: typeof way) => each.reduce((n, x) => Math.max(n, estimate(x.n, d => Math.min(perDay(d), x.room(d)), steps) ?? 0), 0) || null
+  return { ...none, people: going.length, perDay: perDay(1_000), perDayNow: perDay(1), daysToReach: each.length ? slowest(way.slice(0, 1)) : estimate(fresh, perDay, way.slice(0, 1)), daysToFinish: each.length ? slowest() : estimate(fresh, perDay) }
 }

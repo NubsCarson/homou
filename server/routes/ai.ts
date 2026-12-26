@@ -17,6 +17,7 @@ import { draftWorkflow } from '../ai/workflow-draft.ts'
 import { agents, aiRuns, db, files as fileRows } from '../db/index.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { body, num } from '../lib/http.ts'
+import { note } from '../services/audit.ts'
 import { contactsById, getContact } from '../services/contacts.ts'
 
 export const aiRoutes = new Hono()
@@ -32,8 +33,8 @@ function runViews(rows: AiRun[]): AiRunView[] {
 // ---- Connection ----
 
 aiRoutes.get('/status', async c => c.json(await aiStatus()))
-aiRoutes.post('/connect', async c => { await connect(await body(c, z.discriminatedUnion('mode', [z.object({ mode: z.literal('signin') }), z.object({ mode: z.literal('key'), key: z.string().trim().min(10).max(500) })]))); return c.json(await aiStatus()) })
-aiRoutes.post('/disconnect', async c => { disconnect(); return c.json(await aiStatus()) })
+aiRoutes.post('/connect', async c => { await connect(await body(c, z.discriminatedUnion('mode', [z.object({ mode: z.literal('signin') }), z.object({ mode: z.literal('key'), key: z.string().trim().min(10).max(500) })]))); note('connected', { detail: { name: 'Claude' } }); return c.json(await aiStatus()) })
+aiRoutes.post('/disconnect', async c => { disconnect(); note('disconnected', { detail: { name: 'Claude' } }); return c.json(await aiStatus()) })
 aiRoutes.patch('/settings', async c => {
   const input = await body(c, z.object({ paused: z.boolean(), monthlyCapUsd: z.number().min(0).max(100_000), disclosure: z.string().max(500) }).partial())
   saveAiSettings(input)

@@ -1,17 +1,20 @@
 import { ArrowLeft } from 'lucide-react'
-import type { ComponentType, ReactNode } from 'react'
+import type { ComponentType, ReactNode, Ref } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { SidebarTrigger } from '@/components/ui/sidebar'
+import { useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
-/** Every screen: a slim title bar with actions on the right, then the content. `flush` drops the padding for full-bleed layouts. `columns`: next to the work is a column of its own, so the screen marks them itself (`glass-pane` and `glass-work`). `back` is the list a record belongs to; without much room it is only an arrow. */
-export function Page({ title, back, count, actions, children, flush, columns, toolbar }: { title: ReactNode; back?: { to: string; label: string }; count?: number; actions?: ReactNode; children: ReactNode; flush?: boolean; columns?: boolean; toolbar?: ReactNode }) {
+/** Every screen: a slim title bar with actions on the right, then the content. `flush` drops the padding for full-bleed layouts. `columns`: next to the work is a column of its own, so the screen marks them itself (`glass-pane` and `glass-work`). `back` is the list a record belongs to; without much room it is only an arrow, and on a phone it has the place of the menu button. `whose` is the menu for whose things it shows. `bar` is the title bar, to see how much room it has. */
+export function Page({ title, back, count, whose, actions, children, flush, columns, toolbar, bar }: { title: ReactNode; back?: { to: string; label: string }; count?: number; whose?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean; columns?: boolean; toolbar?: ReactNode; bar?: Ref<HTMLElement> }) {
+  // On a phone there is only room for one of the two next to the title.
+  const me = useMe(), crowded = !!whose && !!me && !me.alone && me.sees !== 'own'
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="top-row glass-pane @container flex h-(--top-h) shrink-0 items-center gap-2 border-b pr-(--top-end) pl-(--top-start)">
-        <SidebarTrigger className="-ml-1 md:hidden" />
+      <header ref={bar} className="top-row glass-pane @container flex h-(--top-h) shrink-0 items-center gap-2 border-b pr-(--top-end) pl-(--top-start)">
+        <SidebarTrigger className={cn('-ml-1 md:hidden', back && 'max-sm:hidden')} />
         {back && (
           <>
             <Button asChild variant="ghost" size="icon-sm" className="-mr-1 text-muted-foreground first:-ml-1.5 @3xl:hidden"><Link to={back.to} aria-label={`Back to ${back.label}`} title={back.label}><ArrowLeft /></Link></Button>
@@ -20,7 +23,8 @@ export function Page({ title, back, count, actions, children, flush, columns, to
           </>
         )}
         <h1 title={typeof title === 'string' ? title : undefined} className="truncate text-[15px] font-semibold tracking-tight">{title}</h1>
-        {count != null && <span className="text-muted-foreground tabular-nums">{count.toLocaleString()}</span>}
+        {count != null && <span className={cn('text-muted-foreground tabular-nums', crowded && 'max-sm:hidden')}>{count.toLocaleString()}</span>}
+        {whose}
         <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>
       </header>
       <div className={cn('flex min-h-0 flex-1 flex-col overflow-clip', !columns && 'glass-work')}>

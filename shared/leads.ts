@@ -23,8 +23,8 @@ export type LeadExport = FileRow & {
 }
 /** `asking`: macOS is showing its question right now. `blocked`: it was answered with no. */
 export type DownloadsWatch = { on: boolean; folder: string; problem: 'asking' | 'blocked' | 'missing' | null }
-/** What the Mac app asks for now and then. `awake`: something goes out by itself within a day. */
-export type AppInfo = { mac: boolean; built: boolean; unread: number; awake: boolean }
+/** What the desktop app asks for now and then. `mac`: an app can be made in this folder. `inApp`: the CRM runs in the downloaded app. `awake`: something goes out by itself within a day. */
+export type AppInfo = { mac: boolean; built: boolean; inApp: boolean; unread: number; awake: boolean }
 
 /** Addresses as the platforms give them in their own help pages. */
 export const KNOWN_SITES: { name: string; url: string; about: string }[] = [
@@ -116,6 +116,8 @@ export type AppCommand =
   | { do: 'with-computer'; on: boolean }
   /** Asks for the folder of another CRM and goes on with a copy of its data. */
   | { do: 'bring' }
+  /** The CRM runs online and the window shows that one. This goes to the page of this computer, where it can be brought back. */
+  | { do: 'home' }
 export type AppNews =
   | { on: 'site'; state: SiteState }
   /** An export was caught and is in the CRM. */

@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import type { ApprovalView } from '@shared/ai'
 import { ContactAvatar, ContactLink } from '@/components/app/contact'
 import { EmptyState, Page } from '@/components/app/page'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -18,7 +19,7 @@ import { useContactConversation } from '@/features/conversations/data'
 import { keysBusy } from '@/features/contacts/record-table'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { ago, dateTime, plural, shortWhen } from '@/lib/format'
-import { useContact } from '@/lib/queries'
+import { useContact, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
 const TABS = [['waiting', 'Waiting'], ['history', 'History']] as const
@@ -30,7 +31,7 @@ export default function ApprovalsPage() {
   const go = (patch: Record<string, string | null>) => setParams(old => { const next = new URLSearchParams(old); for (const [k, v] of Object.entries(patch)) if (v) next.set(k, v); else next.delete(k); return next }, { replace: true })
   return (
     <Page title="For review" count={pending?.length || undefined} flush>
-      <div className="mx-auto max-w-2xl px-4 pt-4 pb-16">
+      <div className="px-4 pt-4 pb-16">
         <div className="mb-5 flex items-center gap-1">
           {TABS.map(([key, label]) => { const on = (key === 'history') === history; return <Button key={key} variant="ghost" size="sm" aria-pressed={on} className={cn('font-normal text-muted-foreground', on && 'bg-accent font-medium text-foreground')} onClick={() => go({ tab: key === 'history' ? key : null })}>{label}</Button> })}
           {!history && !!pending?.length && <span className="ml-auto hidden items-center gap-1.5 text-xs text-muted-foreground md:flex"><Kbd>↑</Kbd><Kbd>↓</Kbd>to move</span>}
@@ -43,15 +44,16 @@ export default function ApprovalsPage() {
 }
 
 function Waiting({ onRun }: { onRun: (id: string) => void }) {
-  const { data, error, refetch } = useApprovals('pending')
+  const { data, error, refetch } = useApprovals('pending'), me = useMe()
   /** What could not be done stays in view with the reason until you leave. */
   const [failed, setFailed] = useState<ApprovalView[]>([])
   const [picked, setPicked] = useState<string | null>(null)
   const cards = useRef(new Map<string, CardHandle>()), rows = useRef(new Map<string, HTMLElement>())
   const decidedAt = useRef(0)
   const list = [...(data ?? []), ...failed.filter(f => !data?.some(a => a.id === f.id))]
-  // Oldest first, and everything about one person together.
-  const people = [...Map.groupBy(list.toSorted((a, b) => a.createdAt - b.createdAt), a => a.contactId ?? '')]
+  // What asks you comes first, what asks somebody else last. Then oldest first, and everything about one person together.
+  const turn = (a: ApprovalView) => (!a.askedId ? 1 : a.askedId === me?.id ? 0 : 2)
+  const people = [...Map.groupBy(list.toSorted((a, b) => turn(a) - turn(b) || a.createdAt - b.createdAt), a => a.contactId ?? '')]
   const order = people.flatMap(([, items]) => items).filter(a => a.status === 'pending').map(a => a.id)
   const active = picked && order.includes(picked) ? picked : order[0]
 
@@ -75,7 +77,7 @@ function Waiting({ onRun }: { onRun: (id: string) => void }) {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || keysBusy(e)) return
       const { order, active } = latest.current
-      const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[e.key]
+      const step = { ArrowDown: 1, ArrowRight: 1, j: 1, ArrowUp: -1, ArrowLeft: -1, k: -1 }[e.key]
       if (step) {
         const next = order[order.indexOf(active ?? '') + step]
         if (!next) return
@@ -100,10 +102,10 @@ function Waiting({ onRun }: { onRun: (id: string) => void }) {
   }, [])
 
   if (error) return <EmptyState icon={Inbox} title="This did not load" description={error.message}><Button variant="outline" onClick={() => void refetch()}>Try again</Button></EmptyState>
-  if (!data) return <div className="space-y-4">{[0, 1].map(i => <div key={i} className="space-y-3"><Skeleton className="h-8 w-48" /><Skeleton className="h-44" /></div>)}</div>
-  if (!list.length) return <EmptyState icon={Inbox} title="Nothing needs your yes" description="When an AI agent, an automation or Ask AI wants to text, email or change something that needs your say, it waits here until you decide."><Button variant="outline" asChild><Link to="/agents">See your AI agents</Link></Button></EmptyState>
+  if (!data) return <div className="cols-120 gap-x-8 gap-y-10">{[0, 1].map(i => <div key={i} className="space-y-3"><Skeleton className="h-8 w-48" /><Skeleton className="h-44" /></div>)}</div>
+  if (!list.length) return <EmptyState icon={Inbox} title="Nothing needs your yes" description="When an AI agent, an automation or Ask AI wants to text, email or change something that needs your say, it waits here until you decide.">{me?.rights.automations !== false && <Button variant="outline" asChild><Link to="/agents">See your AI agents</Link></Button>}</EmptyState>
   return (
-    <div className="space-y-10">
+    <div className="cols-120 items-start gap-x-8 gap-y-10">
       {people.map(([contactId, items]) => (
         <section key={contactId} aria-label={items[0].contactName ?? 'Other'}>
           <PersonHead contactId={contactId || null} name={items[0].contactName} count={items.filter(a => a.status === 'pending').length} />
@@ -147,14 +149,14 @@ function TheySaid({ contactId }: { contactId: string }) {
 
 /** Who wants this and why, in their own words. */
 function Why({ approval: a, onRun }: { approval: ApprovalView; onRun?: (id: string) => void }) {
-  const { data: run } = useRun(a.runId)
+  const { data: run } = useRun(a.runId), { me, nameOf } = usePeople(), other = a.askedId && a.askedId !== me?.id ? nameOf(a.askedId) : null
   const [all, setAll] = useState(false)
   const from = a.agentName ?? (a.runId ? 'You, in Ask AI' : a.workflow?.name ?? 'An automation')
   const link = a.agentId ? `/agents/${a.agentId}` : a.workflow && `/workflows/${a.workflow.id}?tab=people&run=${a.workflow.runId}`
   const why = run?.kind === 'assistant' ? run.prompt : run?.status === 'running' ? null : run?.output && withoutMarks(run.output)
   return (
     <div className="mb-2.5 text-[13px] text-muted-foreground">
-      <p className="flex flex-wrap items-center gap-x-1.5">{a.agentId && <AgentMark id={a.agentId} className="size-5" />}<span>{link ? <Link to={link} className="font-medium text-foreground underline-offset-4 hover:underline">{from}</Link> : <span className="font-medium text-foreground">{from}</span>}, {ago(a.createdAt)}</span>{a.runId && onRun && run?.kind === 'agent' && <button type="button" onClick={() => onRun(a.runId!)} className="underline-offset-4 hover:text-foreground hover:underline">See every step</button>}</p>
+      <p className="flex flex-wrap items-center gap-x-1.5">{a.agentId && <AgentMark id={a.agentId} className="size-5" />}<span>{link ? <Link to={link} className="font-medium text-foreground underline-offset-4 hover:underline">{from}</Link> : <span className="font-medium text-foreground">{from}</span>}, {ago(a.createdAt)}{other && `. Asked: ${other}`}</span>{a.runId && onRun && run?.kind === 'agent' && <button type="button" onClick={() => onRun(a.runId!)} className="underline-offset-4 hover:text-foreground hover:underline">See every step</button>}</p>
       {why && <button type="button" onClick={() => setAll(v => !v)} aria-expanded={all} className={cn('mt-0.5 block max-w-full text-left text-pretty', !all && 'line-clamp-2')}>{why}</button>}
     </div>
   )
@@ -170,13 +172,13 @@ function Decided({ onRun }: { onRun: (id: string) => void }) {
 }
 function DecidedRow({ approval: a, onRun }: { approval: ApprovalView; onRun: (id: string) => void }) {
   const [open, setOpen] = useState(false)
-  const [label, color] = RESULT[a.status] ?? RESULT.expired
-  const call = { tool: a.tool, args: a.args, title: a.title, toolLabel: a.toolLabel, contactId: a.contactId }
+  const [label, color] = RESULT[a.status] ?? RESULT.expired, { callIt } = usePeople(), by = callIt(a.decidedId).replace(/^You$/, 'you')
+  const call = { tool: a.tool, args: a.args, title: a.title, toolLabel: a.toolLabel, contactId: a.contactId, from: a.from }
   return (
     <li>
       <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} className="flex w-full items-center gap-3 px-3 py-2.5 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">
         <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', color)} />
-        <span className="min-w-0 flex-1"><span className="block truncate">{actionTitle(call, a.contactName)}</span><span className="block truncate text-[13px] text-muted-foreground">{label}{a.agentName ?? a.workflow?.name ? `, asked by ${a.agentName ?? a.workflow?.name}` : ''}</span></span>
+        <span className="min-w-0 flex-1"><span className="block truncate">{actionTitle(call, a.contactName)}</span><span className="block truncate text-[13px] text-muted-foreground">{label}{by && ` by ${by}`}{a.agentName ?? a.workflow?.name ? `, asked by ${a.agentName ?? a.workflow?.name}` : ''}</span></span>
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{shortWhen(a.decidedAt ?? a.createdAt)}</span>
         <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
       </button>

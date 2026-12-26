@@ -4,7 +4,7 @@ import { vi } from 'vitest'
 import { boxesOf, type EmailStats, type PeopleInput, type PersonView, type Wording } from '../shared/campaigns.ts'
 import type { DayKey, SettingsPatch, WorkflowStep } from '../shared/types.ts'
 import { emailSteps, fromEmails, wordingsOf } from '../shared/workflows.ts'
-import { activities, blocklist, companies, db, emailEvents, emailSends, mailboxes, messages, notifications, opportunities, workflowPeople, workflowRuns, workflows } from '../server/db/index.ts'
+import { activities, blocklist, companies, db, emailEvents, emailSends, mailboxes, messages, notifications, opportunities, workflowPeople, workflowRuns, workflows, withDeleted, silenced } from '../server/db/index.ts'
 import { eventsSettled } from '../server/lib/bus.ts'
 import { setSetting } from '../server/lib/settings.ts'
 import { listMailboxes } from '../server/services/mailboxes.ts'
@@ -19,7 +19,7 @@ import * as plan from '../server/workflows/plan.ts'
 import { getWorkflow } from '../server/workflows/runs.ts'
 import { restart as restartSender, tick as senderTick } from '../server/workflows/sender.ts'
 import { createWorkflow, duplicateWorkflow, listSummaries, pauseWorkflow, publish, saveWorkflow, summaryOf } from '../server/workflows/store.ts'
-import { allContacts, createContact, deleteContacts } from '../server/services/contacts.ts'
+import { eraseContacts, allContacts, createContact } from '../server/services/contacts.ts'
 import { receiveMessage } from '../server/services/messages.ts'
 
 /**
@@ -169,8 +169,8 @@ export function clean() {
   Object.assign(world, { sent: [], fail: () => null, refresh: async () => {}, noMail: new Set(), offline: new Set(), crash: null, slow: null })
   restartEngine(); restartSender()
   db.delete(workflowRuns).run()
-  deleteContacts(allContacts().map(c => c.id))
-  for (const table of [workflows, emailSends, emailEvents, blocklist, mailboxes, notifications, opportunities, companies, activities, messages]) db.delete(table).run()
+  eraseContacts(withDeleted(allContacts).map(c => c.id))
+  for (const table of [silenced, workflows, emailSends, emailEvents, blocklist, mailboxes, notifications, opportunities, companies, activities, messages]) db.delete(table).run()
   for (const key of ['campaign_silence_until', 'campaign_bounces_from', 'campaign_mailboxes_known', 'protection', 'workflow_alerts']) setSetting(key, null)
 }
 /** The same numbers every time. */

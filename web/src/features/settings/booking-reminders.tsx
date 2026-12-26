@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/switch'
 import { NeedNote } from '@/features/needs/line'
 import { useSleepNote } from '@/features/needs/sleep'
 import { api, showError } from '@/lib/api'
+import { useMe } from '@/lib/queries'
 import { Line } from './calendar-rows'
 
 const CHANNELS: Record<ReminderChannel, string> = { email: 'Email', sms: 'Text', both: 'Text and email' }
@@ -21,7 +22,7 @@ const say = ({ amount, unit }: Duration) => `${amount} ${amount === 1 ? unit.sli
 
 /** Reminders for one type. Behind it is an ordinary automation, so everything beyond these switches is changed there. */
 export function Reminders({ type }: { type: Calendar }) {
-  const qc = useQueryClient(), key = ['workflows', 'reminders', type.id], sleep = useSleepNote()
+  const qc = useQueryClient(), key = ['workflows', 'reminders', type.id], sleep = useSleepNote(), opens = useMe()?.rights.automations !== false
   const { data: r } = useQuery({ queryKey: key, queryFn: () => api.get<BookingReminders>(`/calendars/${type.id}/reminders`) })
   if (!r) return <Skeleton className="h-16" />
   const save = async (patch: Partial<Pick<BookingReminders, 'on' | 'channel' | 'before'>>) => {
@@ -52,10 +53,10 @@ export function Reminders({ type }: { type: Calendar }) {
         <div className="flex items-center gap-2 py-1.5 pr-1.5 pl-3.5 text-[13px] text-muted-foreground">
           <Zap className="size-4 shrink-0" />
           <p className="min-w-0 flex-1 truncate" title={r.workflow.name}>{r.changed ? 'You changed the steps in' : 'Runs as the automation'} "{r.workflow.name}"</p>
-          <Button variant="ghost" size="xs" asChild><Link to={`/workflows/${r.workflow.id}`}>{r.changed ? 'Open it' : 'Change the wording'}</Link></Button>
+          {opens && <Button variant="ghost" size="xs" asChild><Link to={`/workflows/${r.workflow.id}`}>{r.changed ? 'Open it' : 'Change the wording'}</Link></Button>}
         </div>
       )}
-      {r.on && r.others.map(w => <p key={w.id} className="px-3.5 py-2.5 text-[13px] text-pretty text-warning">Your automation "<Link to={`/workflows/${w.id}`} className="underline underline-offset-4">{w.name}</Link>" reminds them too, so they would hear it twice.</p>)}
+      {r.on && r.others.map(w => <p key={w.id} className="px-3.5 py-2.5 text-[13px] text-pretty text-warning">Your automation "{opens ? <Link to={`/workflows/${w.id}`} className="underline underline-offset-4">{w.name}</Link> : w.name}" reminds them too, so they would hear it twice.</p>)}
     </section>
   )
 }

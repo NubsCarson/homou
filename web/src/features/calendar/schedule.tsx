@@ -4,17 +4,24 @@ import dayGridPlugin from '@fullcalendar/react/daygrid'
 import interactionPlugin from '@fullcalendar/react/interaction'
 import listPlugin from '@fullcalendar/react/list'
 import timeGridPlugin from '@fullcalendar/react/timegrid'
-import { format } from 'date-fns'
+import { differenceInCalendarDays, format } from 'date-fns'
 import { TriangleAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import type { AppointmentView, GoogleEvent } from '@shared/types'
+import { useEffect, useMemo, useState } from 'react'
+import type { GoogleEventView } from '@shared/booking'
+import type { AppointmentView } from '@shared/types'
+import { PersonAvatar, PersonName } from '@/components/app/person'
 import { cn } from '@/lib/utils'
 import { timeRange } from './data'
 import { isLive } from './hours'
 import { STATUS } from './status'
 
-/** `clash`: what it overlaps with, when someone booked it over something they could not see. */
-type Extra = { appt?: AppointmentView; google?: GoogleEvent; clash?: string }
+/** A day with one column for each of several teammates. The calendar thinks they are days next to each other, and every column after the first shows the same day again. */
+export const PEOPLE = 'people'
+/**
+ * `clash`: what it overlaps with, when someone booked it over something they could not see. `faces`: whose it is, once the calendar shows several people. `of`: the id of what it
+ * is, when it stands in the columns of two people and needs one of its own in each. `column`: whose column that is.
+ */
+export type Extra = { appt?: AppointmentView; google?: GoogleEventView; clash?: string; faces?: string[]; of?: string; column?: string }
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-ring'
 const TINT = 'bg-[color-mix(in_oklab,var(--fc-event-color)_16%,var(--background))] dark:bg-[color-mix(in_oklab,var(--fc-event-color)_28%,var(--background))] text-[color-mix(in_oklab,var(--fc-event-color)_45%,var(--foreground))]'
 
@@ -32,6 +39,7 @@ function StatusMark({ appt, clash, className }: { appt?: AppointmentView; clash?
   return <Icon aria-label={label} className={cn('size-3 shrink-0', className)} />
 }
 
+const Faces = ({ ids }: { ids?: string[] }) => ids?.length ? <span className="flex shrink-0 -space-x-1">{ids.slice(0, 3).map(id => <PersonAvatar key={id} id={id} alone className="size-4 ring-1 ring-background" />)}</span> : null
 const monthEvent = ({ isNarrow }: { isNarrow: boolean }) => (isNarrow ? 'mx-px mb-px text-[11px]/4' : 'mx-1 mb-0.5 text-xs/5')
 /** The calendar drawn with the app's own colors and type, so it matches in both themes. */
 const look: CalendarOptions = {
@@ -97,7 +105,7 @@ const views: CalendarOptions['views'] = {
     dayCellTopClass: 'min-h-1',
     dayCellBottomClass: 'min-h-3',
     eventContent: ({ event, isShort, isNarrow, isMirror, view }) => {
-      const { appt } = event.extendedProps as Extra
+      const { appt, faces } = event.extendedProps as Extra
       if (event.allDay || !event.start) return true
       // The warning goes in front, because what it clashes with covers the other end.
       // A week column has no room for both times, and the height already shows how long it is.
@@ -107,9 +115,10 @@ const views: CalendarOptions['views'] = {
           {appt && <span className="w-0.5 shrink-0 rounded-full bg-(--fc-event-color)" />}
           <div className={cn('min-w-0 flex-1 overflow-hidden', isShort && 'flex items-baseline gap-1.5')}>
             <div className={cn('flex min-w-0 items-center gap-1 font-medium', !!(event.extendedProps as Extra).clash && 'flex-row-reverse justify-end')}><span className="truncate">{event.title}</span><StatusMark appt={appt} clash={(event.extendedProps as Extra).clash} /></div>
-            {(!(isShort || isNarrow) || isMirror || view.type === 'timeGridDay') && <div className={cn('opacity-90', !isMirror && 'truncate')}>{time}</div>}
+            {(!(isShort || isNarrow) || isMirror || view.type === 'timeGridDay' || view.type === PEOPLE) && <div className={cn('opacity-90', !isMirror && 'truncate')}>{time}</div>}
             {!isShort && !isNarrow && appt?.contactName && <div className="truncate opacity-90">{appt.calendarName}</div>}
           </div>
+          <Faces ids={faces} />
         </div>
       )
     },
@@ -117,13 +126,14 @@ const views: CalendarOptions['views'] = {
   dayGrid: {
     highlightClass: 'bg-brand/10',
     eventContent: ({ event, isNarrow }) => {
-      const { appt } = event.extendedProps as Extra
+      const { appt, faces } = event.extendedProps as Extra
       if (event.allDay || !event.start) return true
       const quiet = !appt || !isLive(appt.status)
       return (
         <span className={cn('flex min-w-0 items-center gap-1.5', quiet && 'text-muted-foreground', appt && !isLive(appt.status) && 'line-through')}>
           {!isNarrow && <span className="size-1.5 shrink-0 rounded-full" style={{ background: appt ? event.color : 'var(--muted-foreground)' }} />}
           {!isNarrow && <span className="shrink-0 text-muted-foreground tabular-nums">{format(event.start, event.start.getMinutes() ? 'h:mma' : 'ha').toLowerCase()}</span>}
+          <Faces ids={faces} />
           <span className="truncate">{event.title}</span>
           {(event.extendedProps as Extra).clash && <StatusMark appt={appt} clash={(event.extendedProps as Extra).clash} />}
         </span>
@@ -137,11 +147,12 @@ const views: CalendarOptions['views'] = {
     listDayHeaderContent: ({ date, isToday }) => (isToday ? `Today, ${format(date, 'MMM d')}` : format(date, 'EEE, MMM d')),
     listItemEventClass: 'cursor-pointer px-2 py-1.5',
     eventContent: ({ event }) => {
-      const { appt, google } = event.extendedProps as Extra
+      const { appt, google, faces } = event.extendedProps as Extra
       return (
         <span className={cn('flex min-w-0 flex-1 items-center gap-3 text-sm', (google || !isLive(appt!.status)) && 'text-muted-foreground')}>
           <span className="w-36 shrink-0 text-muted-foreground tabular-nums">{event.allDay ? 'All day' : timeRange(event.start!.getTime(), event.end!.getTime())}</span>
           <span className="size-2 shrink-0 rounded-full" style={{ background: appt ? event.color : 'var(--muted-foreground)' }} />
+          <Faces ids={faces} />
           <span className={cn('truncate', appt && 'font-medium', appt && !isLive(appt.status) && 'line-through')}>{event.title}</span>
           <span className="hidden truncate text-muted-foreground sm:block">{google ? 'Google Calendar' : appt!.contactName && appt!.calendarName}</span>
           {appt && <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><StatusMark appt={appt} clash={(event.extendedProps as Extra).clash} className={STATUS[appt.status].className} /><span className="max-sm:sr-only">{appt.status !== 'confirmed' && STATUS[appt.status].label}</span></span>}
@@ -151,16 +162,23 @@ const views: CalendarOptions['views'] = {
   },
 }
 
-export function Schedule(props: CalendarOptions) {
+/** `columns`: whose column is whose in the view PEOPLE. */
+export function Schedule({ columns = [], ...props }: CalendarOptions & { columns?: string[] }) {
   // It only finds out how tall an hour is once it is on screen, and jumps twice until then. Nobody has to see that.
   const [settled, setSettled] = useState(false)
   useEffect(() => { let left = 3, frame = requestAnimationFrame(function next() { if (--left) frame = requestAnimationFrame(next); else setSettled(true) }); return () => cancelAnimationFrame(frame) }, [])
+  const own = useMemo((): CalendarOptions['views'] => ({ ...views, [PEOPLE]: {
+    type: 'timeGrid', duration: { days: Math.max(1, columns.length) }, dateIncrement: { days: 1 }, navLinks: false,
+    // A long name is cut at its end, and the face stays whole.
+    dayHeaderClass: 'border border-transparent *:max-w-full', dayHeaderInnerClass: 'max-w-full px-1.5 py-1.5',
+    dayHeaderContent: ({ date, view }) => <PersonName id={columns[differenceInCalendarDays(date, view.currentStart)]} className="py-1 text-sm font-medium text-foreground max-sm:gap-1" />,
+  } }), [columns.join()])
   return (
     <div className={cn('h-full', !settled && 'invisible')}><FullCalendar
       plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
-      headerToolbar={false} height="100%" views={views} {...look}
+      headerToolbar={false} height="100%" views={own} {...look}
       nowIndicator selectable selectMirror dayMaxEvents fixedWeekCount={false} navLinks navLinkDayClick="timeGridDay" slotDuration="00:30" snapDuration="00:15" slotMinHeight={28} scrollTimeReset={false}
-      eventDidMount={({ el, event }) => { el.dataset.eventId = event.id }}
+      eventDidMount={({ el, event }) => { el.dataset.eventId = (event.extendedProps as Extra).of ?? event.id }}
       eventAllow={span => !span.allDay}
       {...props}
     /></div>

@@ -3,13 +3,15 @@ import { addDays, nextMonday, set } from 'date-fns'
 import { useMemo } from 'react'
 import { toast, type ExternalToast } from 'sonner'
 import { accountFields } from '@shared/fields'
+import type { SpeakerAnswer } from '@shared/team'
 import type { ActivityView, ContactView, ConversationView, FileRow, MessageView } from '@shared/types'
 import { PRACTICE_LATER } from '@shared/needs'
 import { useSleepNote } from '@/features/needs/sleep'
 import { needsOfTags } from '@/features/needs/use-need'
-import { api, besideSend, qs, showError, uploadFile } from '@/lib/api'
+import { optimistic } from '@/features/tasks/optimistic'
+import { api, ApiError, besideSend, qs, showError, uploadFile } from '@/lib/api'
 import { dateTime } from '@/lib/format'
-import { useConnections, useMailboxes } from '@/lib/queries'
+import { useConnections, useMailboxes, useMe } from '@/lib/queries'
 import { getDraft, patchDraft, restoreDraft, setDraft, type Draft, type ReplyRef } from './drafts'
 import { quoteOf } from './email-html'
 
@@ -17,6 +19,9 @@ export { useMailboxes }
 
 /** A toast that stays clear of the Send button. */
 export const notice = (text: string, options?: ExternalToast) => toast(text, { position: besideSend(), ...options })
+
+/** What the team says among itself can still be put right or taken away, which nothing else in a conversation can. */
+export const comments = optimistic<MessageView>('messages')
 
 type Pages = InfiniteData<MessageView[], number | undefined>
 const threadKey = (contactId: string) => ['messages', 'thread', contactId]
@@ -42,18 +47,29 @@ export function useMyAddress() {
   const { data: connections } = useConnections(), { data: boxes } = useMailboxes(!!connections?.google.connected)
   return {
     of: (m: MessageView | null) => boxes?.find(x => x.id === (m?.mailboxId ?? 'main'))?.email ?? connections?.google.email,
+    /** The address of a mailbox, by its id. */
+    at: (id: string) => boxes?.find(x => x.id === id)?.email,
     all: useMemo(() => boxes?.flatMap(m => [m.email, ...m.addresses]) ?? [], [boxes]), several: (boxes?.length ?? 0) > 1,
   }
 }
+/** Who it goes out from, once there is a team: whose mailbox or number, the signature, and which one they wrote to. Undefined while you work alone, and until it is known. */
+export function useSpeaker(q: { contactId: string; channel: 'sms' | 'email'; threadId?: string | null; picked?: string }, enabled: boolean) {
+  const me = useMe(), { data: connections } = useConnections(), { data: boxes } = useMailboxes(enabled && q.channel === 'email'), on = enabled && !!me && !me.alone
+  // Another number or mailbox can change the answer as much as a message does.
+  const of = q.channel === 'sms' ? connections?.phone.numbers.map(n => `${n.number}${n.memberId ?? ''}`) : boxes?.map(m => `${m.id}${m.memberId ?? ''}${m.othersSend}${m.connected}`)
+  const { data } = useQuery({ queryKey: ['messages', 'speaker', q.contactId, q.channel, q.threadId ?? null, q.picked ?? null, of?.join()], queryFn: () => api.get<SpeakerAnswer>(`/speaker${qs(q)}`), enabled: on, placeholderData: (prev, query) => (query?.queryKey[2] === q.contactId && query.queryKey[3] === q.channel ? prev : undefined) })
+  return on ? { on, speaker: data && !('nothing' in data) && !('skip' in data) ? data : null, nothing: data && 'nothing' in data ? data.nothing : null, known: !!data } : { on, speaker: null, nothing: null, known: true }
+}
 /**
  * The mailbox an email to someone goes out from: the one that was picked, or else the one they wrote to, or that wrote to them last. `choices`
- * is empty while there is only one.
+ * is empty while there is only one. In a team: only the ones you may send from, and `from` says more about it.
  */
 export function useSender(contactId: string, picked: string | undefined, threadId: string | null | undefined, enabled: boolean) {
-  const { data: all } = useMailboxes(enabled)
-  const choices = all?.filter(m => m.connected) ?? [], several = enabled && choices.length > 1
-  const { data: usual } = useQuery({ queryKey: ['messages', 'from', contactId, threadId ?? null], queryFn: () => api.get<{ id: string }>(`/mailboxes/from${qs({ contactId, threadId })}`), enabled: several, placeholderData: (prev, query) => (query?.queryKey[2] === contactId ? prev : undefined) })
-  return { sender: choices.find(m => m.id === picked) ?? (several ? choices.find(m => m.id === usual?.id) : choices[0]), choices: several ? choices : [] }
+  const { data: all } = useMailboxes(enabled), me = useMe(), from = useSpeaker({ contactId, channel: 'email', threadId, picked }, enabled)
+  const choices = all?.filter(m => m.connected && (!from.on || !m.memberId || m.memberId === me!.id || m.othersSend || me!.role !== 'member')) ?? [], several = enabled && choices.length > 1
+  const { data: usual } = useQuery({ queryKey: ['messages', 'from', contactId, threadId ?? null], queryFn: () => api.get<{ id: string }>(`/mailboxes/from${qs({ contactId, threadId })}`), enabled: several && !from.on, placeholderData: (prev, query) => (query?.queryKey[2] === contactId ? prev : undefined) })
+  const sender = from.on ? choices.find(m => m.id === (picked ?? from.speaker?.mailboxId)) : choices.find(m => m.id === picked) ?? (several ? choices.find(m => m.id === usual?.id) : choices[0])
+  return { sender, choices: several ? choices : [], /** Also when there is only one. */ all: choices, from }
 }
 /** Fills the tags you typed. `theirs` is the subject this one carries on. Tags in that came from outside, and filling them would send out what the CRM knows. */
 export async function fillMessage(contactId: string, m: { text: string; html: string; subject: string }, theirs: string | null | undefined) {
@@ -85,21 +101,21 @@ function editThread(qc: QueryClient, contactId: string, edit: (newest: MessageVi
   qc.setQueryData<Pages>(threadKey(contactId), data => data && { ...data, pages: data.pages.map((page, i) => (i ? page : edit(page))) })
 }
 
-export type Outgoing = { draft: Draft; channel: 'sms' | 'email' | 'comment'; to?: string; cc?: string; bcc?: string; subject?: string; reply?: MessageView | null; mode?: ReplyRef['mode']; scheduledAt?: number; /** The mailbox it goes out from, and its address. */ from?: { id: string; email: string }; /** Your phone number a text goes out from. */ fromNumber?: string }
+export type Outgoing = { draft: Draft; channel: 'sms' | 'email' | 'comment'; to?: string; cc?: string; bcc?: string; subject?: string; reply?: MessageView | null; mode?: ReplyRef['mode']; scheduledAt?: number; /** The mailbox it goes out from, and its address. */ from?: { id: string; email: string }; /** Your phone number a text goes out from. */ fromNumber?: string; mentionIds?: string[]; /** The newest message on screen, once there are others who could have answered. */ seenId?: string | null; /** It was asked about, and goes out all the same. */ again?: boolean }
 type Sending = Outgoing & { id: string }
 
 /** Shows the message straight away, sends it, and puts the draft back if the server says no. */
 export function useSend(contact: ContactView) {
   const qc = useQueryClient()
   const contactId = contact.id
-  const { data: connections } = useConnections(), sleep = useSleepNote()
+  const { data: connections } = useConnections(), sleep = useSleepNote(), me = useMe(), by = me && !me.alone ? me.id : null
   const { mutate } = useMutation({
     mutationFn: async (out: Sending) => {
       const isEmail = out.channel === 'email'
       const { text: body, html, subject } = await fillMessage(contactId, { text: isEmail ? '' : out.draft.text, html: out.draft.html, subject: out.subject ?? '' }, out.reply?.subject)
       const quote = out.reply && isEmail ? quoteOf(out.reply, contact, out.mode === 'forward', out.from?.email ?? connections?.google.email) : ''
       return api.post<MessageView>('/messages', {
-        id: out.id, contactId, channel: out.channel, to: out.to || undefined, scheduledAt: out.scheduledAt ?? (isEmail ? Date.now() + UNDO_MS : undefined), fileIds: out.channel === 'comment' ? undefined : out.draft.files.map(f => f.id), mailboxId: isEmail ? out.from?.id : undefined, fromNumbers: out.channel === 'sms' && out.fromNumber ? [out.fromNumber] : undefined,
+        id: out.id, contactId, channel: out.channel, to: out.to || undefined, scheduledAt: out.scheduledAt ?? (isEmail ? Date.now() + UNDO_MS : undefined), fileIds: out.channel === 'comment' ? undefined : out.draft.files.map(f => f.id), mailboxId: isEmail ? out.from?.id : undefined, fromNumbers: out.channel === 'sms' && out.fromNumber ? [out.fromNumber] : undefined, mentionIds: out.mentionIds, seenId: out.seenId, again: out.again,
         // A reply with only a file has no words of its own. The space keeps the server from using the quoted email instead.
         ...(isEmail ? { body: plainText(html) || (quote && out.mode !== 'forward' ? ' ' : ''), html: html.replaceAll('<p></p>', '<p><br></p>') + quote, subject, cc: out.cc || undefined, bcc: out.bcc || undefined, threadId: (out.mode !== 'forward' && out.reply?.threadId) || undefined } : { body }),
       })
@@ -115,7 +131,7 @@ export function useSend(contact: ContactView) {
       const now = Date.now()
       editThread(qc, contactId, page => [...page, {
         id: out.id, conversationId: '', contactId, channel: out.channel, direction: 'out', status: out.channel === 'comment' ? 'sent' : 'sending', subject: out.channel === 'email' ? out.subject || '(no subject)' : null, body: out.channel === 'email' ? plainText(out.draft.html) : out.draft.text, html: out.channel === 'email' ? out.draft.html : null,
-        fromAddress: out.fromNumber ?? null, toAddress: out.to ?? null, cc: out.cc ?? null, bcc: out.bcc ?? null, provider: null, providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, offer: false, simulated: false, scheduledAt: null, createdAt: now, call: null, files: out.draft.files,
+        fromAddress: out.fromNumber ?? null, toAddress: out.to ?? null, cc: out.cc ?? null, bcc: out.bcc ?? null, provider: null, providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: by, mentionIds: out.mentionIds ?? null, offer: false, simulated: false, scheduledAt: null, createdAt: now, call: null, files: out.draft.files,
       }])
     },
     onSuccess: (row, out) => {
@@ -125,8 +141,10 @@ export function useSend(contact: ContactView) {
     },
     onError: (err, out) => {
       editThread(qc, contactId, page => page.filter(m => m.id !== out.id))
-      restoreDraft(contactId, out.draft)
-      showError(err)
+      // Said where it was written, with what can be done about it.
+      const held = err instanceof ApiError && (err.code === 'answered' || err.code === 'not_seen') ? { why: err.code, text: err.message, ids: err.data?.ids ?? [], at: out.scheduledAt } as const : undefined
+      restoreDraft(contactId, { ...out.draft, held })
+      if (!held) showError(err)
     },
   })
   return (out: Outgoing) => mutate({ ...out, id: crypto.randomUUID() })

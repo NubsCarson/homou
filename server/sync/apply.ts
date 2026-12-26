@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { setImmediate as breathe } from 'node:timers/promises'
 import Database from 'better-sqlite3'
-import { sqlite } from '../db/index.ts'
+import { sqlite, withDeleted } from '../db/index.ts'
 import { DATA_DIR } from '../lib/paths.ts'
 import { byKey, fromWire, isLocalSetting, keyOf, mergeSetting, partsOf, PAUSE, RENAMED, stopWatching, TABLES, tableOf, toWire, watchChanges, type Table, type Wire } from './tables.ts'
 
@@ -57,7 +57,8 @@ export const DOWNLOAD_FILE = path.join(DATA_DIR, 'supabase-download.db')
 // ---- Putting records in ----
 
 const statements = new Map<string, Database.Statement>()
-const prepare = (sql: string) => statements.get(sql) ?? statements.set(sql, sqlite.prepare(sql)).get(sql)!
+/** What is deleted, and can still be brought back, is copied like everything else. */
+const prepare = (sql: string) => statements.get(sql) ?? statements.set(sql, withDeleted(() => sqlite.prepare(sql))).get(sql)!
 /** The statement for records that carry these columns. Worked out once, because the first download uses it a hundred thousand times. */
 function inserter(t: Table, cols: string[]) {
   const all = [...cols, ...t.own], sets = cols.filter(c => !t.pk.includes(c)).map(c => `"${c}" = excluded."${c}"`).join(', ')

@@ -8,7 +8,7 @@ import { onChanged } from '../server/lib/bus.ts'
 import { removeSetting, setAccount, setSetting } from '../server/lib/settings.ts'
 import { saveAgent } from '../server/ai/agents.ts'
 import { listCalendars } from '../server/services/calendars.ts'
-import { createContact, deleteContacts, listContacts } from '../server/services/contacts.ts'
+import { eraseContacts, createContact, listContacts } from '../server/services/contacts.ts'
 import { createDashboard } from '../server/services/dashboards.ts'
 import { addKnowledge } from '../server/services/knowledge.ts'
 import { createPipeline, listPipelines, savePipeline } from '../server/services/opportunities.ts'
@@ -254,7 +254,7 @@ describe('search', () => {
 })
 
 describe('routes', () => {
-  const get = (path: string) => app.request(`http://localhost:4747/api${path}`, { headers: { host: 'localhost:4747' } })
+  const get = (path: string) => app.request(`http://localhost:4747/api${path}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })
   it('answers, and explains bad dates', async () => {
     expect((await get('/reports/today')).status).toBe(200)
     expect((await get('/reports/overview?from=2026-04-01&to=2026-04-30')).status).toBe(200)
@@ -274,10 +274,10 @@ describe('sample data', () => {
   it('loads completely or not at all', async () => {
     const own = createContact({ firstName: 'Real', lastName: 'Person', email: 'elena@casaverderealty.example.com' })
     const total = () => listContacts().total, before = total()
-    const load = () => app.request('http://localhost:4747/api/account/sample', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: '{}' })
+    const load = () => app.request('http://localhost:4747/api/account/sample', { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: '{}' }, { door: 'home' })
     expect((await load()).status).toBe(409)
     expect(total()).toBe(before)
-    deleteContacts([own.id])
+    eraseContacts([own.id])
     expect((await load()).status).toBe(200)
     expect(total()).toBe(before - 1 + 15)
     removeSampleData()

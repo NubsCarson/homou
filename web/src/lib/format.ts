@@ -35,4 +35,9 @@ export const timeLabel = (ms: number) => format(ms, 'h:mm a')
 export const dateTime = (ms: number) => `${dayLabel(ms)}, ${timeLabel(ms)}`
 /** For lists: a time today, a day this year. */
 export const shortWhen = (ms: number) => (isToday(ms) ? timeLabel(ms) : dayLabel(ms))
+/** How long somebody has waited: "3 hours", "2 days". */
+export function waited(since: number) {
+  const min = Math.max(1, Math.round((Date.now() - since) / 60_000))
+  return min < 60 ? `${min} min` : min < 36 * 60 ? plural(Math.round(min / 60), 'hour') : plural(Math.round(min / 1440), 'day')
+}
 export const ago = (ms: number) => (Math.abs(Date.now() - ms) < 60_000 ? 'just now' : formatDistanceToNowStrict(ms, { addSuffix: true }))

@@ -13,7 +13,7 @@ const { catchDownload, startSites } = await import('../desktop/sites.ts')
 afterAll(() => fs.rmSync(place, { recursive: true, force: true }))
 
 const heard: AppNews[] = []
-startSites({ window: () => null, port: 1, isCrm: () => false, tell: news => { heard.push(news) }, outside: () => {}, menu: () => {} })
+startSites({ window: () => null, ask: fetch, isCrm: () => false, tell: news => { heard.push(news) }, outside: () => {}, menu: () => {} })
 function download(name: string) {
   const item = Object.assign(new EventEmitter(), { getFilename: () => name, getMimeType: () => 'application/pdf', setSavePath: () => {}, cancel: vi.fn(() => { item.emit('done', {}, 'cancelled') }) })
   catchDownload(item as unknown as DownloadItem, 'a')

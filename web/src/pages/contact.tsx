@@ -15,6 +15,8 @@ import { ContactSections } from '@/features/contacts/contact-sections'
 import { whyNot } from '@/features/contacts/data'
 import { recallList } from '@/features/contacts/list-memory'
 import { keysBusy } from '@/features/contacts/record-table'
+import { WasDeleted, wasDeleted } from '@/features/deleted/was-deleted'
+import { useAssignKey, useGoneWords, useMay } from '@/features/records/assign'
 import { AddPeopleDialog } from '@/features/workflows/add-people'
 import { focusComposer } from '@/features/conversations/composer'
 import { patchDraft } from '@/features/conversations/drafts'
@@ -31,19 +33,19 @@ const TABS: [Tab, string, string][] = [['conversation', 'Conversation', ''], ['a
 export default function ContactPage() {
   const { id = '' } = useParams()
   const { data: contact, error, refetch } = useContact(id)
-  const list = recallList()
+  const list = recallList(), gone = useGoneWords()('contact')
   const back = { to: list?.url ?? '/contacts', label: list?.name ?? 'Contacts' }
-  const room = useRef<HTMLDivElement>(null), wide = useWide(room, 900), medium = useWide(room, 560)
-  return <div ref={room} className="h-full">{error ? (
-    <Page title="" back={back}>
-      {(error as { code?: string }).code === 'not_found' ? <EmptyState icon={UserRoundX} title="This contact no longer exists" description="They may have been deleted, or merged into someone else."><Button asChild variant="outline"><Link to={back.to}>Back to the list</Link></Button></EmptyState>
+  const bar = useRef<HTMLElement>(null), wide = useWide(bar, 832), medium = useWide(bar, 492)
+  return error ? (
+    <Page bar={bar} title="" back={back}>
+      {wasDeleted(error) ? <WasDeleted id={id} what="contact"><Button asChild variant="ghost"><Link to={back.to}>Back to the list</Link></Button></WasDeleted> : (error as { code?: string }).code === 'not_found' ? <EmptyState icon={UserRoundX} title={gone.title} description={gone.description}><Button asChild variant="outline"><Link to={back.to}>Back to the list</Link></Button></EmptyState>
         : <EmptyState icon={UserRoundX} title="Could not load this contact" description={error.message}><Button variant="outline" onClick={() => void refetch()}>Try again</Button></EmptyState>}
     </Page>
   ) : (
-    <Page flush title={contact?.name ?? ''} back={back} actions={contact && <Actions key={contact.id} contact={contact} wide={wide} medium={medium} />}>
+    <Page bar={bar} flush title={contact?.name ?? ''} back={back} actions={contact && <Actions key={contact.id} contact={contact} wide={wide} medium={medium} />}>
       {contact ? <Body key={contact.id} contact={contact} /> : <PanelSkeleton className="max-w-80" />}
     </Page>
-  )}</div>
+  )
 }
 
 function Body({ contact }: { contact: ContactView }) {
@@ -65,7 +67,7 @@ function Body({ contact }: { contact: ContactView }) {
           <ContactHead contact={contact} /><ContactTags contact={contact} /><ContactDetails contact={contact} />
         </aside>
         <section className={cn('col-start-1 row-start-2 min-h-0 min-w-0 flex-col @3xl:col-start-2', beside)}>
-          {tab === 'activity' ? <div className="flex-1 overflow-y-auto p-5"><div className="mx-auto max-w-2xl"><ActivityList contactId={contact.id} /></div></div> : <Thread contactId={contact.id} className="min-h-0 flex-1" />}
+          {tab === 'activity' ? <div className="flex-1 overflow-y-auto p-5"><ActivityList contactId={contact.id} /></div> : <Thread contactId={contact.id} className="min-h-0 flex-1" />}
         </section>
         <aside aria-label="Related" className={cn('col-start-1 row-start-2 overflow-y-auto @3xl:col-start-2 @5xl:col-start-3 @5xl:row-span-2 @5xl:row-start-1 @5xl:block @5xl:border-l', tab === 'related' ? 'block' : 'hidden')}>
           <ContactSections contact={contact} />
@@ -80,7 +82,8 @@ function Actions({ contact: c, wide, medium }: { contact: ContactView; wide: boo
   const navigate = useNavigate()
   const [, setParams] = useSearchParams()
   const { call } = usePhone()
-  const [booking, setBooking] = useState(false), [joining, setJoining] = useState(false)
+  const [booking, setBooking] = useState(false), [joining, setJoining] = useState(false), may = useMay()
+  useAssignKey(() => `contact:${c.id}`)
   const list = recallList()
   const at = list?.ids.indexOf(c.id) ?? -1
   const goto = (step: number) => { const id = list?.ids[at + step]; if (at >= 0 && id) navigate(`/contacts/${id}${location.search}`, { replace: true }) }
@@ -108,15 +111,15 @@ function Actions({ contact: c, wide, medium }: { contact: ContactView; wide: boo
           <Button variant="ghost" size="icon-sm" aria-label="Next contact" title="Next (J)" disabled={at === list!.ids.length - 1} onClick={() => goto(1)}><ChevronRight /></Button>
         </div>
       )}
-      {medium && <Button variant="outline" size="sm" disabled={!!why('sms')} title={why('sms')} onClick={() => write('sms')}><MessageSquare />Text</Button>}
-      {medium && <Button variant="outline" size="sm" disabled={!!why('email')} title={why('email')} onClick={() => write('email')}><Mail />Email</Button>}
-      <Button variant="outline" size="sm" disabled={!!why('call')} title={why('call')} onClick={() => call({ phone: c.phone!, contactId: c.id, name: c.name })}><Phone />Call</Button>
-      {wide && <Button variant="outline" size="sm" onClick={() => setBooking(true)}><CalendarPlus />Book</Button>}
-      {wide && <Button variant="ghost" size="sm" onClick={() => setJoining(true)}><Zap />Add to automation</Button>}
+      {medium && may('write') && <Button variant="outline" size="sm" disabled={!!why('sms')} title={why('sms')} onClick={() => write('sms')}><MessageSquare />Text</Button>}
+      {medium && may('write') && <Button variant="outline" size="sm" disabled={!!why('email')} title={why('email')} onClick={() => write('email')}><Mail />Email</Button>}
+      {may('calls') && <Button variant="outline" size="sm" disabled={!!why('call')} title={why('call')} onClick={() => call({ phone: c.phone!, contactId: c.id, name: c.name })}><Phone />Call</Button>}
+      {wide && may('write') && <Button variant="outline" size="sm" onClick={() => setBooking(true)}><CalendarPlus />Book</Button>}
+      {wide && may('bulk') && <Button variant="ghost" size="sm" onClick={() => setJoining(true)}><Zap />Add to automation</Button>}
       <ContactMenu contact={c} onGone={() => navigate(list?.url ?? '/contacts', { replace: true })}>
-        {!medium && <DropdownMenuItem disabled={!!why('sms')} onSelect={() => write('sms')}><MessageSquare />Text</DropdownMenuItem>}
-        {!medium && <DropdownMenuItem disabled={!!why('email')} onSelect={() => write('email')}><Mail />Email</DropdownMenuItem>}
-        {!wide && <DropdownMenuItem onSelect={() => setBooking(true)}><CalendarPlus />Book an appointment</DropdownMenuItem>}
+        {!medium && may('write') && <DropdownMenuItem disabled={!!why('sms')} onSelect={() => write('sms')}><MessageSquare />Text</DropdownMenuItem>}
+        {!medium && may('write') && <DropdownMenuItem disabled={!!why('email')} onSelect={() => write('email')}><Mail />Email</DropdownMenuItem>}
+        {!wide && may('write') && <DropdownMenuItem onSelect={() => setBooking(true)}><CalendarPlus />Book an appointment</DropdownMenuItem>}
       </ContactMenu>
       <BookDialog open={booking} onOpenChange={setBooking} contactId={c.id} />
       <AddPeopleDialog contactIds={[c.id]} open={joining} onOpenChange={setJoining} />

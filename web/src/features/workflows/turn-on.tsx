@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
-import { boxesOf, DEFAULT_EMAIL, type Check, type MailboxView } from '@shared/campaigns'
+import { boxesOf, DEFAULT_EMAIL, sendsAs, type Check, type MailboxView } from '@shared/campaigns'
 import { lookUp, needText } from '@shared/needs'
 import type { Workflow, WorkflowGraph } from '@shared/types'
 import type { WorkflowSummary } from '@shared/views'
@@ -114,7 +114,7 @@ function useSay() {
   const navigate = useNavigate(), { data: states } = useQuery(NEED_STATES), { data: account } = useAccount(), { data: agents } = useAgents(), go = useGo(), sleep = useSleepNote()
   return (w: WorkflowSummary, { name, draft: graph }: Pick<Workflow, 'name' | 'draft'>, how: How) => {
     const missing = missingFor(graph, states)
-    if (how.practice && !w.practice) return void toast.success(`"${name}" runs in practice`, { description: `Texts and emails are only played, and a day takes a minute. Nothing leaves this computer.${missing.length ? ` For real: ${titles(missing)}` : ''}`, ...(missing.length && { duration: 12_000 }) })
+    if (how.practice && !w.practice) return void toast.success(`"${name}" runs in practice`, { description: `Texts and emails are only played, and a day takes a minute. Nothing is really sent.${missing.length ? ` For real: ${titles(missing)}` : ''}`, ...(missing.length && { duration: 12_000 }) })
     const wasOn = w.status !== 'draft' && (!w.practice || !!how.practice), lacks = wasOn ? null : notYet(missing, !!account?.practiceMode), need = lacks && lookUp(lacks.first)!
     const twice = !wasOn && writesToPeople(graph) && agents?.find(a => { const { trigger } = a; return a.enabled && trigger.type === 'event' && graph.triggers.some(t => t.type === trigger.event) && agentWrites(a) })
     toast.success(w.status === 'paused' ? `"${name}" carries on` : wasOn ? 'Your changes are live' : `"${name}" is on`, lacks ? { duration: 12_000, description: lacks.said, action: { label: (states![need!.key] === 'soon' && need!.next?.action) || need!.action, onClick: () => go(lacks.first) } }
@@ -152,7 +152,7 @@ function TurnOn({ workflow, extra, onGo, onFix, onStart, onClose }: { workflow: 
 }
 function Plan({ workflow: { draft: graph, settings: s, people: p, practice }, check, names, boxes }: { workflow: WorkflowSummary; check: Check; names: ReturnType<typeof useNames>; boxes: MailboxView[] }) {
   const emails = emailSteps(graph).length, sending = emails ? s.sending : null, first = graph.steps.find(x => !x.disabled), opens = sending && firstOpening(sending), split = s.email?.shares
-  const starts = first && (first.type === 'send_email' && sending ? (opens ? (opens <= Date.now() + 60_000 ? 'within a few minutes' : midSentence(dateTime(opens))) : 'never, its days are over') : 'right away')
+  const starts = first && (first.type === 'send_email' && sending ? (opens ? (opens <= Date.now() + 60_000 ? 'within a few minutes' : midSentence(dateTime(opens))) : 'never, its days are over') : 'right away'), as = sendsAs(s.email)
   // Whoever is in the middle of it goes on there and does not begin again. After practice everyone does.
   const triggers = graph.triggers.filter(t => t.type !== 'manual'), inIt = practice ? 0 : Math.min(p.going, check.people), begin = check.people - inIt
   return (
@@ -162,7 +162,7 @@ function Plan({ workflow: { draft: graph, settings: s, people: p, practice }, ch
       {first && <Row label="First step">{stepTitle(first, graph, withEmails(names, graph))}{begin > 0 && `, ${starts}`}</Row>}
       {sending && check.perDay > 0 && <Row label="How fast">{check.perDayNow < check.perDay ? `${plural(check.perDayNow, 'email')} on the first day, later up to ${check.perDay.toLocaleString()} a day` : `Up to ${check.perDay.toLocaleString()} emails a day`}{check.daysToFinish ? `. Done in ${aboutDays(check.daysToFinish)}` : ''}</Row>}
       {sending && <Row label="When">{windowsText(sending.windows)}</Row>}
-      {emails > 0 && boxes.length > 0 && <Row label="From">{boxes.length === 1 ? /* A block of its own, or its first letter becomes a big one. */ <span className="inline-block">{boxes[0].email}</span> : `${boxes.length} mailboxes, ${split ? `split ${boxes.map(m => split[m.id] ?? 0).join(' / ')}` : 'taking turns'}`}</Row>}
+      {emails > 0 && boxes.length > 0 && <Row label="From">{as && names.person ? as.kind === 'assigned' ? 'Whoever has them' : names.person(as.id) : boxes.length === 1 ? /* A block of its own, or its first letter becomes a big one. */ <span className="inline-block">{boxes[0].email}</span> : `${boxes.length} mailboxes, ${split ? `split ${boxes.map(m => split[m.id] ?? 0).join(' / ')}` : 'taking turns'}`}</Row>}
       <Row label="It stops">{s.stopOnResponse ? `for anyone who answers${sending?.stopForCompany ? ', and their colleagues' : ''}` : 'when they are through all steps. Answers do not stop it'}</Row>
     </dl>
   )

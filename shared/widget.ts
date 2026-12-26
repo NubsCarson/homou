@@ -1,3 +1,5 @@
+import type { NewContacts } from './team.ts'
+
 /** The chat on the owner's website, the page /join with the same form, and what people agreed to. Used by the CRM, its screens and the public page. */
 
 export type FieldRule = 'required' | 'optional' | 'off'
@@ -27,10 +29,12 @@ export type WidgetSettings = {
   /** Their own pages. Empty: the ones written from the business details. */
   privacyUrl: string
   termsUrl: string
+  /** Whose somebody new from here is. Null: like all new contacts. */
+  newContacts: NewContacts['to'] | null
 }
 export const DEFAULT_WIDGET: WidgetSettings = {
   on: false, color: '#2563eb', side: 'right', theme: 'auto', greeting: 'Hi, how can we help?', intro: 'Write to us and we will get back to you.', picture: '', phone: 'optional', email: 'required', thanks: 'Thank you. We will get back to you soon.',
-  legalName: '', topics: 'answers to my questions, appointment reminders and updates about my orders', offers: 'offers, promotions and news', extra: '', showPhone: true, showAddress: true, privacyUrl: '', termsUrl: '',
+  legalName: '', topics: 'answers to my questions, appointment reminders and updates about my orders', offers: 'offers, promotions and news', extra: '', showPhone: true, showAddress: true, privacyUrl: '', termsUrl: '', newContacts: null,
 }
 
 /** Two sentences, one for each box. [Privacy policy] and [terms] become links. */

@@ -73,10 +73,10 @@ function SiteForm({ site, button, onSave, focus }: { site?: LeadSite; button: st
 }
 
 /** The well-known ones, one click each. */
-export function KnownSites({ sites, onAdd, className }: { sites: LeadSite[]; onAdd: (site: LeadSite) => void; className?: string }) {
+export function KnownSites({ sites, onAdd }: { sites: LeadSite[]; onAdd: (site: LeadSite) => void }) {
   const left = KNOWN_SITES.filter(k => !sites.some(s => hostOf(s.url) === hostOf(k.url)))
   return (
-    <ul className={cn('grid gap-2 sm:grid-cols-2', className)}>
+    <ul className="cols-56 gap-2">
       {left.map(k => (
         <li key={k.name}>
           <button type="button" onClick={() => onAdd({ id: crypto.randomUUID(), name: k.name, url: k.url })} className="flex w-full items-center gap-3 rounded-lg border p-2.5 text-left transition-colors outline-none hover:border-foreground/25 hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40">

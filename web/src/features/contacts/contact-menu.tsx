@@ -2,15 +2,16 @@ import { Ellipsis, Merge, Trash2, UserRoundCheck, Zap } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import type { ContactView } from '@shared/types'
 import { Button } from '@/components/ui/button'
+import { usePeople } from '@/components/app/person'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { FollowersDialog, FollowersIcon, useMay } from '@/features/records/assign'
 import { AddPeopleDialog } from '@/features/workflows/add-people'
-import { moveToLeads, useDeleteContacts } from './data'
+import { deleteContacts, moveToLeads } from './data'
 import { MergeDialog } from './merge'
 
 /** What is done less often to one person. `children` are more choices, on top. */
 export function ContactMenu({ contact: c, children, onGone, defaultOpen, trigger }: { contact: ContactView; children?: ReactNode; onGone?: () => void; defaultOpen?: boolean; trigger?: ReactNode }) {
-  const remove = useDeleteContacts()
-  const [dialog, setDialog] = useState<'merge' | 'automation' | null>(null)
+  const [dialog, setDialog] = useState<'merge' | 'automation' | 'followers' | null>(null), may = useMay(), team = usePeople().team.length > 0
   return (
     <>
       <DropdownMenu defaultOpen={defaultOpen}>
@@ -18,12 +19,14 @@ export function ContactMenu({ contact: c, children, onGone, defaultOpen, trigger
         <DropdownMenuContent align="end">
           {c.type === 'cold' && <DropdownMenuItem onSelect={() => void moveToLeads([c.id], c.name)}><UserRoundCheck />Move to leads</DropdownMenuItem>}
           {children}
-          <DropdownMenuItem onSelect={() => setDialog('automation')}><Zap />Add to automation</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setDialog('merge')}><Merge />Merge with a duplicate</DropdownMenuItem>
+          {may('bulk') && <DropdownMenuItem onSelect={() => setDialog('automation')}><Zap />Add to automation</DropdownMenuItem>}
+          {team && may('give') && <DropdownMenuItem onSelect={() => setDialog('followers')}><FollowersIcon />Followers</DropdownMenuItem>}
+          {may('delete') && <><DropdownMenuItem onSelect={() => setDialog('merge')}><Merge />Merge with a duplicate</DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={() => void remove({ ids: [c.id], name: c.name }).then(ok => { if (ok) onGone?.() })}><Trash2 />Delete contact</DropdownMenuItem>
+          <DropdownMenuItem variant="destructive" onSelect={() => void deleteContacts({ ids: [c.id], name: c.name }).then(ok => { if (ok) onGone?.() })}><Trash2 />Delete contact</DropdownMenuItem></>}
         </DropdownMenuContent>
       </DropdownMenu>
+      {team && <FollowersDialog contact={c} open={dialog === 'followers'} onOpenChange={o => setDialog(o ? 'followers' : null)} />}
       <MergeDialog contact={c} open={dialog === 'merge'} onOpenChange={o => setDialog(o ? 'merge' : null)} onMerged={() => setDialog(null)} />
       <AddPeopleDialog contactIds={[c.id]} open={dialog === 'automation'} onOpenChange={o => setDialog(o ? 'automation' : null)} />
     </>

@@ -3,17 +3,20 @@ import { format } from 'date-fns'
 import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { ReplyDraft, SuggestedAction } from '../../shared/ai.ts'
+import { FIRST_ID } from '../../shared/team.ts'
 import { contacts, db } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { changed, currentActor } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { getAccount } from '../lib/settings.ts'
 import { freeSlots, listCalendars } from '../services/calendars.ts'
 import { getContact } from '../services/contacts.ts'
 import { listMessages } from '../services/conversations.ts'
+import { acting, alone } from '../services/members.ts'
 import { askJson, askText } from './client.ts'
 import { describeContact } from './context.ts'
 import { parseJson } from './models.ts'
 import { getTool, parseArgs, todayText, type Tool } from './all-tools.ts'
+import { useAs } from './use-as.ts'
 import { nowLine, when } from './voice.ts'
 
 // ---- Actions the owner can click ----
@@ -42,14 +45,15 @@ function usable(contactId: string, list: { tool: string; args: string; quote?: s
 export async function runAction(input: { tool: string; args: Record<string, unknown>; contactId?: string | null }) {
   const t = getTool(input.tool)
   if (t.risk === 'destructive') throw new AppError('Deleting is only done from its own screen')
-  return t.run(parseArgs(t, input.contactId && aboutContact(t) ? { contactId: input.contactId, ...input.args } : input.args))
+  return useAs(t, parseArgs(t, input.contactId && aboutContact(t) ? { contactId: input.contactId, ...input.args } : input.args))
 }
 
 // ---- Suggested reply ----
 
 /** A few real openings over the next days, so a reply can offer a time that exists. */
 function openTimes() {
-  const calendar = listCalendars().find(c => c.active)
+  // Of whoever writes: a type of appointment that names nobody is the first person's.
+  const me = currentActor().by ?? FIRST_ID, calendar = listCalendars().find(c => c.active && (alone() || (c.team ? c.team.people === 'everyone' || c.team.people.some(p => p.id === me) : me === FIRST_ID)))
   if (!calendar) return ''
   const { timezone } = getAccount(), perDay = new Map<string, number[]>()
   for (const s of freeSlots(calendar.id, Date.now(), Date.now() + 7 * 86_400_000)) { const day = format(new TZDate(s, timezone), 'yyyy-MM-dd'); perDay.set(day, [...perDay.get(day) ?? [], s]) }
@@ -131,7 +135,7 @@ export async function morningText() {
   const { text } = await askText({
     kind: 'summary', title: 'Morning brief', model: 'fast',
     system: 'You write the line at the top of the owner\'s home screen. In two or three short sentences and under 50 words, say what matters most today and what to do first, with names. People waiting for a reply come first, then appointments, then late tasks, then quiet deals. Talk to the owner as "you". Plain text only: no links, no lists, no greeting, no headings. If nothing needs them, say so in one sentence.',
-    prompt: `${nowLine()}\n\n${todayText()}`,
+    prompt: `${nowLine()}\n\n${todayText()}${alone() ? '' : `\n\nWhat is assigned to ${acting()?.name || 'them'} comes first. Leave out what teammates have, unless it cannot wait.`}`,
   })
   // The names come with links in the facts, and now and then one is copied along.
   return { text: text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1') }

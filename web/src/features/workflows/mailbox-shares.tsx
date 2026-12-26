@@ -2,11 +2,12 @@ import { useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { boxesOf, DEFAULT_EMAIL, type MailboxView } from '@shared/campaigns'
+import { boxesOf, DEFAULT_EMAIL, openTo, type MailboxView } from '@shared/campaigns'
 import { ALL_TIME } from '@shared/metrics'
 import type { EmailSettings } from '@shared/types'
 import type { WorkflowSummary } from '@shared/views'
 import { MultiSelect, type MultiOption } from '@/components/app/multi-select'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -15,19 +16,24 @@ import { tagsOf } from '@/features/mailboxes/mailbox-parts'
 import { useStats } from '@/features/stats/data'
 import { api, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { useMailboxes } from '@/lib/queries'
+import { useMailboxes, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { useGo } from '@/features/needs/use-need'
 import { patchWorkflow } from './data'
 import { everyone, people } from './people-data'
 import { evenSplit, splitFor } from './split'
+import { EmailFrom } from './team-inputs'
 
 /** Marks a tag among the mailboxes to choose from. */
 const TAG = 'tag:', and = new Intl.ListFormat('en')
 const HEALTH = { good: 'bg-success', watch: 'bg-warning', bad: 'bg-destructive' }
+/** Where its emails come from: mailboxes, or with a team the ones of teammates. */
+export const Mailboxes = ({ workflow: w }: { workflow: WorkflowSummary }) => <EmailFrom email={w.settings.email ?? {}} onChange={sendAs => void patchWorkflow(w.id, { settings: { email: { sendAs } } })}><Picked workflow={w} /></EmailFrom>
 /** Which mailboxes an automation sends from, and how they share the people. */
-export function Mailboxes({ workflow: w }: { workflow: WorkflowSummary }) {
-  const { data: all } = useMailboxes(), go = useGo(), email = { ...DEFAULT_EMAIL, ...w.settings.email }
+function Picked({ workflow: w }: { workflow: WorkflowSummary }) {
+  const { data: every } = useMailboxes(), go = useGo(), email = { ...DEFAULT_EMAIL, ...w.settings.email }, me = useMe(), { nameOf } = usePeople()
+  // Somebody else's own is only for admins to pick. One that is in it already stays on the list.
+  const all = every?.filter(m => me?.role !== 'member' || openTo(m, me.id) || email.mailboxes.includes(m.id))
   if (!all) return <Skeleton className="h-14" />
   if (!all.length) return <div className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3"><p className="min-w-0 flex-1 text-[13px] text-pretty text-muted-foreground">No mailbox is connected yet. You can still try it in practice.</p><Button size="sm" variant="outline" onClick={() => go('email', '/workflows?tab=mailboxes')}>Connect a mailbox</Button></div>
   if (all.length === 1) return <Only box={all[0]} />
@@ -40,11 +46,11 @@ export function Mailboxes({ workflow: w }: { workflow: WorkflowSummary }) {
   const trouble = (m: MailboxView) => m.problem ?? (m.paused ? 'Paused, so it sends nothing' : null)
   const options: MultiOption[] = [
     ...tags.map(t => ({ value: TAG + t, label: `All tagged ${t}`, hint: `${plural(all.filter(m => m.tags.includes(t)).length, 'mailbox', 'mailboxes')} now, later ones join by themselves`, group: 'By tag' })),
-    ...all.map(m => ({ value: m.id, label: m.email, mark: <span className={cn('size-1.5 shrink-0 rounded-full', HEALTH[m.health])} title={m.healthNote ?? undefined} />, hint: trouble(m) ?? `${m.main ? 'Your everyday mailbox, ' : ''}${m.sentToday} of ${m.limitToday} sent today${tagOf(m) ? `. In already, by its tag ${tagOf(m)}` : ''}`, group: tags.length ? 'One by one' : undefined })),
+    ...all.map(m => ({ value: m.id, label: m.email, mark: <span className={cn('size-1.5 shrink-0 rounded-full', HEALTH[m.health])} title={m.healthNote ?? undefined} />, hint: trouble(m) ?? `${m.memberId && m.memberId !== me?.id ? `${nameOf(m.memberId)}, ` : m.main ? 'Your everyday mailbox, ' : ''}${m.sentToday} of ${m.limitToday} sent today${tagOf(m) ? `. In already, by its tag ${tagOf(m)}` : ''}`, group: tags.length ? 'One by one' : undefined })),
   ]
   const notes = known.flatMap(m => { const says = trouble(m) ?? (m.main && w.settings.sending ? 'Your everyday mailbox. A separate one for this is safer' : null); return says ? [{ m, says }] : [] })
   return (
-    <div className="space-y-6">
+    <div className="max-w-2xl space-y-6">
       <div className="space-y-2">
         <MultiSelect aria-label="Mailboxes" options={options} value={[...email.mailboxTags.map(t => TAG + t), ...email.mailboxes]} onChange={pick} placeholder="Choose mailboxes" />
         {email.mailboxTags.length > 0 && <p className="text-[13px] text-pretty text-muted-foreground">{known.length ? `Now ${and.format(known.map(m => m.email))}. ` : ''}Mailboxes that get {email.mailboxTags.length === 1 ? 'this tag' : 'one of these tags'} later join by themselves.</p>}

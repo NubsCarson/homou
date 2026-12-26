@@ -9,7 +9,7 @@ import { api } from '@/lib/api'
 import { putBack, queryClient as qc } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
-export const LIST = ['mailboxes', 'list'], PROTECTION = ['mailboxes', 'protection']
+export const PROTECTION = ['mailboxes', 'protection']
 export const useProtection = () => useQuery({ queryKey: PROTECTION, queryFn: () => api.get<Protection>('/mailboxes/protection') })
 let changes = 0
 /** Shows it first and saves it. An older answer never takes back what was changed after it. */

@@ -99,7 +99,7 @@ describe('the boxes for texts on a booking page', () => {
   })
   it('bring the privacy policy and the terms online, and those stay', async () => {
     const cal = make({ booking: on({ on: false }) }), code = async (path: string) => (await site().visit(path)).status
-    for (const c of (await (await app.request('http://localhost:4747/api/calendars', { headers: { host: 'localhost:4747' } })).json() as Calendar[])) if (c.booking?.on) updateCalendar(c.id, { booking: { ...c.booking, on: false } })
+    for (const c of (await (await app.request('http://localhost:4747/api/calendars', { headers: { host: 'localhost:4747' } }, { door: 'home' })).json() as Calendar[])) if (c.booking?.on) updateCalendar(c.id, { booking: { ...c.booking, on: false } })
     expect(await code('/privacy')).toBe(404)
     updateCalendar(cal.id, { booking: on() })
     expect([await code('/privacy'), await code('/terms'), await code('/join')]).toEqual([200, 200, 404])
@@ -236,7 +236,7 @@ describe('around it', () => {
     expect(db.select().from(messages).where(eq(messages.contactId, eva.id)).get()!.body).toBe(`Call me\n\nPhone: ${number}`)
   })
   it('the previews let the button at the end of their form work, and send nothing', async () => {
-    const cal = make(), get = async (path: string) => (await app.request(`http://localhost:4747/api${path}`, { headers: { host: 'localhost:4747' } }))
+    const cal = make(), get = async (path: string) => (await app.request(`http://localhost:4747/api${path}`, { headers: { host: 'localhost:4747' } }, { door: 'home' }))
     for (const path of [`/calendars/${cal.id}/preview?show=form`, '/widget/preview?show=open']) expect((await get(path)).headers.get('content-security-policy')).toMatch(/^sandbox allow-scripts allow-popups allow-forms;.*form-action 'none'/)
     expect(await (await get(`/calendars/${cal.id}/preview?show=form`)).text()).toContain('"consent":{"phone":"phone"')
   })

@@ -24,7 +24,7 @@ const conv = (contactId: string) => getConversation(ensureConversation(contactId
 const inView = (view: any, contactId: string) => listConversations({ view }).some(c => c.contactId === contactId)
 const alerts = () => db.select().from(notifications).all().map(x => x.title)
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
-const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 
 beforeAll(() => { seed(); onEvent(e => { events.push(e) }) })
 beforeEach(async () => { await eventsSettled(); events.length = 0 })
@@ -209,9 +209,11 @@ describe('a data folder that is not complete', () => {
     forgetLostSecrets()
     expect([getSetting('ai_key'), getSetting('practice_mode'), alerts().filter(t => /^Connect/.test(t))]).toEqual(['fine', true, []])
     for (const key of ['phone', 'google_tokens', 'google_secret']) broken(key)
-    expect((await req('GET', '/connections')).status).toBe(500)
+    const off = async () => expect(await (await req('GET', '/connections')).json()).toMatchObject({ phone: { connected: false }, google: { connected: false } })
+    // One that nobody can open counts as not connected right away, and nothing stops because of it.
+    await off()
     forgetLostSecrets(); forgetLostSecrets()
-    expect(await (await req('GET', '/connections')).json()).toMatchObject({ phone: { connected: false }, google: { connected: false } })
+    await off()
     expect(getSetting('ai_key')).toBe('fine')
     expect(alerts().filter(t => /^Connect/.test(t))).toEqual(['Connect Twilio and Google again'])
     await expect(text(person().id)).rejects.toMatchObject({ code: 'not_connected' })
@@ -256,7 +258,7 @@ describe('inbox views', () => {
     expect(inView('needs_reply', caller.id)).toBe(false)
   })
   it('counts match the lists', () => {
-    const counts = countConversations()
+    const { mail: _, ...counts } = countConversations()
     for (const [view, count] of Object.entries(counts)) expect(listConversations({ view: view as any, limit: 1000 })).toHaveLength(count)
     expect(unreadCount()).toBe(counts.unread)
   })

@@ -6,7 +6,7 @@ import type { SignInView } from '../shared/views.ts'
 type Part = { mimeType: string; filename: string; headers: { name: string; value: string }[]; body: { size: number; data?: string; attachmentId?: string }; parts?: Part[] }
 export type FakeMail = { id: string; threadId: string; labelIds: string[]; internalDate: string; historyId: string; payload: Part; raw: string }
 type FakeEvent = Record<string, any> & { id: string; status: string; seq: number }
-type App = { request: (url: string, init?: RequestInit) => Response | Promise<Response> }
+type App = { request: (url: string, init?: RequestInit, env?: { door: string }) => Response | Promise<Response> }
 const HEADERS = { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> }
 /** 'drop' cuts the line before Google acts, 'act then drop' right after. */
@@ -73,6 +73,10 @@ export class FakeAccount {
   oldestSync = 0
   /** The administrator switched Google Meet off. */
   noMeet = false
+  /** Google needs a while for the link, and says it with a later change. */
+  slowMeet = false
+  /** Google takes the event and says in its answer that there will be no link. */
+  failMeet = false
   protected seq = 1000
   /** What Google allows one mailbox in a minute, for an app made since May 2026: developers.google.com/workspace/gmail/api/reference/quota. Counted only where a test sets how long its minute is. */
   minuteMs = 0
@@ -212,7 +216,7 @@ export class FakeAccount {
     const event = /^\/(?:calendar|events)(?:\/([^/]+))?$/.exec(of ? of[2] : path)
     if (!event) return googleError(404, 'notFound', `Fake Google has no ${method} ${path}`)
     const existing = event[1] ? events.get(event[1]) : undefined
-    const view = ({ seq: _, ...e }: FakeEvent) => e
+    const view = ({ seq: _, ...e }: FakeEvent) => e, asking = (statusCode: string) => ({ conferenceData: { createRequest: { status: { statusCode } } } })
     const check = (e: any) => ['start', 'end'].every(k => (e[k]?.dateTime ? !e[k].date : e[k]?.date)) ? null : googleError(400, 'invalid', 'Start and end times must either both be date or both be dateTime.')
     if (method === 'GET' && !event[1]) {
       const token = q.get('syncToken')
@@ -228,13 +232,17 @@ export class FakeAccount {
       if (events.has(body.id)) return googleError(409, 'duplicate', 'The requested identifier already exists.')
       const { conferenceData, ...values } = body
       if (conferenceData && this.noMeet) return googleError(400, 'invalid', 'Invalid conference type value.')
-      const meet = conferenceData && q.get('conferenceDataVersion') === '1' ? { hangoutLink: 'https://meet.google.com/abc-defg-hij' } : {}
+      const meet = !conferenceData || q.get('conferenceDataVersion') !== '1' ? {} : this.failMeet ? asking('failure') : this.slowMeet ? asking('pending') : { hangoutLink: 'https://meet.google.com/abc-defg-hij' }
       return check(values) ?? { status: 200, body: view(this.putEvent({ ...values, ...meet, htmlLink: `https://calendar.google.com/${body.id}` }, events)) }
     }
     if (!existing) return googleError(404, 'notFound')
     if (method === 'GET') return { status: 200, body: view(existing) }
     if (method === 'DELETE') { if (existing.status === 'cancelled') return googleError(410, 'deleted', 'Resource has been deleted'); this.putEvent({ id: existing.id, status: 'cancelled' }, events); return { status: 204 } }
-    const merged = { ...existing, ...body, start: { ...existing.start, ...body.start }, end: { ...existing.end, ...body.end } }
+    const { conferenceData, ...values } = body, asked = q.get('conferenceDataVersion') === '1'
+    if (conferenceData && asked && this.noMeet) return googleError(400, 'invalid', 'Invalid conference type value.')
+    // Null takes the meeting off. Without the version Google says yes and changes nothing about it.
+    const meet = !asked || conferenceData === undefined ? {} : conferenceData && this.failMeet ? asking('failure') : conferenceData && this.slowMeet ? asking('pending') : { conferenceData: undefined, hangoutLink: conferenceData ? 'https://meet.google.com/new-made-one' : undefined }
+    const merged = { ...existing, ...values, ...meet, start: { ...existing.start, ...body.start }, end: { ...existing.end, ...body.end } }
     for (const k of ['start', 'end']) for (const f in merged[k]) if (merged[k][f] === null) delete merged[k][f]
     return check(merged) ?? { status: 200, body: view(this.putEvent(merged, events)) }
   }
@@ -253,6 +261,8 @@ export class FakeGoogle extends FakeAccount {
   grant: string[] = 'gmail.modify calendar.events'.split(' ').map(s => `https://www.googleapis.com/auth/${s}`)
   /** Where the sign-in page sends the browser instead of the registered address, for trying the screens on another port. */
   browserPort: number | null = null
+  /** What the owner entered under Authorized redirect URIs. */
+  addresses = new Set(['http://localhost:4747/api/google/callback'])
   /** Runs when a request arrives, for changes that happen at an awkward moment. */
   onCall: ((key: string) => void) | null = null
   calls: { method: string; path: string; query: URLSearchParams; body: any; email?: string }[] = []
@@ -283,7 +293,7 @@ export class FakeGoogle extends FakeAccount {
     const p = new URL(link).searchParams, clientId = p.get('client_id')!, account = chosen ?? this.accounts.find(a => a.email === p.get('login_hint')) ?? this.picked
     if (p.get('response_type') !== 'code' || p.get('access_type') !== 'offline' || p.get('code_challenge_method') !== 'S256' || !p.get('state')) throw new Error('Google would refuse this link')
     if (!this.secrets.has(clientId)) throw new GoogleSaysNo('Error 401: invalid_client')
-    if (p.get('redirect_uri') !== 'http://localhost:4747/api/google/callback' && !this.browserPort) throw new GoogleSaysNo('Error 400: redirect_uri_mismatch')
+    if (!this.addresses.has(p.get('redirect_uri')!) && !this.browserPort) throw new GoogleSaysNo('Error 400: redirect_uri_mismatch')
     if (clientId === PERSONAL.id && account !== this) throw new GoogleSaysNo('Error 403: client_user_mismatch')
     const space = this.workspaces.find(w => account.email.endsWith(`@${w.domain}`))
     if (space?.strict && !space.trusted.has(clientId)) throw new GoogleSaysNo('Error 400: admin_policy_enforced')
@@ -292,15 +302,15 @@ export class FakeGoogle extends FakeAccount {
     return { code, state: p.get('state')! }
   }
   /** Saves the Google app, the way the setup screen does. */
-  setUp(app: App, { id, secret } = APP) { return app.request('http://localhost:4747/api/google/app', { method: 'POST', headers: HEADERS, body: JSON.stringify({ clientId: id, clientSecret: secret }) }) }
+  setUp(app: App, { id, secret } = APP) { return app.request('http://localhost:4747/api/google/app', { method: 'POST', headers: HEADERS, body: JSON.stringify({ clientId: id, clientSecret: secret }) }, { door: 'home' }) }
   /** Signs an account in the way the screens do, and says how it went. `answer` is what Google sends the browser back with. */
   async signIn(app: App, query: { account?: string; email?: string; calendar?: boolean } = {}, who?: FakeAccount, answer = (link: string): Record<string, string> => this.approve(link, who)): Promise<SignInView & { says?: string }> {
-    const tag = crypto.randomUUID(), view = async () => (await (await app.request(`http://localhost:4747/api/google/open/${tag}`, { headers: HEADERS })).json()) as SignInView
-    const page = await app.request(`http://localhost:4747/api/google/open?${new URLSearchParams({ tag, ...query, calendar: String(!!query.calendar) })}`, { headers: HEADERS }), link = page.headers.get('location')
+    const tag = crypto.randomUUID(), view = async () => (await (await app.request(`http://localhost:4747/api/google/open/${tag}`, { headers: HEADERS }, { door: 'home' })).json()) as SignInView
+    const page = await app.request(`http://localhost:4747/api/google/open?${new URLSearchParams({ tag, ...query, calendar: String(!!query.calendar) })}`, { headers: HEADERS }, { door: 'home' }), link = page.headers.get('location')
     if (!link) return { ...await view(), says: /<p>(.*?)<\/p>/.exec(await page.text())?.[1] }
     let back: Record<string, string>
     try { back = answer(link) } catch (err) { if (err instanceof GoogleSaysNo) return { ...await view(), says: err.message }; throw err }
-    const end = await app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(back)}`, { headers: { host: 'localhost:4747', 'sec-fetch-site': 'cross-site' } })
+    const end = await app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(back)}`, { headers: { host: 'localhost:4747', 'sec-fetch-site': 'cross-site' } }, { door: 'home' })
     return { ...await view(), says: /<h1>(.*?)<\/h1>/.exec(await end.text())?.[1] }
   }
   /** The main account: email and calendar. */

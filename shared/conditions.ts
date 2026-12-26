@@ -89,6 +89,14 @@ export function matches(ctx: Record<string, any>, group: ConditionGroup | null |
   return group.match === 'any' ? group.conditions.some(test) : group.conditions.every(test)
 }
 
+/** Stands for whoever asks, in a filter by person. That way a list with "me" in it fits everybody. */
+export const ME = 'me'
+/** Puts the person who asks in place of "me". `own`: the paths of own fields that hold a teammate. Anywhere else "me" is just a word. */
+export function withMe(group: ConditionGroup, id: string, own: string[] = []): ConditionGroup {
+  const swap = (v: unknown): unknown => (Array.isArray(v) ? v.map(swap) : v === ME ? id : v)
+  return { ...group, conditions: group.conditions.map(c => (c.field.endsWith('.assigned_id') || c.field === 'contact.follower_ids' || own.includes(c.field) ? { ...c, value: swap(c.value) } : c)) }
+}
+
 export const OPERATOR_LABELS: Record<Operator, string> = {
   is: 'is', is_not: 'is not', contains: 'contains', not_contains: 'does not contain', starts_with: 'starts with',
   is_empty: 'is empty', is_not_empty: 'is not empty', gt: 'is more than', lt: 'is less than', gte: 'is at least', lte: 'is at most',

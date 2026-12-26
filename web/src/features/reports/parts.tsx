@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useIsOwner } from '@/features/settings/sections'
 import { useAccount } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
@@ -167,7 +168,7 @@ export function shortName(name: string, max: number) {
 }
 /** Below a report whose numbers are not all real. */
 export function PracticeNote() {
-  const { data: account } = useAccount()
+  const { data: account } = useAccount(), owner = useIsOwner()
   const what = [account?.sampleLoaded && 'Sample data', account?.practiceMode && 'practice messages'].filter(Boolean).join(' and ').replace(/^p/, 'P')
-  return what && <p className="text-[13px] text-muted-foreground">{what} count in these numbers. <Link to="/settings/data" className="text-foreground underline-offset-4 hover:underline print:hidden">Change</Link></p>
+  return what && <p className="text-[13px] text-muted-foreground">{what} count in these numbers.{owner && <> <Link to="/settings/data" className="text-foreground underline-offset-4 hover:underline print:hidden">Change</Link></>}</p>
 }

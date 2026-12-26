@@ -12,7 +12,7 @@ function rowsOf(data: WidgetData, currency: string): Rows {
     ...data.rows.map(r => [(data.time && r.title) || r.label, ...columns.flatMap((_, i) => [cell(r.values[i], i), ...(then ? [cell(r.before?.[i], i)] : [])])]),
   ]
 }
-function save(name: string, rows: Rows) {
+export function save(name: string, rows: Rows) {
   // The mark at the start makes Excel read accents correctly.
   const url = URL.createObjectURL(new Blob(['\uFEFF', Papa.unparse(rows, { escapeFormulae: true })], { type: 'text/csv' }))
   Object.assign(document.createElement('a'), { href: url, download: `${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'report'}.csv` }).click()

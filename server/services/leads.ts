@@ -14,7 +14,7 @@ import { PORT } from '../lib/paths.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 import { markSeen, notify } from './activity.ts'
 import { namesFor } from './never-email.ts'
-import { deleteFile, getFile, listFiles, MAX_FILE_BYTES, readFile, saveFile } from './files.ts'
+import { deleteFile, getFile, listFiles, MAX_FILE_BYTES, readFile, saveFile, tooLarge } from './files.ts'
 
 // ---- Platforms ----
 
@@ -106,7 +106,7 @@ function note(id: string, patch: Note) {
 
 /** Keeps a file with people in it. The same file a second time only brings back the first one. */
 export function keepExport(input: { name: string; data: Buffer; site?: string | null }): FileRow {
-  if (input.data.length > MAX_FILE_BYTES) throw new AppError('Files can be up to 100 MB', { status: 413 })
+  if (input.data.length > MAX_FILE_BYTES) throw tooLarge()
   const same = exportsOf().find(f => f.size === input.data.length && readFile(f).equals(input.data))
   if (same) { note(same.id, { seen: false }); return same }
   if (!looksLikePeople(readPeople(input.data))) throw new AppError('There are no people in that file', { status: 422, code: 'not_people' })

@@ -427,5 +427,8 @@ export type RegistrationView = {
   ai: boolean
   lastLookAt: number | null
 }
+/** Business and campaign together, for the mark at the last step. Null before anything is sent. */
+export const outcome = ({ business, campaign, sent }: Pick<RegistrationView, 'business' | 'campaign' | 'sent'>): 'approved' | 'waiting' | 'failed' | null =>
+  [business, campaign].some(p => p.stage === 'failed' || p.stage === 'suspended') ? 'failed' : campaign.stage === 'approved' && business.stage === 'approved' ? 'approved' : sent.business || sent.campaign ? 'waiting' : null
 /** Where the owner goes on: the first step that waits for them. Twilio's check takes days, so while it runs the rest can be filled in. */
 export const nextStep = (v: Pick<RegistrationView, 'sent' | 'done' | 'profile'>): StepKey => (v.sent.business || v.sent.campaign ? 'review' : STEPS.find(s => !v.done.includes(s.key) && (s.key !== 'verify' || v.profile.stage === 'none' || v.profile.stage === 'failed'))?.key ?? 'review')

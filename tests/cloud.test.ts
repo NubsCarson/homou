@@ -17,7 +17,7 @@ const { timing, useFakeCloudflare, TOKEN_URL } = await import('../server/provide
 const { judge } = await import('../server/providers/cloud-judge.ts')
 type Hit = Parameters<typeof judge>[0][number]
 
-const post = async (path: string, body: unknown = {}) => { const res = await app.request(`http://localhost:4747/api/cloud${path}`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: res.status, body: await res.json() as any } }
+const post = async (path: string, body: unknown = {}) => { const res = await app.request(`http://localhost:4747/api/cloud${path}`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }, { door: 'home' }); return { status: res.status, body: await res.json() as any } }
 const SAFARI = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15'
 const GMAIL = 'Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)'
 const MINUTE = 60_000
@@ -207,7 +207,7 @@ describe('telling people from machines', () => {
 describe('connecting', () => {
   it('fills in the right permissions at Cloudflare', () => {
     const p = new URL(TOKEN_URL).searchParams
-    expect(JSON.parse(p.get('permissionGroupKeys')!)).toEqual([{ key: 'workers_scripts', type: 'edit' }, { key: 'd1', type: 'edit' }, { key: 'account_settings', type: 'read' }])
+    expect(JSON.parse(p.get('permissionGroupKeys')!)).toEqual([{ key: 'workers_scripts', type: 'edit' }, { key: 'd1', type: 'edit' }, { key: 'account_settings', type: 'read' }, { key: 'zone', type: 'read' }])
     expect([p.get('accountId'), p.get('zoneId'), p.get('name')]).toEqual(['*', 'all', 'Homou'])
   })
   it('says in plain words what is wrong with a token', async () => {

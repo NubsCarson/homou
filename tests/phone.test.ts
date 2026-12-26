@@ -8,11 +8,12 @@ import { removeSetting, setSetting } from '../server/lib/settings.ts'
 import { VOICE_FUNCTION } from '../server/providers/twilio-function.ts'
 import { changeState, defaultLine, getState, readyState, timing, useFakeTwilio } from '../server/providers/twilio-api.ts'
 import { syncNow, tick } from '../server/providers/twilio-sync.ts'
-import { createContact, deleteContacts, findByAddress, getContact, updateContact } from '../server/services/contacts.ts'
+import { createContact, findByAddress, getContact, updateContact } from '../server/services/contacts.ts'
 import { listMessages } from '../server/services/conversations.ts'
 import { saveFile } from '../server/services/files.ts'
 import { deliverDue, recoverStuck, retryMessage, sendMessage } from '../server/services/messages.ts'
 import { notAContact } from '../server/services/strangers.ts'
+import { deleteContacts, bringBack } from '../server/services/trash.ts'
 import { SID, TOKEN, startFakeTwilio } from './fake-twilio.ts'
 
 const LINE = '+14155550199'
@@ -20,7 +21,7 @@ let fake: Awaited<ReturnType<typeof startFakeTwilio>>
 let n = 0
 const person = () => `+1628555${String(2000 + ++n)}`
 const events: CrmEvent[] = []
-const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 const call = async (method: string, path: string, body?: unknown) => { const res = await req(method, path, body); return { status: res.status, ...(await res.json() as any) } }
 const asked = (re: RegExp) => fake.requests.filter(r => re.test(`${r.method} ${r.path}`))
 
@@ -162,11 +163,11 @@ describe('connecting', () => {
     expect(readyState()).not.toBeNull()
     expect(await call('POST', '/disconnect', { force: true })).toMatchObject({ connected: false, accountName: null })
   })
-  it('changes the greeting, ring time and recording without a new setup', async () => {
+  it('changes the greeting and the ring time without a new setup', async () => {
     await online()
-    expect(await call('PATCH', '/settings', { record: true, voicemailGreeting: 'Hi, this is Robin.', ringSeconds: 30 })).toMatchObject({ record: true, voicemailGreeting: 'Hi, this is Robin.', ringSeconds: 30 })
+    expect(await call('PATCH', '/settings', { voicemailGreeting: 'Hi, this is Robin.', ringSeconds: 30 })).toMatchObject({ voicemailGreeting: 'Hi, this is Robin.', ringSeconds: 30 })
     const [service] = [...fake.services.values()]
-    expect(Object.fromEntries(service.variables.map((v: any) => [v.key, v.value]))).toMatchObject({ RECORD_CALLS: 'true', GREETING: 'Hi, this is Robin.', RING_SECONDS: '30' })
+    expect(Object.fromEntries(service.variables.map((v: any) => [v.key, v.value]))).toMatchObject({ GREETING: 'Hi, this is Robin.', RING_SECONDS: '30' })
     expect(asked(/Builds/)).toHaveLength(0)
     expect((await call('PATCH', '/settings', { voicemailGreeting: 'é'.repeat(300) })).status).toBe(400)
   })
@@ -342,10 +343,11 @@ describe('texts', () => {
     await syncNow()
     expect(findByAddress({ phone: from })).toBeNull()
     expect(findByAddress({ phone: `+1628555${2000 + n}` })).toMatchObject({ type: 'other', source: 'Call' })
-    // Added by hand they are welcome, and what was left out stays out.
-    const again = createContact({ name: 'By Hand', phone: from })
+    // Brought back they are welcome, and what was left out stays out.
+    expect(() => createContact({ name: 'By Hand', phone: from })).toThrow('was deleted. Bring them back')
+    bringBack([c.id])
     fake.text(from, LINE, 'Hello again'); await syncNow()
-    expect(listMessages({ contactId: again.id }).map(m => m.body)).toEqual(['Hello again'])
+    expect(listMessages({ contactId: c.id }).map(m => m.body)).toEqual(['Buy my list', 'Hello again'])
   })
   it('does not bring a deleted person back from texts and calls that are still in the list', async () => {
     await online()
@@ -367,10 +369,13 @@ describe('texts', () => {
     await eventsSettled()
     expect([from, caller].map(phone => findByAddress({ phone }))).toEqual([null, null])
     expect(events).toEqual([])
-    // Writing again is news.
+    // Writing again is news, and brings back everything there was.
     fake.text(from, LINE, 'Me again')
     await syncNow()
-    expect(listMessages({ contactId: findByAddress({ phone: from })!.id }).map(m => m.body)).toEqual(['Me again'])
+    expect(findByAddress({ phone: from })!.id).toBe(c.id)
+    const said = listMessages({ contactId: c.id, limit: 500 }).map(m => m.body)
+    expect([said.length, said.includes('Me again')]).toEqual([62, true])
+    expect(findByAddress({ phone: caller })).toBeNull()
   })
   it('keeps STOP and START in step', async () => {
     await online()
@@ -451,7 +456,7 @@ describe('calls', () => {
     expect(db.select().from(notifications).all().map(x => x.title).filter(t => /^(Missed call|Voicemail) from/.test(t))).toHaveLength(2)
     const res = await req('GET', `/recordings/${of(v)[0].id}`)
     expect(res.status).toBe(302)
-    const audio = await app.request(`http://localhost:4747${res.headers.get('location')}`, { headers: { host: 'localhost:4747' } })
+    const audio = await app.request(`http://localhost:4747${res.headers.get('location')}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })
     expect([audio.headers.get('content-type'), await audio.text()]).toEqual(['audio/mpeg', expect.stringMatching(/^audio RE/)])
   })
   it('waits a moment for the voicemail before calling it missed', async () => {
@@ -552,7 +557,7 @@ describe('the script stored at Twilio', () => {
     return out
   }
   it('rings the CRM first, then takes a message', () => {
-    expect(runScript({ From: '+14155550123', To: LINE, CallSid: 'CA1' })).toEqual([['dial', expect.objectContaining({ timeout: 25, record: 'do-not-record', action: '/voice?step=after&line=%2B14155550199' })], ['client', 'crm_me'], ['parameter', { name: 'callSid', value: 'CA1' }], ['parameter', { name: 'line', value: LINE }]])
+    expect(runScript({ From: '+14155550123', To: LINE, CallSid: 'CA1' })).toEqual([['dial', expect.objectContaining({ timeout: 25, record: 'do-not-record', action: '/voice?step=after&line=%2B14155550199&i=0' })], ['client', 'crm_me'], ['parameter', { name: 'callSid', value: 'CA1' }], ['parameter', { name: 'line', value: LINE }], ['parameter', { name: 'from', value: '+14155550123' }]])
     expect(runScript({ step: 'after', DialCallStatus: 'no-answer' }, { GREETING: 'Hi' })).toEqual([['say', 'Hi'], ['record', expect.objectContaining({ action: '/voice?step=done' })]])
     expect(runScript({ step: 'after', DialCallStatus: 'completed' })).toEqual([['hangup']])
     expect(runScript({ step: 'done' })).toEqual([['hangup']])

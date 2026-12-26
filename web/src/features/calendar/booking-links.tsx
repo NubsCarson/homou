@@ -11,13 +11,17 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Switch } from '@/components/ui/switch'
 import { getDraft, setDraft } from '@/features/conversations/drafts'
 import { asked, askFor } from '@/features/needs/ask'
 import { NeedNote, NeedsLine } from '@/features/needs/line'
 import { useNeed } from '@/features/needs/use-need'
+import { useMay } from '@/features/records/assign'
 import { useSave } from '@/features/settings/calendar-rows'
 import { api, qs, showError } from '@/lib/api'
-import { useCalendars } from '@/lib/queries'
+import { useCalendars, useTeam } from '@/lib/queries'
+import { useBookingRules } from './data'
+import { teamOf, useWithWords, withOnly } from './type-people'
 
 export const useGoogleCalendars = () => useQuery({ queryKey: ['calendars', 'google'], queryFn: () => api.get<GoogleCalendarView[]>('/calendars/google') })
 const useCloud = () => useQuery({ queryKey: ['cloud', 'status'], queryFn: () => api.get<CloudStatus>('/cloud/status') })
@@ -29,10 +33,10 @@ export function useBookingPages() {
   const { data: cloud } = useCloud()
   const base = cloud?.connected && !cloud.starting ? cloud.url : null
   const open = (type: Calendar) => type.active && bookingOf(type).on
-  return { ready: cloud ? !!base : null, urlOf: (type: Calendar) => (base && open(type) ? `${base}/b/${type.slug}` : null), /** Has a page, which nobody can open yet. */ waits: (type: Calendar) => !!cloud && !base && open(type) }
+  return { ready: cloud ? !!base : null, /** One page with every type that is on. */ all: base && `${base}/b`, urlOf: (type: Calendar) => (base && open(type) ? `${base}/b/${type.slug}` : null), /** Has a page, which nobody can open yet. */ waits: (type: Calendar) => !!cloud && !base && open(type) }
 }
 
-export function CopyLink({ url, label = 'Copy link', variant = 'ghost', size, children }: { url: string; label?: string; variant?: 'ghost' | 'outline' | 'default'; size?: 'icon-sm' | 'sm' | 'xs'; children?: ReactNode }) {
+export function CopyLink({ url, label = 'Copy link', variant = 'ghost', size, children }: { url: string; label?: string; variant?: 'ghost' | 'outline' | 'default'; size?: 'icon-sm' | 'icon-xs' | 'sm' | 'xs'; children?: ReactNode }) {
   const [done, setDone] = useState(false)
   const copy = () => void navigator.clipboard.writeText(url).then(() => { setDone(true); toast.success('Link copied', { id: 'copied' }); setTimeout(() => setDone(false), 1500) }, () => toast.error('Your browser did not let the CRM copy it. Select the link and copy it yourself.'))
   return <Button type="button" variant={variant} size={size ?? 'icon-sm'} aria-label={children ? undefined : label} title={children ? undefined : label} onClick={copy}>{done ? <Check className="text-success" /> : <Copy />}{children}</Button>
@@ -79,39 +83,50 @@ export function SendLink({ type, open, onOpenChange }: { type: Calendar; open: b
 /** Every booking page with its link, on the calendar screen. */
 export function BookingLinks({ compact }: { compact?: boolean }) {
   const { data: types = [] } = useCalendars()
-  const { urlOf, waits } = useBookingPages(), { missing, ask } = useNeed('booking_links')
+  const { all, urlOf, waits } = useBookingPages(), { missing, ask } = useNeed('booking_links'), { data: rules } = useBookingRules()
   const save = useSave()
   const [open, setOpen] = useState(useLocation().hash === '#booking-links')
   const [sending, setSending] = useState<Calendar | null>(null)
-  const list = types.filter(t => t.active)
+  const [me] = useTeam(), words = useWithWords(), yours = (t: Calendar) => { const { people } = teamOf(t); return people === 'everyone' || people.some(p => p.id === me?.id) }
+  // Without the right to set things up only a page of one's own can be changed, and that stands in the profile.
+  const setup = useMay()('setup'), mayChange = (t: Calendar) => setup || (!!me && withOnly(t, me.id)), placeOf = (t: Calendar) => (setup ? `/settings/calendars?type=${t.id}&tab=booking` : '/settings/profile#booking-page')
+  // Yours first, then what is with others.
+  const list = types.filter(t => t.active), sorted = me ? [...list.filter(yours), ...list.filter(t => !yours(t))] : list
+  const says = (t: Calendar) => <><span className="block truncate">{t.name}</span><span className="block truncate text-xs text-muted-foreground">{t.durationMin} min{me && `, with ${words(t)}`}{bookingOf(t).on ? '' : ', no page yet'}</span></>
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild><Button variant="ghost" size={compact ? 'icon-sm' : 'sm'} aria-label="Booking links" title={compact ? 'Booking links' : undefined}><Link2 />{!compact && <span className="@max-4xl:hidden">Booking links</span>}</Button></PopoverTrigger>
         {/* Stays behind the window that says what is missing, so the links are right there afterwards. */}
         <PopoverContent align="end" className="flex w-96 max-w-[calc(100vw-1.5rem)] flex-col gap-2 p-2" onInteractOutside={e => { if (asked.get()) e.preventDefault() }}>
-          <p className="px-2 pt-1 text-[13px] text-pretty text-muted-foreground">Send a link and people pick a time that is open on your calendar.</p>
+          <p className="px-2 pt-1 text-[13px] text-pretty text-muted-foreground">Send a link and people pick a time that is open on {me ? 'the calendar of whoever it is with' : 'your calendar'}.</p>
           <NeedsLine name="booking_links" className="mx-2" />
           {!list.length && <NeedNote name="booking" />}
           <ul className="flex max-h-80 flex-col overflow-y-auto">
-            {list.map(t => {
+            {sorted.map(t => {
               const url = urlOf(t), b = bookingOf(t)
               return (
                 <li key={t.id} className="flex min-h-11 items-center gap-2.5 rounded-md px-2 py-1 hover:bg-accent/60">
                   <span className="size-2.5 shrink-0 rounded-full" style={{ background: t.color }} />
-                  <Link to={`/settings/calendars?type=${t.id}&tab=booking`} title="What this page asks and shows" className="min-w-0 flex-1 rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"><span className="block truncate">{t.name}</span><span className="block truncate text-xs text-muted-foreground">{t.durationMin} min{b.on ? '' : ', no page yet'}</span></Link>
+                  {mayChange(t) ? <Link to={placeOf(t)} title="What this page asks and shows" className="min-w-0 flex-1 rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">{says(t)}</Link> : <div className="min-w-0 flex-1">{says(t)}</div>}
                   {url ? <>
                     <Button variant="ghost" size="icon-sm" aria-label={`Send the ${t.name} link to someone`} title="Send to someone" onClick={() => { setOpen(false); setSending(t) }}><MessageSquare /></Button>
                     <Button variant="ghost" size="icon-sm" aria-label={`Open the ${t.name} page`} title="Open" asChild><a href={url} target="_blank" rel="noreferrer"><ExternalLink /></a></Button>
                     <CopyLink url={url} label={`Copy the ${t.name} link`} />
                   </> : waits(t) ? <><NoLinkYet label={`Send the ${t.name} link to someone`} icon={MessageSquare} /><NoLinkYet label={`Copy the ${t.name} link`} /></>
-                    : !b.on && <Button variant="outline" size="xs" onClick={() => { void save.type(t.id, { booking: { on: true } }); if (missing) ask() }}>Turn on</Button>}
+                    : !b.on && mayChange(t) && <Button variant="outline" size="xs" onClick={() => { void save.type(t.id, { booking: { on: true } }); if (missing) ask() }}>Turn on</Button>}
                 </li>
               )
             })}
           </ul>
+          {all && (setup || rules?.listPage) && list.filter(urlOf).length > 1 && (
+            <div className="flex min-h-11 items-center gap-2.5 border-t px-2 pt-2">
+              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">{setup && <Switch size="sm" checked={!!rules?.listPage} onCheckedChange={listPage => void save.rules({ listPage })} />}<span className="min-w-0"><span className="block truncate">One page with all of them</span><span className="block truncate text-xs text-muted-foreground">{rules?.listPage ? shortUrl(all) : 'Everybody with that link can find every type'}</span></span></label>
+              {rules?.listPage && <><Button variant="ghost" size="icon-sm" aria-label="Open the page with all of them" title="Open" asChild><a href={all} target="_blank" rel="noreferrer"><ExternalLink /></a></Button><CopyLink url={all} label="Copy the link to all of them" /></>}
+            </div>
+          )}
           {!missing && list.some(t => t.locationType === 'google_meet' && bookingOf(t).on) && <NeedsLine name="meet_links" full className="mx-2" />}
-          <Button variant="ghost" size="sm" className="justify-start font-normal text-muted-foreground" asChild><Link to={list.length === 1 ? `/settings/calendars?type=${list[0].id}&tab=booking` : '/settings/calendars'}><Settings2 />Change what the pages ask and show</Link></Button>
+          <Button variant="ghost" size="sm" className="justify-start font-normal text-muted-foreground" asChild><Link to={!setup ? '/settings/profile#booking-page' : list.length === 1 ? placeOf(list[0]) : '/settings/calendars'}><Settings2 />{setup ? 'Change what the pages ask and show' : 'Your own booking page'}</Link></Button>
         </PopoverContent>
       </Popover>
       {sending && <SendLink type={sending} open onOpenChange={o => { if (!o) setSending(null) }} />}

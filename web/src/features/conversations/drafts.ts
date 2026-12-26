@@ -19,6 +19,12 @@ export type Draft = {
   bcc?: string
   subject?: string
   files: DraftFile[]
+  /** Teammates picked with @ in a comment. Only those whose name is still in it are meant. */
+  mentions?: string[]
+  /** Why it did not go out yet: a teammate answered since, or whoever is named does not see this contact. */
+  held?: { why: 'answered' | 'not_seen'; text: string; ids: string[]; /** When it was planned for. */ at?: number }
+  /** The newest message on screen when they began to write. A teammate who answered after it wrote without them knowing, however long ago that is by now. */
+  since?: string
   /** Missing: carry on the latest email. Null: start a new one. */
   reply?: ReplyRef | null
   /** Changing a scheduled message: the subject it had, the quoted email kept below it, and the draft that was here before. */

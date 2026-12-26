@@ -44,3 +44,23 @@ export type CallRow = {
 export type CallCheck = { ready: string[]; unasked: number; wait: { count: number; first: number } | null; left: { why: string; count: number }[]; practice: number }
 /** What a result did, so the screen can say it and change it. `before`: what to send to have it as it was. */
 export type Resulted = Call & { tasks: Pick<Task, 'id' | 'title' | 'dueAt' | 'completedAt'>[]; before: { outcome: string | null; at?: number } }
+
+// ---- Recordings, and what was said ----
+/** What the other side hears when a call is recorded, until somebody writes something else. It stands in the script at Twilio, so no quotes. */
+export const NOTICE = 'This call is being recorded.'
+/** What Twilio charges a minute, on their price list of December 2026. `keeping`: for every month a recording lies there. */
+export const CALL_COSTS = { recording: 'a quarter of a cent a minute', keeping: 'a twentieth of a cent a minute', transcript: '2.4 cents a minute' }
+/** What became of writing a call down. `failed` null: it is being written right now. `link`: where to put it right. */
+export type Writing = { failed: string | null; link?: string }
+
+/** One turn on a call. `at`: seconds from the start. */
+export type Said = { at: number; who: 'us' | 'them'; text: string }
+const NAMES = { us: 'Us', them: 'Them' }, TURN = /^\[(?:(\d+):)?(\d+):(\d\d)\] (Us|Them): (.*)$/
+export const clock = (sec: number) => { const s = Math.max(0, Math.floor(sec)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, two = (n: number) => String(n).padStart(2, '0'); return `${h ? `${h}:${two(m)}` : m}:${two(s % 60)}` }
+/** How a call is kept: "[0:05] Them: Hello", one turn a line, so that people, search and AI read the same. */
+export const writeSaid = (all: Said[]) => all.map(t => `[${clock(t.at)}] ${NAMES[t.who]}: ${t.text.replace(/\s+/g, ' ').trim()}`).join('\n')
+/** Null: plain text, as voicemails are written out. */
+export function readSaid(transcript: string): Said[] | null {
+  const turns = transcript.split('\n').map(line => TURN.exec(line))
+  return turns.every(t => t !== null) ? turns.map(([, h, m, s, who, text]) => ({ at: Number(h ?? 0) * 3600 + Number(m) * 60 + Number(s), who: who === 'Us' ? 'us' : 'them', text })) : null
+}

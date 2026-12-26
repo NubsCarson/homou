@@ -12,7 +12,7 @@ import { saveAiSettings, useFakeModel } from '../server/ai/client.ts'
 import { resumeForApproval } from '../server/ai/loop.ts'
 import { ClaudeProblem, type ModelRequest } from '../server/ai/models.ts'
 import { app } from '../server/app.ts'
-import { agents, aiRuns, approvals, db, emailSends, messages, notifications, workflowRuns, workflows } from '../server/db/index.ts'
+import { agents, aiRuns, approvals, db, emailSends, messages, notifications, workflowRuns, workflows, withDeleted } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { onEvent, runAs } from '../server/lib/bus.ts'
 import { undoWindow } from '../server/lib/undo.ts'
@@ -25,7 +25,7 @@ import { bookAppointment, createCalendar, deleteAppointment, findAppointment, up
 import { DEFAULT_SENDING } from '../shared/campaigns.ts'
 import { createCompany } from '../server/services/companies.ts'
 import { importContacts } from '../server/services/contact-bulk.ts'
-import { allContacts, createContact, deleteContacts, findContact, getContact, setDnd, updateContact } from '../server/services/contacts.ts'
+import { eraseContacts, allContacts, createContact, findContact, getContact, setDnd, updateContact } from '../server/services/contacts.ts'
 import { ensureConversation, getConversation, listConversations, listMessages } from '../server/services/conversations.ts'
 import { noteEvent, type EmailOrigin } from '../server/services/email-log.ts'
 import { createField, createValue, listValues } from '../server/services/fields.ts'
@@ -44,6 +44,7 @@ import { listPeople } from '../server/workflows/people.ts'
 import { getRun, getWorkflow, logsOf } from '../server/workflows/runs.ts'
 import { createWorkflow, deleteWorkflow, listSummaries, publish, saveWorkflow, counts, testWorkflow, unpublish } from '../server/workflows/store.ts'
 import { nextOpening, shift } from '../server/workflows/time.ts'
+import { deleteContacts, bringBack, eraseDeleted, listDeleted } from '../server/services/trash.ts'
 
 const net = vi.hoisted(() => ({ allowLocal: false }))
 vi.mock('../server/workflows/address.ts', async original => { const real = await original<{ isPublicAddress: (ip: string) => boolean }>(); return { isPublicAddress: (ip: string) => (net.allowLocal && ip === '127.0.0.1') || real.isPublicAddress(ip) } })
@@ -87,7 +88,7 @@ async function go(steps: WorkflowStep[], c: { id: string } | null, ids = {}) {
 async function later(ms: number) { vi.setSystemTime(Date.now() + ms); tick(); await settled() }
 async function goTo(ms: number) { vi.setSystemTime(ms); tick(); await settled() }
 const pipeline = () => listPipelines()[0]
-const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api/workflows${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api/workflows${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: r.status, body: await r.json() as any } }
 
 let calendarId = ''
 beforeAll(() => { seed(); setAccount({ ownerName: 'Robin Reed' }); createPipeline({ name: 'Other' }); onEvent(onCrmEvent); onEvent(e => (e.type === 'approval.decided' ? resumeForApproval(e.data.approvalId) : undefined)) })
@@ -96,7 +97,7 @@ beforeEach(async () => {
   vi.setSystemTime(START)
   setAccount({ timezone: ZONE })
   for (const table of [workflows, notifications, approvals, emailSends]) db.delete(table).run()
-  deleteContacts(allContacts().map(c => c.id))
+  eraseContacts(withDeleted(allContacts).map(c => c.id))
   for (const key of ['workflow_alerts', 'workflow_clock']) setSetting(key, null)
   setSetting('practice_mode', true)
   saveAiSettings({ mode: 'signin', paused: false, problem: null })
@@ -260,9 +261,16 @@ describe('contact, deal and appointment steps', () => {
     expect(texts(c)).toEqual(['Welcome back'])
   })
   it('deletes the contact and still shows what happened', async () => {
-    const c = person(), r = await go([s('delete_contact_1'), s('add_note_1', { body: 'never' })], c)
-    expect(findContact(c.id)).toBeNull()
-    expect(run(r)).toMatchObject({ status: 'completed', reason: 'The contact was deleted' })
+    const c = person()
+    // Nothing to be seen of it as long as they are deleted.
+    expect([await go([s('delete_contact_1'), s('add_note_1', { body: 'never' })], c), findContact(c.id)]).toEqual([undefined, null])
+    const r = withDeleted(() => db.select().from(workflowRuns).where(eq(workflowRuns.contactId, c.id)).get()!)
+    expect(listDeleted({ search: c.email! }).rows).toMatchObject([{ id: c.id, actor: 'workflow', byName: getWorkflow(r.workflowId).name }])
+    // Brought back, it is over for them. Deleted for good, what the automation did is still there to read.
+    bringBack([c.id])
+    expect(run(r)).toMatchObject({ status: 'completed', reason: 'The contact was deleted', contactId: c.id })
+    deleteContacts([c.id]); await eraseDeleted([c.id])
+    expect(run(r)).toMatchObject({ status: 'completed', reason: 'The contact was deleted', contactId: null })
     expect(lines(r)).toEqual([expect.stringMatching(/^Deleted Maya/)])
   })
   it('adds a deal once, moves it and closes it', async () => {
@@ -915,6 +923,19 @@ describe('rules', () => {
     const muted = make([s('wait_1', { mode: 'appointment', direction: 'before', offset: days(1), ifPassed: 'skip' }), s('ai_agent_1', { agentId: agent.id }), sms('We meet tomorrow')], [t('appointment_booked')], { window }), e = person()
     await goTo(at(2026, 6, 19, 22)); bookAppointment({ calendarId, contactId: e.id, startAt: at(2026, 6, 20, 12) }); await settled(); await goTo(at(2026, 6, 20, 9))
     expect(lines(runsOf(muted)[0]).slice(1)).toEqual([expect.stringMatching(/^Waiting until/), 'Helper: Hello from AI', 'Skipped: the time it was meant for has passed'])
+  })
+  it('a new automation texts from 8 AM to 8 PM, unless it says at any hour', async () => {
+    const graph = { triggers: [t('manual')], steps: [sms('Hi')] }, c = person()
+    await goTo(at(2026, 6, 10, 2, 30))
+    const plain = publish(createWorkflow({ name: 'Plain', graph }).id), always = publish(createWorkflow({ name: 'Always', graph, settings: { window: null } }).id), r = add(plain, c), free = person()
+    add(always, free); await settled()
+    expect([texts(c), texts(free)]).toEqual([[], ['Hi']])
+    expect(lines(r)[0]).toMatch(/^Waiting until .*8:00.* when messages may go out/)
+    await goTo(at(2026, 6, 10, 8, 1)); expect(texts(c)).toEqual(['Hi'])
+    const d = person(); await goTo(at(2026, 6, 10, 19, 59)); add(plain, d); await settled(); expect(texts(d)).toEqual(['Hi'])
+    const e = person(); await goTo(at(2026, 6, 10, 20, 1)); add(plain, e); await settled(); expect(texts(e)).toEqual([])
+    // Whoever made one before keeps what it had.
+    expect(getWorkflow(always.id).settings.window).toBeNull()
   })
   it('understands a window past midnight and one across a clock change', () => {
     const late = { start: '20:00', end: '02:00', days: [] }

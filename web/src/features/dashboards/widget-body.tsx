@@ -9,6 +9,7 @@ import { NeedsLine } from '@/features/needs/line'
 import { useNeed } from '@/features/needs/use-need'
 import { cn } from '@/lib/utils'
 import { Chart, linkOf, Trend } from './charts'
+import { TeamTable } from './team-table'
 
 const LINK = 'rounded underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring'
 /** Up or down since the period before. Green is good news, which for lost deals means fewer. */
@@ -72,6 +73,7 @@ export function WidgetBody({ widget: w, data, currency, asTable }: { widget: Pic
   if (data.error) return quiet(data.error)
   if (w.type === 'number') return <NumberTile data={data} currency={currency} uncounted={uncounted} />
   if (nothing(data)) return quiet(uncounted ? <NoOpens /> : NOTHING)
+  if (data.people && (asTable || w.type === 'table')) return <TeamTable data={data} query={w.query} currency={currency} className="h-full" />
   if (asTable || w.type === 'table') return <DataTable data={data} currency={currency} className="h-full" />
   return <Safe key={w.type}><Chart widget={w} data={data} currency={currency} /></Safe>
 }

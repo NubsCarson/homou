@@ -8,6 +8,8 @@ export type Link = {
   ref: string
   name: string
   organization: string
+  /** Where the project is, such as us-east-1. Not known for one that was connected before anybody asked. */
+  region?: string
   /** Made up when connecting. Two copies never share one, or they would not hear of each other's changes. */
   device: string
   /** Which data is in the project. It changes when another computer puts its own data there. */
@@ -49,8 +51,13 @@ export function keep(key: string, value: unknown) {
 
 /** Both are asked for with everything that happens, so they are remembered. */
 let known: Link | null | undefined, standby: boolean | undefined
-export const link = (): Link | null => (known === undefined ? (known = recall<Link>('link')) : known)
+/** The copy that runs online, while this computer does something for it. Nothing of that is kept here. */
+export type Lent = { link: Link; key: string; renew: string | null }
+let lent: Lent | null = null
+export async function inPlaceOf<T>(other: Lent, job: () => Promise<T>): Promise<T> { lent = { ...other }; try { return await job() } finally { lent = null } }
+export const link = (): Link | null => (lent ? lent.link : known === undefined ? (known = recall<Link>('link')) : known)
 export function saveLink(patch: Partial<Link>): Link {
+  if (lent) return lent.link = { ...lent.link, ...patch }
   known = { ...link()!, ...patch }
   keep('link', known)
   return known
@@ -62,9 +69,10 @@ export const rereadLink = () => { known = standby = undefined }
 /** `RENEW` goes with it: the second key, without which nobody can renew the functions in Supabase. */
 export const SECRET = 'supabase_key', RENEW = 'supabase_renew'
 export function access(): Access | null {
-  const l = link(), key = l && getSetting<string>(SECRET)
+  const l = link(), key = lent ? lent.key : l && getSetting<string>(SECRET)
   return key ? { ref: l!.ref, key } : null
 }
+export const renewKey = () => (lent ? lent.renew : getSetting<string>(RENEW))
 /** A copy that was disconnected while other computers carry on. It must not send the same things again. */
 export const isStandby = () => (standby ??= recall<boolean>('standby') === true)
 export function setStandby(on: boolean) { standby = on; keep('standby', on || null) }

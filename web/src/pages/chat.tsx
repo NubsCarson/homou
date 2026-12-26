@@ -11,7 +11,7 @@ import { chatPath, openThread, useLive, useThread, useThreads } from '@/features
 import { ThreadList } from '@/features/chat/thread-list'
 import { useSheet } from '@/features/records/sheets'
 import { useWide } from '@/hooks/use-wide'
-import { useAccount } from '@/lib/queries'
+import { useAccount, useMe } from '@/lib/queries'
 
 const RECORD = /^\/(?:(contacts|companies)\/([\w-]+)|opportunities\?(?:deal|open)=([\w-]+))$/
 
@@ -50,7 +50,7 @@ export default function ChatPage() {
   )
 }
 function Greeting({ connected }: { connected?: boolean }) {
-  const first = useAccount().data?.ownerName.split(' ')[0], hour = new Date().getHours()
+  const me = useMe(), owner = useAccount().data?.ownerName, first = (me?.alone === false ? me.name : owner)?.split(' ')[0], hour = new Date().getHours()
   return (
     <div className="space-y-1.5 pb-2 text-center">
       <h2 className="text-2xl font-semibold tracking-tight text-balance">{hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}{first ? `, ${first}` : ''}</h2>

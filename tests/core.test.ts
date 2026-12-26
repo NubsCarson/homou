@@ -25,7 +25,7 @@ beforeAll(() => { seed(); setAccount({ ownerName: 'Robin Reed', businessName: 'A
 beforeEach(async () => { await eventsSettled(); events.length = 0 })
 
 const req = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
-  app.request(`http://localhost:4747${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined })
+  app.request(`http://localhost:4747${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 
 describe('contacts', () => {
   it('normalizes, tags and blocks duplicates', () => {
@@ -92,6 +92,12 @@ describe('messages', () => {
     expect(getContact(first.contactId).dnd.sms).toBe(true)
     await eventsSettled()
     expect(events.filter(e => e.type === 'message.received')).toHaveLength(2)
+  })
+  it('keeps an old automatic email that comes in behind a newer one', () => {
+    const from = 'notes@studio.test', email = (providerId: string, createdAt: number) => receiveMessage({ channel: 'email', from, body: 'Your booking is confirmed', provider: 'gmail', providerId, createdAt, history: true, automatic: true })
+    const newer = email('new-one', Date.now() - 60_000)!, older = email('old-one', Date.now() - 86_400_000)!
+    expect(older.conversationId).toBe(newer.conversationId)
+    expect(getConversation(older.conversationId).lastMessageAt).toBe(newer.createdAt)
   })
   it('ignores unknown email senders when asked, and stores history quietly', async () => {
     expect(receiveMessage({ channel: 'email', from: 'news@letter.test', body: 'x', provider: 'gmail', providerId: '1', existingContactsOnly: true })).toBeNull()

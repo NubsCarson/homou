@@ -4,7 +4,9 @@ import { EmptyState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { BookDialog } from '@/features/calendar/book-dialog'
+import { WasDeleted, wasDeleted } from '@/features/deleted/was-deleted'
 import { usePhone } from '@/features/phone/phone-provider'
+import { useGoneWords, useMay } from '@/features/records/assign'
 import { useContact } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { ContactDetails, ContactHead, ContactTags } from './contact-details'
@@ -12,10 +14,11 @@ import { ContactSections } from './contact-sections'
 
 /** Who someone is, for the side of a conversation or a side sheet. Everything can be changed right here. */
 export function ContactPanel({ contactId, className }: { contactId: string; className?: string }) {
-  const { data: c, isError } = useContact(contactId)
+  const { data: c, isError, error } = useContact(contactId)
   const { call } = usePhone()
-  const [booking, setBooking] = useState(false)
-  if (isError) return <EmptyState icon={UserRoundX} title="This contact no longer exists" className={className} />
+  const [booking, setBooking] = useState(false), may = useMay(), gone = useGoneWords()('contact')
+  if (wasDeleted(error)) return <WasDeleted id={contactId} what="contact" className={className} />
+  if (isError) return <EmptyState icon={UserRoundX} title={gone.title} className={className} />
   if (!c) return <PanelSkeleton className={className} />
   return (
     // Keyed so that nothing typed or opened for one person carries over to the next.
@@ -23,8 +26,8 @@ export function ContactPanel({ contactId, className }: { contactId: string; clas
       <div className="space-y-4 border-b p-4">
         <ContactHead contact={c} link />
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" className="flex-1" disabled={!c.phone} title={c.phone ? undefined : 'No phone number'} onClick={() => c.phone && call({ phone: c.phone, contactId: c.id, name: c.name })}><Phone />Call</Button>
-          <Button variant="outline" size="sm" className="flex-1" onClick={() => setBooking(true)}><CalendarPlus />Book</Button>
+          {may('calls') && <Button variant="outline" size="sm" className="flex-1" disabled={!c.phone} title={c.phone ? undefined : 'No phone number'} onClick={() => c.phone && call({ phone: c.phone, contactId: c.id, name: c.name })}><Phone />Call</Button>}
+          {may('write') && <Button variant="outline" size="sm" className="flex-1" onClick={() => setBooking(true)}><CalendarPlus />Book</Button>}
         </div>
         <ContactTags contact={c} />
         <ContactDetails contact={c} />

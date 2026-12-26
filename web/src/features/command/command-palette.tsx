@@ -7,8 +7,11 @@ import { useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { CARDS, cardLink } from '@shared/connections'
 import { NEEDS } from '@shared/needs'
+import type { Right } from '@shared/team'
 import type { Company, ContactView, Task } from '@shared/types'
+import { hasWords } from '@shared/words'
 import { ContactAvatar } from '@/components/app/contact'
+import { PersonAvatar, usePeople } from '@/components/app/person'
 import { useShell } from '@/components/app/shell'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -18,14 +21,14 @@ import { chatPath } from '@/features/chat/store'
 import { typedPerson } from '@/features/contacts/data'
 import { usePhone } from '@/features/phone/phone-provider'
 import { useSheet, type Kind } from '@/features/records/sheets'
-import { SETTINGS_SECTIONS } from '@/features/settings/sections'
+import { sectionsFor } from '@/features/settings/sections'
 import { useWriteTo } from '@/features/tasks/contact-actions'
 import { AddPeopleDialog } from '@/features/workflows/add-people'
 import { api, qs } from '@/lib/api'
 import { phoneText, shortWhen } from '@/lib/format'
 import { keys } from '@/lib/keys'
 import { fade } from '@/lib/look'
-import { NEED_STATES, queryClient, useContactSearch } from '@/lib/queries'
+import { NEED_STATES, queryClient, useContactSearch, useMe } from '@/lib/queries'
 
 type HitType = 'contact' | 'company' | 'opportunity' | 'conversation' | 'task' | 'note' | 'message' | 'file' | 'workflow' | 'agent' | 'dashboard' | 'booking' | 'knowledge'
 type Hit = { type: HitType; id: string; title: string; subtitle: string; link: string; at?: number }
@@ -37,8 +40,10 @@ const KINDS: Record<HitType, { heading: string; icon: LucideIcon }> = {
 const PAGES: [label: string, to: string, icon: LucideIcon, words?: string][] = [
   ['Home', '/', House], ['Ask AI', '/chat', Sparkles, 'chat assistant claude'], ['Conversations', '/conversations', MessagesSquare], ['Contacts', '/contacts', Users], ['Companies', '/companies', Building2], ['Opportunities', '/opportunities', KanbanSquare], ['Calendar', '/calendar', CalendarDays], ['Tasks', '/tasks', CircleCheckBig],
   ['Find leads', '/leads', ScanSearch], ['Email stats', '/workflows?tab=email-stats', Send], ['Mailboxes', '/workflows?tab=mailboxes', Mail], ['Never email', '/workflows?tab=never-email', MailX, 'blocklist unsubscribed'],
-  ['Automations', '/workflows', Zap, 'workflows campaigns outreach'], ['AI Agents', '/agents', Bot], ['For review', '/review', Inbox], ['Reports', '/reports', ChartNoAxesColumn], ['Files', '/files', FolderClosed],
+  ['Automations', '/workflows', Zap, 'workflows campaigns outreach'], ['AI Agents', '/agents', Bot], ['For review', '/review', Inbox], ['Reports', '/reports', ChartNoAxesColumn, 'leaderboard top users agents statistics'], ['Files', '/files', FolderClosed],
 ]
+/** What a page needs, for whoever may not do everything. */
+const RIGHTS: [RegExp, Right][] = [[/^\/chat/, 'ai'], [/^\/leads/, 'leads'], [/^\/(workflows|agents)/, 'automations'], [/^\/reports/, 'reports']]
 
 /** The last few people and companies opened, kept in this browser. */
 const RECENT = 'crm-recent'
@@ -65,6 +70,8 @@ const STEPS: Record<Step, { title: string; placeholder: string }> = {
   automation: { title: 'Add to automation', placeholder: 'Who do you want to add?' }, task: { title: 'Add task', placeholder: 'What needs doing?' },
 }
 type Action = { label: string; words: string; icon: LucideIcon; run: () => void }
+/** Every typed word has to start a word of the label or of its other names. */
+export const fits = (a: Pick<Action, 'label' | 'words'>, typed: string) => { const words = `${a.label} ${a.words}`.toLowerCase().split(/[^a-z0-9]+/); return typed.split(/[\s-]+(?=\w)/).every(t => words.some(w => w.startsWith(t))) }
 
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   useRememberVisits()
@@ -112,7 +119,7 @@ function Palette({ close, onBook, onJoin }: { close: () => void; onBook: () => v
   /** Whether what is listed belongs to what was typed. Enter before that waits for it, instead of taking a row that is about to change. */
   const settled = useRef(true), hurried = useRef(false)
   const navigate = useNavigate()
-  const { openAssistant } = useShell(), { add } = useSheet()
+  const { openAssistant } = useShell(), { add } = useSheet(), me = useMe(), { team } = usePeople(), may = (right: Right) => me?.rights[right] !== false, asks = may('ai')
   const { resolvedTheme, setTheme } = useTheme(), { data: states } = useQuery(NEED_STATES)
   const typed = text.trim(), needle = typed.toLowerCase()
   const paused = usePaused(needle)
@@ -126,28 +133,32 @@ function Palette({ close, onBook, onJoin }: { close: () => void; onBook: () => v
   const enter = (next: Step | null, keep = '') => { setStep(next); type(keep); input.current?.focus() }
 
   const actions: Action[] = [
-    { label: 'Add contact', words: 'new create person lead', icon: UserRoundPlus, run: () => fill('contact') },
-    { label: 'Add opportunity', words: 'new create deal', icon: KanbanSquare, run: () => fill('deal') },
-    { label: 'Add company', words: 'new create business', icon: Building2, run: () => fill('company') },
-    { label: 'Add task', words: 'new create todo reminder', icon: ListPlus, run: () => enter('task') },
-    { label: 'Book appointment', words: 'new schedule meeting calendar', icon: CalendarPlus, run: () => { close(); onBook() } },
-    { label: 'Text someone', words: 'send message sms', icon: MessageSquare, run: () => enter('text') },
-    { label: 'Call someone', words: 'phone dial ring', icon: Phone, run: () => enter('call') },
-    { label: 'Add someone to an automation', words: 'put person cold email sequence outreach', icon: Zap, run: () => enter('automation') },
-    { label: 'New automation', words: 'create make workflow email campaign', icon: Zap, run: () => go('/workflows/new') },
+    ...(may('write') ? [
+      { label: 'Add contact', words: 'new create person lead', icon: UserRoundPlus, run: () => fill('contact') },
+      { label: 'Add opportunity', words: 'new create deal', icon: KanbanSquare, run: () => fill('deal') },
+      { label: 'Add company', words: 'new create business', icon: Building2, run: () => fill('company') },
+      { label: 'Add task', words: 'new create todo reminder', icon: ListPlus, run: () => enter('task') },
+      { label: 'Book appointment', words: 'new schedule meeting calendar', icon: CalendarPlus, run: () => { close(); onBook() } },
+      { label: 'Text someone', words: 'send message sms', icon: MessageSquare, run: () => enter('text') },
+    ] : []),
+    ...(may('calls') ? [{ label: 'Call someone', words: 'phone dial ring', icon: Phone, run: () => enter('call') }] : []),
+    ...(may('bulk') ? [{ label: 'Add someone to an automation', words: 'put person cold email sequence outreach', icon: Zap, run: () => enter('automation') }] : []),
+    ...(may('automations') ? [{ label: 'New automation', words: 'create make workflow email campaign', icon: Zap, run: () => go('/workflows/new') }] : []),
     { label: 'Switch theme', words: 'dark light mode', icon: SunMoon, run: () => { close(); void fade(() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')) } },
   ]
+  // Only owners connect anything.
+  const owner = !me || me.role === 'owner'
   const places: Action[] = [
-    ...PAGES.map(([label, to, icon, words = '']) => ({ label, words: `go open ${words}`, icon, run: () => go(to === '/chat' ? chatPath() : to) })),
-    ...SETTINGS_SECTIONS.map(s => ({ label: `Settings: ${s.label}`, words: s.words, icon: Settings, run: () => go(`/settings/${s.key}`) })),
-    ...(states?.ai === 'off' ? [{ label: NEEDS.ai.action, words: 'assistant models key', icon: Settings, run: () => go(NEEDS.ai.to) }] : []),
-    ...CARDS.map(c => ({ label: (states as Record<string, string> | undefined)?.[c.key] === 'off' ? `Connect ${c.name}` : `${c.name} settings`, words: `connect connection ${c.words}`, icon: Settings, run: () => go(cardLink(c.key)) })),
+    ...PAGES.filter(([, to]) => RIGHTS.every(([fits, right]) => !fits.test(to) || may(right))).map(([label, to, icon, words = '']) => ({ label, words: `go open ${words}`, icon, run: () => go(to === '/chat' ? chatPath() : to) })),
+    ...sectionsFor(me).map(s => ({ label: `Settings: ${s.label}`, words: s.words, icon: Settings, run: () => go(`/settings/${s.key}`) })),
+    ...(states?.ai === 'off' && owner ? [{ label: NEEDS.ai.action, words: 'assistant models key', icon: Settings, run: () => go(NEEDS.ai.to) }] : []),
+    ...(owner ? CARDS : []).map(c => ({ label: (states as Record<string, string> | undefined)?.[c.key] === 'off' ? `Connect ${c.name}` : `${c.name} settings`, words: `connect connection ${c.words}`, icon: Settings, run: () => go(cardLink(c.key)) })),
   ]
-  /** Every typed word has to start a word of the label or of its other names. */
-  const fits = (a: Action) => { const words = `${a.label} ${a.words}`.toLowerCase().split(/[^a-z0-9]+/); return needle.split(/\s+/).every(t => words.some(w => w.startsWith(t))) }
   // "calendar" is the calendar before it is booking something in it.
   const named = (a: Action) => Number(a.label.toLowerCase().startsWith(needle))
-  const doable = needle ? [...actions, ...places].filter(fits).sort((a, b) => named(b) - named(a)).slice(0, 5) : []
+  const mates = needle.length > 1 && !step ? team.filter(p => p.status !== 'left' && p.status !== 'leaving' && hasWords(p.name, needle)).slice(0, 5) : []
+  const theirs = (id: string) => `/contacts?${new URLSearchParams({ filters: JSON.stringify({ match: 'all', conditions: [{ field: 'contact.assigned_id', op: 'includes_any', value: [id] }] }) })}`
+  const doable = needle ? [...actions, ...places].filter(a => fits(a, needle)).sort((a, b) => named(b) - named(a)).slice(0, 5) : []
 
   /** Keeps the first row chosen while results come in, unless the arrow keys have been used. */
   const chooseFirst = useCallback(() => {
@@ -189,19 +200,20 @@ function Palette({ close, onBook, onJoin }: { close: () => void; onBook: () => v
               {recent.length > 0 && <CommandGroup heading="Recent">{recent.map(h => <HitRow key={h.link} hit={h} icon={h.type === 'contact' ? undefined : History} onSelect={() => go(h.link, h)} />)}</CommandGroup>}
               <CommandGroup heading="Do something">
                 {actions.map(a => <Row key={a.label} value={a.label} icon={a.icon} onSelect={a.run}>{a.label}</Row>)}
-                <Row value="ask" icon={Sparkles} brand note={keys('⌘J')} onSelect={() => { close(); openAssistant() }}>Ask AI about this</Row>
+                {asks && <Row value="ask" icon={Sparkles} brand note={keys('⌘J')} onSelect={() => { close(); openAssistant() }}>Ask AI about this</Row>}
               </CommandGroup>
             </>
           ) : (
             <>
               {groups.filter(g => g.kind === 'contact').map(hitGroup)}
+              {mates.length > 0 && <CommandGroup heading="Team">{mates.map(p => <CommandItem key={p.id} value={`mate ${p.id}`} onSelect={() => go(theirs(p.id))} className="h-9 gap-2.5"><PersonAvatar id={p.id} /><span className="max-w-[60%] shrink-0 truncate">{p.name}</span><span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">See {p.id === me?.id ? 'your' : 'their'} contacts</span></CommandItem>)}</CommandGroup>}
               {doable.length > 0 && <CommandGroup heading="Go to or do">{doable.map(a => <Row key={a.label} value={a.label} icon={a.icon} onSelect={a.run}>{a.label}</Row>)}</CommandGroup>}
               {groups.filter(g => g.kind !== 'contact').map(hitGroup)}
               <CommandGroup heading="Use what you typed">
-                {QUESTION.test(typed) && ask}
+                {asks && QUESTION.test(typed) && ask}
                 {typed.length > 1 && <Row value="new-task" icon={ListPlus} onSelect={() => enter('task', typed)}>Add task: <Typed>{typed}</Typed></Row>}
                 {typed.length > 1 && !hits.some(h => h.type === 'contact') && <Row value="new-contact" icon={UserRoundPlus} onSelect={() => fill('contact', typedPerson(typed))}>Add contact: <Typed>{typed}</Typed></Row>}
-                {!QUESTION.test(typed) && ask}
+                {asks && !QUESTION.test(typed) && ask}
               </CommandGroup>
             </>
           )}

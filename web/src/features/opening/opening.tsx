@@ -215,7 +215,7 @@ function Film({ again, setup, account, room, kept, keep }: { again: boolean; set
     const lands = p.to(at.x, at.y, { ms: 1150, size: at.size, arc: true, breathe: false, easing: 'cubic-bezier(.5, 0, .15, 1)' })
     // It is as good as there. The last few pixels are too slow to wait for.
     await wait(930)
-    const undo = spread('[data-film=hello], [data-slot=sidebar-inner] :is([data-slot=sidebar-menu-item], button), [data-slot=sidebar-inset] > div > header > *, [data-ask-button], [data-film=home] > *, [data-film=home] > header > *, [data-film=home] section, [data-film=home] section li', at)
+    const undo = spread('[data-film=hello], [data-slot=sidebar-inner] :is([data-slot=sidebar-menu-item], button), [data-slot=sidebar-inset] > div > header > *, [data-top-buttons] button, [data-film=home] > *, [data-film=home] > header > *, [data-film=home] section, [data-film=home] section li', at)
     const wear = () => (again ? tryLook() : keepLook(look)), dark = look.theme === 'dark' && !again
     light('all')
     // What the film shows of the logo turns light together with the page, and goes once the real one is there.

@@ -16,8 +16,10 @@ import { DetailField, DetailList, DetailRow, useCustomRows } from '@/features/co
 import { focusComposer } from '@/features/conversations/composer'
 import { patchDraft } from '@/features/conversations/drafts'
 import { Thread } from '@/features/conversations/thread'
+import { WasDeleted, wasDeleted } from '@/features/deleted/was-deleted'
 import { FileList } from '@/features/files/file-list'
 import { usePhone } from '@/features/phone/phone-provider'
+import { AssignedRow, MayLink, NOT_SAID, useAssignKey, useGoneWords, useMay } from '@/features/records/assign'
 import { useDraft } from '@/features/records/draft'
 import { AddFoot, SheetFoot, SheetHead, useAdd } from '@/features/records/sheet'
 import { useSheet } from '@/features/records/sheets'
@@ -26,7 +28,7 @@ import { TaskList } from '@/features/tasks/task-list'
 import { dayLabel, plural } from '@/lib/format'
 import { useCameFrom, useContact, usePipelines, usePref } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { daysInStage, isStale, moveDeal, patchDeal, pickStatus, removeDeal, STATUSES, useDeal, useDealsFor, type StageView, type Status } from './deals'
+import { daysInStage, deleteDeal, isStale, moveDeal, patchDeal, pickStatus, STATUSES, useDeal, useDealsFor, type StageView, type Status } from './deals'
 import { CompanyPicker, MoneyInput } from './inputs'
 
 /** `typed` is someone who is not in the CRM yet. They are added together with the opportunity. */
@@ -34,12 +36,13 @@ export type DealDraft = Partial<Omit<OpportunityView, 'custom'>> & { typed?: str
 /** `shown` is what the screen shows meanwhile, when that differs from what is sent. */
 type Save = (patch: DealDraft, shown?: DealDraft) => void
 
-const EMPTY = { id: '', name: '', contactId: null, companyId: null, status: 'open', valueCents: 0, source: null, lostReason: null, expectedCloseAt: null, position: 0, closedAt: null, contactName: null, contactEmail: null, contactPhone: null, companyName: null } as const
+const EMPTY = { id: '', name: '', contactId: null, companyId: null, status: 'open', valueCents: 0, source: null, lostReason: null, expectedCloseAt: null, position: 0, closedAt: null, contactName: null, contactEmail: null, contactPhone: null, companyName: null, assignedId: NOT_SAID } as const
 
 /** Everything about one opportunity in the side sheet. With the id "new" it is the same sheet, empty and ready to type in. */
 export default function DealSheet({ id }: { id: string }) {
   const isNew = id === 'new', { tab, setTab, close, open } = useSheet(), { call } = usePhone()
-  const { deal, error } = useDeal(isNew ? null : id)
+  const { deal, error } = useDeal(isNew ? null : id), may = useMay(), gone = useGoneWords()('opportunity')
+  useAssignKey(() => (isNew || tab !== 'details' ? null : `deal:${id}`))
   // One that was just deleted stays while the sheet slides away.
   const [last, setLast] = useState(deal), saved = deal ?? (error ? undefined : last)
   if (deal && deal !== last) setLast(deal)
@@ -49,18 +52,18 @@ export default function DealSheet({ id }: { id: string }) {
   const { data: person } = useContact(isNew ? values.contactId : saved?.contactId)
   const o = isNew ? pipeline && first && { ...EMPTY, ...values, companyName: values.companyName ?? person?.companyName ?? null, custom: values.custom ?? {}, pipelineId: pipeline.id, pipelineName: pipeline.name, stageId: first.id, stageName: first.name, stageColor: first.color, stageChangedAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now() } as OpportunityView : saved
   const add = useAdd<OpportunityView>('deal', 'opportunities', draft, () => {
-    const { typed, companyId, companyName, name, status, lostReason, valueCents, expectedCloseAt, source, custom, contactId } = draft.read()
-    return { name, contactId, ...(typed ? { contactName: typed } : {}), ...(companyId ? { companyId } : companyName ? { companyName } : {}), stageId: first?.id, status, lostReason, valueCents, expectedCloseAt, source, custom }
+    const { typed, companyId, companyName, name, status, lostReason, valueCents, expectedCloseAt, source, custom, contactId, assignedId } = draft.read()
+    return { name, contactId, ...(typed ? { contactName: typed } : {}), ...(companyId ? { companyId } : companyName ? { companyName } : {}), stageId: first?.id, status, lostReason, valueCents, expectedCloseAt, source, custom, assignedId }
   }, !!first && !!(values.name?.trim() || values.contactId || typed))
-  if (error && !o) return <><SheetHead kind="deal" id={id} title="Opportunity" /><EmptyState icon={KanbanSquare} title="This opportunity is gone" description="It was deleted, or the link is out of date." className="m-auto"><Button variant="outline" onClick={close}>Close</Button></EmptyState></>
+  if (error && !o) return <><SheetHead kind="deal" id={id} title="Opportunity" />{wasDeleted(error) ? <WasDeleted id={id} what="opportunity" className="m-auto" /> : <EmptyState icon={KanbanSquare} title={gone.description ? gone.title : 'This opportunity is gone'} description={gone.description ?? 'It was deleted, or the link is out of date.'} className="m-auto"><Button variant="outline" onClick={close}>Close</Button></EmptyState>}</>
   const save: Save = isNew ? (patch, shown = {}) => draft.change({ ...patch, ...shown }) : (patch, shown) => void patchDeal(id, patch, shown as Partial<OpportunityView>)
   const write = (channel: 'sms' | 'email') => { patchDraft(o!.contactId!, { channel }); setTab('messages'); focusComposer(o!.contactId!) }
   return (
     <>
-      <SheetHead kind="deal" id={id} title={isNew ? 'New opportunity' : o?.name ?? 'Opportunity'} tabs={isNew ? undefined : o?.contactId ? ['details', 'messages', 'activity'] : ['details', 'activity']} menu={o && !isNew && (
+      <SheetHead kind="deal" id={id} title={isNew ? 'New opportunity' : o?.name ?? 'Opportunity'} tabs={isNew ? undefined : o?.contactId ? ['details', 'messages', 'activity'] : ['details', 'activity']} menu={o && !isNew && may('delete') && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="More actions" title="More"><Ellipsis /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end"><DropdownMenuItem variant="destructive" onSelect={() => { close(); removeDeal(o.id, `${o.name} deleted`) }}><Trash2 />Delete opportunity</DropdownMenuItem></DropdownMenuContent>
+          <DropdownMenuContent align="end"><DropdownMenuItem variant="destructive" onSelect={() => { close(); void deleteDeal(o) }}><Trash2 />Delete opportunity</DropdownMenuItem></DropdownMenuContent>
         </DropdownMenu>
       )} />
       {tab === 'messages' && !isNew && o?.contactId ? <Thread contactId={o.contactId} className="min-h-0 flex-1" /> : (
@@ -74,7 +77,7 @@ export default function DealSheet({ id }: { id: string }) {
                 <ToggleGroup type="single" variant="outline" size="sm" aria-label="Status" value={o.status} onValueChange={s => { if (!s) return; if (isNew) save({ status: s as Status }); else pickStatus(o, s as Status) }}>
                   {STATUSES.map(s => <ToggleGroupItem key={s.value} value={s.value} className={cn('px-2.5 text-[13px] font-normal data-[state=on]:font-medium', o.status === s.value && s.className, o.status === s.value && 'data-[state=on]:bg-muted')}>{s.label}</ToggleGroupItem>)}
                 </ToggleGroup>
-                <Details deal={o} isNew={isNew} typed={typed} save={save} />
+                <Details deal={o} isNew={isNew} typed={typed} save={save} usual={person?.assignedId} />
               </div>
               {!isNew && <Related deal={o} />}
             </>
@@ -86,7 +89,7 @@ export default function DealSheet({ id }: { id: string }) {
           <SheetFoot>
             <Button variant="outline" size="sm" disabled={!!whyNot(person, 'sms')} title={whyNot(person, 'sms')} onClick={() => write('sms')}><MessageSquare />Text</Button>
             <Button variant="outline" size="sm" disabled={!!whyNot(person, 'email')} title={whyNot(person, 'email')} onClick={() => write('email')}><Mail />Email</Button>
-            <Button variant="outline" size="sm" disabled={!!whyNot(person, 'call')} title={whyNot(person, 'call')} onClick={() => call({ phone: person.phone!, contactId: person.id, name: person.name })}><Phone />Call</Button>
+            {may('calls') && <Button variant="outline" size="sm" disabled={!!whyNot(person, 'call')} title={whyNot(person, 'call')} onClick={() => call({ phone: person.phone!, contactId: person.id, name: person.name })}><Phone />Call</Button>}
           </SheetFoot>
         )}
     </>
@@ -155,12 +158,13 @@ function StageBar({ pipelines, deal: o, isNew, save }: { pipelines: PipelineView
 }
 
 const inline = (ms: number) => dayLabel(ms).replace(/^(Today|Yesterday)/, w => w.toLowerCase())
-function Details({ deal: o, isNew, typed, save }: { deal: OpportunityView; isNew: boolean; typed?: string; save: Save }) {
+function Details({ deal: o, isNew, typed, save, usual }: { deal: OpportunityView; isNew: boolean; typed?: string; save: Save; /** Whoever has the contact. */ usual?: string | null }) {
   const { open } = useSheet()
   const custom = useCustomRows('opportunity', o.custom, v => save({ custom: v }, { custom: { ...o.custom, ...v } }))
   const go = (kind: 'contact' | 'company', id: string) => <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => open(kind, id)}>Open</Button>
   return (
     <section aria-label="Details" className="space-y-0.5">
+      <AssignedRow things={{ what: 'opportunities', ids: [o.id], name: o.name, about: o.contactName }} value={o.assignedId} usual={usual} draft={isNew ? assignedId => save({ assignedId }) : undefined} name={`deal:${o.id}`} />
       <DetailRow label="Value" htmlFor="deal-value"><MoneyInput id="deal-value" cents={o.valueCents} onSave={valueCents => save({ valueCents })} /></DetailRow>
       <DetailRow label="Contact" action={o.contactId && go('contact', o.contactId)} empty={!o.contactId && !typed}><ContactPicker value={o.contactId} placeholder="Add a contact" typed={typed} onType={isNew ? text => save({ contactId: null, typed: text }) : undefined}
         onChange={(contactId, c) => save({ contactId, ...(isNew ? { typed: undefined } : {}) }, { contactId, contactName: c?.name ?? null, contactEmail: c?.email ?? null, contactPhone: c?.phone ?? null })} /></DetailRow>
@@ -177,7 +181,7 @@ function Details({ deal: o, isNew, typed, save }: { deal: OpportunityView; isNew
 
 function CameFrom({ id }: { id: string }) {
   const c = useCameFrom(id)
-  return c && <>. Came from the automation <Link to={`/workflows/${c.id}?tab=stats`} className="rounded-sm text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{c.name}</Link></>
+  return c && <>. Came from the automation <MayLink right="automations" to={`/workflows/${c.id}?tab=stats`} className="rounded-sm text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{c.name}</MayLink></>
 }
 
 function Related({ deal: o }: { deal: OpportunityView }) {

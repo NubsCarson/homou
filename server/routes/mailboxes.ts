@@ -20,8 +20,10 @@ const mailboxPatch = z.object({
   tags: z.array(tag).max(20, '20 tags are the most').transform(once), replyTo: z.union([z.literal('').transform(() => null), z.string().trim().toLowerCase().max(320).pipe(z.email('That is not an email address'))]).nullable(),
   skipWords: z.array(z.string().trim().min(3, 'Give at least 3 characters, or it leaves out too much').max(100)).max(50).transform(once), knownOnly: z.boolean(), importDays: z.union([z.literal(0), z.literal(30)]),
   main: z.literal(true), syncMail: z.boolean(), newContactsFromMail: z.boolean(), syncCalendar: z.boolean(),
+  /** Whose it is, null for the team's, and whether the others may send from it. */
+  memberId: id.nullable(), othersSend: z.boolean(),
 }).partial()
-const manyPatch = mailboxPatch.omit({ main: true, tags: true, syncCalendar: true }).extend({ addTags: z.array(tag).max(20), removeTags: z.array(tag).max(20) }).partial()
+const manyPatch = mailboxPatch.omit({ main: true, tags: true, syncCalendar: true, memberId: true, othersSend: true }).extend({ addTags: z.array(tag).max(20), removeTags: z.array(tag).max(20) }).partial()
 const protectionPatch = z.object({
   bounceLimit: z.number().min(1, 'At least 1 percent').max(50, 'At most 50 percent'), bounceAfter: whole(10, 1000, 'Fewer than 10 emails say nothing yet', '1,000 is the most'),
   perCompany: whole(1, 1000, 'At least 1 person', '1,000 is the most').nullable(), firstPlain: z.boolean(),

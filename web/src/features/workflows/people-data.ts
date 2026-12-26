@@ -97,6 +97,7 @@ export async function addPeople(id: string, { rows, contactIds, ...rest }: Peopl
     let r = await send()
     if (r.ask) { if (!await ask(r.ask)) return at ? out : null; r = await send() }
     out.added += r.added
+    out.back = (out.back ?? 0) + (r.back ?? 0)
     out.spread ||= r.spread
     out.contactIds.push(...r.contactIds)
     for (const s of r.skipped) why.set(s.reason, (why.get(s.reason) ?? 0) + s.count)

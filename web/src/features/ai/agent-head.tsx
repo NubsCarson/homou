@@ -2,7 +2,6 @@ import { Pencil } from 'lucide-react'
 import { ToggleGroup as Choice } from 'radix-ui'
 import { LOOKS, type AgentLook, type AgentView } from '@shared/ai'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useNeed } from '@/features/needs/use-need'
 import { useNames } from '@/features/workflows/data'
 import { ago } from '@/lib/format'
 import { StateWord } from './agent-card'
@@ -11,13 +10,13 @@ import { jobText, startsText, stateOf } from './agent-text'
 
 /** Who this is: its face, its job, and whether it is at work. */
 export function AgentHead({ agent, onLook }: { agent: AgentView; onLook: (look: AgentLook) => void }) {
-  const { missing } = useNeed('ai'), state = stateOf(agent), about = agent.description?.trim(), starts = startsText(agent, useNames())
+  const state = stateOf(agent), about = agent.description?.trim(), starts = startsText(agent, useNames())
   return (
     <div className="flex items-center gap-4 px-4 pt-5 pb-3 md:px-6">
       <FacePicker agent={agent} onLook={onLook} />
       <div className="min-w-0 flex-1">
         <p className="line-clamp-3 text-[15px] text-pretty">{about || jobText(agent)}</p>
-        <p className="mt-1 text-[13px] text-pretty text-muted-foreground">{(agent.working || state === 'rest' || (state === 'on' && missing)) && <><StateWord agent={agent} />. </>}{about && `${starts}. `}{agent.latest && `Last worked ${ago(agent.latest.at)}.`}</p>
+        <p className="mt-1 text-[13px] text-pretty text-muted-foreground">{(agent.working || state === 'rest' || (state === 'on' && agent.waits)) && <><StateWord agent={agent} />. </>}{about && `${starts}. `}{agent.latest && `Last worked ${ago(agent.latest.at)}.`}</p>
       </div>
     </div>
   )

@@ -10,7 +10,7 @@ import { runScheduled, saveAgent } from '../server/ai/agents.ts'
 import { saveAiSettings, useFakeModel } from '../server/ai/client.ts'
 import { startAi } from '../server/ai/index.ts'
 import { app } from '../server/app.ts'
-import { activities, agents, aiRuns, db, forgotten, messages, sqlite, workflowRuns, workflows } from '../server/db/index.ts'
+import { activities, agents, aiRuns, db, forgotten, silenced, messages, sqlite, workflowRuns, workflows, withDeleted } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { backupNow, listBackups, putBack } from '../server/lib/backup.ts'
 import { changed, eventsSettled, runAs } from '../server/lib/bus.ts'
@@ -20,7 +20,7 @@ import { BACKUP_DIR, DATA_DIR } from '../server/lib/paths.ts'
 import { removeSetting, setSetting } from '../server/lib/settings.ts'
 import { every, stopAll } from '../server/lib/ticker.ts'
 import { createCompany, updateCompany } from '../server/services/companies.ts'
-import { allContacts, createContact, deleteContacts, findByAddress, getContact, updateContact } from '../server/services/contacts.ts'
+import { eraseContacts, allContacts, createContact, findByAddress, getContact, updateContact } from '../server/services/contacts.ts'
 import { consentFor, consentOf, noteConsent, onAgreed } from '../server/services/consent.ts'
 import { createValue } from '../server/services/fields.ts'
 import { saveTemplate } from '../server/services/lists.ts'
@@ -36,7 +36,10 @@ import { contactTargets, guessTargets, readCsv, toCsv, toRow } from '../web/src/
 import { phoneText } from '../web/src/lib/format.ts'
 import { enroll } from './enroll.ts'
 
-const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, path: string, body?: unknown) => app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
+/** These are about other things, so they send whatever the time is. */
+const ANY_HOUR = { window: null }
+
 const json = async <T = any>(method: string, path: string, body?: unknown) => (await req(method, path, body)).json() as Promise<T>
 let n = 0
 const person = (more: Parameters<typeof createContact>[0] = {}) => createContact({ firstName: 'Maya', lastName: `Test${++n}`, phone: `+1415555${String(3000 + n)}`, email: `maya${n}@example.com`, ...more })
@@ -49,7 +52,7 @@ describe('going back to a backup', () => {
   /** As the CRM finds its data when it starts after going back. */
   const wentBack = async (hoursAgo = 24) => { holdIn(sqlite, { name: 'crm-then.db', createdAt: Date.now() - hoursAgo * HOUR }, 'crm-before.db'); changed('settings'); await new Promise(done => setTimeout(done, 60)) }
   const settingIn = (file: string, key: string) => { const d = new Database(file, { readonly: true }); try { const v = d.prepare('select value from settings where key = ?').pluck().get(key) as string | undefined; return v ? JSON.parse(v) : null } finally { d.close() } }
-  beforeEach(async () => { deleteContacts(allContacts().map(c => c.id)); for (const t of [workflows, agents]) db.delete(t).run(); removeSetting('went_back'); await new Promise(done => setTimeout(done, 60)) })
+  beforeEach(async () => { eraseContacts(withDeleted(allContacts).map(c => c.id)); for (const t of [workflows, agents]) db.delete(t).run(); removeSetting('went_back'); await new Promise(done => setTimeout(done, 60)) })
   afterEach(() => { stopAll(); vi.useRealTimers() })
 
   it('puts everything automatic on hold in that backup, and taking it back does not', async () => {
@@ -91,7 +94,7 @@ describe('going back to a backup', () => {
     await new Promise(done => setTimeout(done, 5))
     await deliverDue()
     // Added by hand meanwhile: it waits in the workflow with everybody else.
-    const other = person(), fast = publish(createWorkflow({ name: 'Fast', graph: { triggers: [{ id: 't', type: 'manual', config: {} }], steps: [{ id: 's', type: 'send_sms', config: { body: 'Hello there' } }] } }).id)
+    const other = person(), fast = publish(createWorkflow({ name: 'Fast', settings: ANY_HOUR, graph: { triggers: [{ id: 't', type: 'manual', config: {} }], steps: [{ id: 's', type: 'send_sms', config: { body: 'Hello there' } }] } }).id)
     enroll(fast.id, { contactId: other.id })
     await workflowsSettled()
     expect([texts(c.id), texts(other.id)]).toEqual([['Written today'], []])
@@ -274,8 +277,8 @@ describe('who agreed to texts, in a file', () => {
     const before = all.map(c => state(c.id))
 
     // Into an empty CRM.
-    deleteContacts(all.map(c => c.id))
-    db.delete(forgotten).run()
+    eraseContacts(all.map(c => c.id))
+    db.delete(forgotten).run(); db.delete(silenced).run()
     expect(read(csv).lost).toEqual([])
     expect(await bring(csv)).toMatchObject({ problems: [] })
     const back = all.map(c => byMail(c.email!))

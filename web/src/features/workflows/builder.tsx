@@ -2,10 +2,11 @@ import { ArrowRight, Pause, Copy, Ellipsis, FlaskConical, Power, Trash2, UserPlu
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { toast } from 'sonner'
-import { DEFAULT_EMAIL, DEFAULT_SENDING, LIST_EMAIL } from '@shared/campaigns'
+import { DEFAULT_EMAIL, DEFAULT_SENDING, LIST_EMAIL, openTo } from '@shared/campaigns'
+import { FIRST_ID } from '@shared/team'
 import type { SettingsPatch, Workflow, WorkflowGraph, WorkflowStep } from '@shared/types'
 import type { WorkflowSummary } from '@shared/views'
-import { branchId, callTask, eachStep, emailsBefore, emailSteps, newStep,  startsWithEmail, stepDef, triggerDef, type Problem } from '@shared/workflows'
+import { branchId, callTask, eachStep, emailsBefore, emailSteps, newStep, startsWithEmail, stepDef, triggerDef, waitForTeammate, type Problem } from '@shared/workflows'
 import { useConfirm } from '@/components/app/confirm'
 import { Page } from '@/components/app/page'
 import { TabBar, TabButton } from '@/components/app/tab-bar'
@@ -16,8 +17,9 @@ import { StatsTab } from '@/features/stats/stats-tab'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useNow } from '@/hooks/use-now'
 import { useSearchParams } from '@/hooks/use-search-params'
+import { useWide } from '@/hooks/use-wide'
 import { api, showError } from '@/lib/api'
-import { useAccount, useCalendars, useMailboxes, usePipelines, usePref } from '@/lib/queries'
+import { useAccount, useCalendars, useMailboxes, useMe, usePipelines, usePref } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { AddPeopleDialog } from './add-people'
 import { AskAi, useAskAi, type Review } from './ask-ai'
@@ -34,7 +36,7 @@ import { ItemPanel } from './panel'
 import { CampaignBadge, StateBadge } from './parts'
 import { people, useFirstPeople, usePersonAt } from './people-data'
 import { PeopleTab } from './people-tab'
-import { ASK_OPENED, CALL_TASK, triggerFor } from './picker'
+import { ASK_OPENED, CALL_TASK, triggerFor, WAIT_TEAMMATE } from './picker'
 import { RunSheet } from './run-log'
 import { SettingsTab } from './settings-tab'
 import { isList, nextText, progress, stateOf } from './state'
@@ -61,7 +63,10 @@ const TABS = ['people', 'stats', 'settings'] as const
 export function Builder({ workflow }: { workflow: WorkflowSummary }) {
   const id = workflow.id, isMobile = useIsMobile(), navigate = useNavigate(), confirm = useConfirm(), location = useLocation()
   const [draft] = useState(() => new Draft(workflow, async (patch: Patch) => { const saved = await api.patch<Workflow>(`/workflows/${id}`, patch); show(id, w => ({ ...w, name: saved.name, draft: saved.draft, updatedAt: saved.updatedAt, hasUnpublishedChanges: w.hasUnpublishedChanges || (!!patch.graph && w.status !== 'draft') })); return saved }))
-  const { graph, name, save } = useSyncExternalStore(draft.subscribe, draft.snapshot)
+  const { graph, name, save, stale } = useSyncExternalStore(draft.subscribe, draft.snapshot), me = useMe(), team = !!me && !me.alone
+  /** Two people at the same steps. Nothing is saved over the other one's work, and what is on screen here is not lost. */
+  const lookAtTheirs = async () => { try { draft.take(await api.get<Workflow>(`/workflows/${id}`)) } catch (err) { showError(err) } }
+  const keepAsCopy = async () => { try { const { graph } = draft, made = await copyWorkflow(id); await api.patch(`/workflows/${made.id}`, { graph }); await lookAtTheirs(); void navigate(`/workflows/${made.id}`) } catch (err) { showError(err) } }
   useEffect(() => draft.adopt(workflow), [draft, workflow])
   // Leaving, closing the tab or switching away saves what is still waiting.
   useEffect(() => {
@@ -100,7 +105,7 @@ export function Builder({ workflow }: { workflow: WorkflowSummary }) {
   const applySettings = (patch: SettingsPatch | undefined, forList: boolean) => {
     const before = workflow.settings, becomes = forList && !before.sending
     if (!becomes && !patch) return undefined
-    const all: SettingsPatch = { ...(becomes && { stopOnResponse: true, allowReentry: false }), ...patch, ...((becomes || patch?.email) && { email: { ...(becomes && { ...LIST_EMAIL, mailboxes: mailboxes?.filter(m => m.connected && !m.paused).map(m => m.id) ?? [] }), ...patch?.email } }), ...((becomes || patch?.sending) && { sending: { ...(becomes && { ...DEFAULT_SENDING, timezone: account?.timezone }), ...patch?.sending } }) }
+    const all: SettingsPatch = { ...(becomes && { stopOnResponse: true, allowReentry: false }), ...patch, ...((becomes || patch?.email) && { email: { ...(becomes && { ...LIST_EMAIL, mailboxes: mailboxes?.filter(m => m.connected && !m.paused && openTo(m, me?.id ?? FIRST_ID)).map(m => m.id) ?? [] }), ...patch?.email } }), ...((becomes || patch?.sending) && { sending: { ...(becomes && { ...DEFAULT_SENDING, timezone: account?.timezone }), ...patch?.sending } }) }
     void patchWorkflow(id, { settings: all })
     return () => void patchWorkflow(id, { settings: { ...before, email: { ...DEFAULT_EMAIL, ...before.email }, ...(all.sending && { sending: before.sending ?? null }) } })
   }
@@ -138,7 +143,7 @@ export function Builder({ workflow }: { workflow: WorkflowSummary }) {
     }
     const title = (step: WorkflowStep) => stepTitle(step, draft.graph, withEmails(base, draft.graph))
     return {
-      addStep: (type: string, spot: Spot) => (type === ASK_OPENED ? askOpened(spot) : type === CALL_TASK ? put(spot, callTask) : put(spot, g => { const s = newStep(g, type); return { ...s, config: { ...fillIn(s.config, stepDef(type)!.config), ...(type === 'send_email' && (before(spot).length > 0 || startsWithEmail(draft.graph)) && { thread: 'reply' }) } } })),
+      addStep: (type: string, spot: Spot) => (type === ASK_OPENED ? askOpened(spot) : type === CALL_TASK ? put(spot, callTask) : type === WAIT_TEAMMATE ? put(spot, waitForTeammate) : put(spot, g => { const s = newStep(g, type, team); return { ...s, config: { ...fillIn(s.config, stepDef(type)!.config), ...(type === 'send_email' && (before(spot).length > 0 || startsWithEmail(draft.graph)) && { thread: 'reply' }) } } })),
       addTrigger: (type: string) => { const t = triggerFor(type); draft.edit(g => ({ ...g, triggers: [...g.triggers, t] })); select(t.id); focusCard(t.id) },
       copy: (at: string) => { const hit = find(draft.graph, at); if (hit) { copyToClipboard(hit.step); toast(`Copied "${title(hit.step)}"`, { description: 'Paste it here or in another automation.' }) } },
       /** Without a place, it goes below what is selected. */
@@ -155,7 +160,7 @@ export function Builder({ workflow }: { workflow: WorkflowSummary }) {
         toast(`Deleted "${said}"`, { action: { label: 'Undo', onClick: undo } })
       },
     }
-  }, [draft, select, pipelines, calendars, base, id])
+  }, [draft, select, pipelines, calendars, base, id, team])
 
   // ---- The people at the top ----
   const { total } = workflow.people, { data: firsts } = useFirstPeople(id, total > 0), { data: newest } = usePersonAt(id, total - 1, total > 0)
@@ -226,28 +231,29 @@ export function Builder({ workflow }: { workflow: WorkflowSummary }) {
   const openTab = (next: string | null) => { test.close(); setOpen({ id: null, branch: null }); setParam({ tab: next, step: null, w: null, run: null, at: null, show: null, status: null, person: null, q: null, sort: null }, false) }
   const on = state === 'on', pending = state !== 'draft' && state !== 'off' && (save !== 'saved' || workflow.hasUnpublishedChanges)
   const main = !on ? { label: state === 'paused' ? 'Carry on' : 'Turn on', run: state === 'paused' ? power.carryOn : power.start } : pending ? { label: 'Make changes live', short: 'Go live', run: power.goLive } : workflow.practice ? { label: 'Turn on for real', run: power.start } : null
-  const showTest = !on || !list, both = on && workflow.practice && pending
+  // Next to little room the main button stays in the bar, and the others are in its menu.
+  const bar = useRef<HTMLElement>(null), roomy = useWide(bar, 480), showTest = !on || !list, both = on && workflow.practice && pending
   const title = (
     <span className="flex min-w-0 items-center gap-2">
       <input aria-label="Name" value={name} maxLength={200} onChange={e => draft.setName(e.target.value)} onBlur={() => { if (!name.trim()) draft.setName(workflow.name || 'Automation') }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} className="field-sizing-content h-8 max-w-72 min-w-16 truncate rounded-md border border-transparent bg-transparent px-1.5 -mx-1.5 outline-none hover:border-input focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40" />
       {workflow.campaign && <span className="flex max-md:hidden"><CampaignBadge /></span>}
-      <StateBadge workflow={workflow} className="max-sm:[font-size:0]" />
+      <StateBadge workflow={workflow} className="@max-[22rem]:[font-size:0]" />
     </span>
   )
   const actionsBar = (
     <>
-      <span className="min-w-11 text-right text-xs text-muted-foreground max-sm:hidden" aria-live="polite">{save === 'failed' ? <button type="button" className="text-destructive hover:underline" onClick={() => void draft.flush().catch(showError)}>Not saved. Try again</button> : save === 'saving' ? 'Saving' : 'Saved'}</span>
-      {showTest && <Button variant="outline" size="sm" className="max-md:hidden" aria-pressed={test.open} onClick={openTest}><FlaskConical />Test</Button>}
-      {on && list && <Button variant="outline" size="sm" className={cn(main && 'max-md:hidden')} disabled={!!power.busy} onClick={() => power.pause(workflow)}><Pause />Pause</Button>}
-      {both && <Button variant="outline" size="sm" className="max-md:hidden" disabled={!!power.busy} onClick={() => power.start(workflow)}>Turn on for real</Button>}
-      {main && <Button size="sm" disabled={!!power.busy} onClick={() => main.run(workflow)}>{'short' in main && main.short ? <><span className="max-sm:hidden">{main.label}</span><span className="sm:hidden">{main.short}</span></> : main.label}</Button>}
+      <span className={cn('min-w-11 text-right text-xs text-muted-foreground', !stale && save !== 'failed' && '@max-[26rem]:hidden')} aria-live="polite">{stale ? 'Not saved' : save === 'failed' ? <button type="button" className="text-destructive hover:underline" onClick={() => void draft.flush().catch(showError)}>Not saved<span className="@max-[22rem]:sr-only">. Try again</span></button> : save === 'saving' ? 'Saving' : 'Saved'}</span>
+      {roomy && showTest && <Button variant="outline" size="sm" aria-pressed={test.open} onClick={openTest}><FlaskConical />Test</Button>}
+      {on && list && (roomy || !main) && <Button variant="outline" size="sm" disabled={!!power.busy} onClick={() => power.pause(workflow)}><Pause />Pause</Button>}
+      {roomy && both && <Button variant="outline" size="sm" disabled={!!power.busy} onClick={() => power.start(workflow)}>Turn on for real</Button>}
+      {main && <Button size="sm" disabled={!!power.busy} onClick={() => main.run(workflow)}>{'short' in main && main.short ? <><span className="@max-[22rem]:hidden">{main.label}</span><span className="@min-[22rem]:hidden">{main.short}</span></> : main.label}</Button>}
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="More" className="text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem onSelect={() => setAdding(true)}><UserPlus />Add people</DropdownMenuItem>
-          <DropdownMenuItem className={cn(showTest && 'md:hidden')} onSelect={openTest}><FlaskConical />Test</DropdownMenuItem>
-          {both && <DropdownMenuItem className="md:hidden" onSelect={() => power.start(workflow)}><Power />Turn on for real</DropdownMenuItem>}
-          {on && <DropdownMenuItem className={cn(list && !main && 'hidden', list && main && 'md:hidden')} onSelect={() => power.pause(workflow)}><Pause />Pause</DropdownMenuItem>}
+          {!(roomy && showTest) && <DropdownMenuItem onSelect={openTest}><FlaskConical />Test</DropdownMenuItem>}
+          {both && !roomy && <DropdownMenuItem onSelect={() => power.start(workflow)}><Power />Turn on for real</DropdownMenuItem>}
+          {on && (!list || (main && !roomy)) && <DropdownMenuItem onSelect={() => power.pause(workflow)}><Pause />Pause</DropdownMenuItem>}
           {(on || state === 'paused') && <DropdownMenuItem onSelect={() => power.turnOff(workflow)}><Power />Turn off</DropdownMenuItem>}
           <DropdownMenuItem onSelect={() => void duplicate()}><Copy />Duplicate</DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -258,7 +264,7 @@ export function Builder({ workflow }: { workflow: WorkflowSummary }) {
   )
   return (
     <BuilderContext value={value}><CardsContext value={cards}>
-      <Page title={title} back={{ to: '/workflows', label: 'Automations' }} actions={actionsBar} flush>
+      <Page title={title} back={{ to: '/workflows', label: 'Automations' }} actions={actionsBar} bar={bar} flush>
         <div className="flex h-full flex-col">
           <div className="@container flex shrink-0 items-center border-b">
             <TabBar aria-label="Automation" className="min-w-0 flex-1 border-b-0 @2xl:flex-none">
@@ -269,6 +275,12 @@ export function Builder({ workflow }: { workflow: WorkflowSummary }) {
             </TabBar>
             <Standing workflow={workflow} onAdd={addPeople} inSettings={tab === 'settings'} />
           </div>
+          {stale && (
+            <div role="alert" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b bg-warning/10 px-4 py-2 text-[13px]">
+              <span className="min-w-48 flex-1 text-pretty">{stale.by} changed the steps a moment ago. What you did since is not saved.</span>
+              <span className="flex gap-2"><Button size="xs" variant="outline" onClick={() => void lookAtTheirs()}>Look at it</Button><Button size="xs" variant="outline" onClick={() => void keepAsCopy()}>Keep mine as a copy</Button></span>
+            </div>
+          )}
           {tab === 'people' ? <div className="min-h-0 flex-1"><PeopleTab workflow={workflow} onAdd={addPeople} /></div>
             : tab === 'stats' ? <div className="min-h-0 flex-1 overflow-y-auto"><StatsTab workflow={workflow} /></div>
             : tab === 'settings' ? <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6"><SettingsTab workflow={workflow} /></div> : (

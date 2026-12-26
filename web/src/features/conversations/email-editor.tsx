@@ -1,5 +1,5 @@
 import { Placeholder } from '@tiptap/extension-placeholder'
-import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
+import { EditorContent, Node, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import { StarterKit } from '@tiptap/starter-kit'
 import { Bold, Italic, Link2, List, ListOrdered, Underline, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -11,14 +11,19 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { cn } from '@/lib/utils'
 
 const htmlOf = (editor: Editor) => (editor.isEmpty ? '' : editor.getHTML())
-const PROSE = 'px-3 py-2 text-sm leading-relaxed outline-none [&_a]:text-brand [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5 [&>*+*]:mt-3 [&_.is-editor-empty:first-child]:before:pointer-events-none [&_.is-editor-empty:first-child]:before:float-left [&_.is-editor-empty:first-child]:before:h-0 [&_.is-editor-empty:first-child]:before:text-muted-foreground [&_.is-editor-empty:first-child]:before:content-[attr(data-placeholder)]'
+const PROSE = 'px-3 py-2 text-sm leading-relaxed outline-none [&_a]:text-brand [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5 [&>*+*]:mt-3 [&_img]:inline [&_img.ProseMirror-selectednode]:ring-2 [&_img.ProseMirror-selectednode]:ring-ring [&_.is-editor-empty:first-child]:before:pointer-events-none [&_.is-editor-empty:first-child]:before:float-left [&_.is-editor-empty:first-child]:before:h-0 [&_.is-editor-empty:first-child]:before:text-muted-foreground [&_.is-editor-empty:first-child]:before:content-[attr(data-placeholder)]'
 
-export function useEmailEditor({ value, onChange, placeholder = 'Write your email', className, onKeyDown }: { value: string; onChange: (html: string) => void; placeholder?: string; className?: string; onKeyDown?: (e: KeyboardEvent, editor: Editor) => boolean }) {
+/** A picture that is part of the text itself, such as a logo under a signature. */
+const Picture = Node.create({
+  name: 'picture', group: 'inline', inline: true, atom: true, addAttributes: () => ({ src: {}, alt: { default: '' }, width: { default: null } }),
+  parseHTML: () => [{ tag: 'img[src^="data:image/"]' }, { tag: 'img[src^="https://"]' }], renderHTML: ({ HTMLAttributes }) => ['img', HTMLAttributes],
+})
+export function useEmailEditor({ value, onChange, placeholder = 'Write your email', className, pictures, onKeyDown }: { value: string; onChange: (html: string) => void; placeholder?: string; className?: string; /** Keeps pictures in the text. */ pictures?: boolean; onKeyDown?: (e: KeyboardEvent, editor: Editor) => boolean }) {
   const hint = useRef(placeholder)
   hint.current = placeholder
   const [extensions] = useState(() => [
     StarterKit.configure({ heading: { levels: [2, 3] }, codeBlock: false, link: { openOnClick: false, defaultProtocol: 'https', isAllowedUri: (url, ctx) => /^\{\{[\w.]+\}\}/.test(url) || !!ctx.defaultValidate(url) } }),
-    Placeholder.configure({ placeholder: () => hint.current }),
+    Placeholder.configure({ placeholder: () => hint.current }), ...(pictures ? [Picture] : []),
   ])
   const live = useEditor({
     extensions,

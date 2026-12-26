@@ -39,7 +39,7 @@ import { listTags } from '../server/services/tags.ts'
 import { listTasks } from '../server/services/tasks.ts'
 import { createWorkflow, listWorkflows } from '../server/workflows/index.ts'
 
-const req = (method: string, url: string, body?: unknown) => app.request(`http://localhost:4747/api/ai${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+const req = (method: string, url: string, body?: unknown) => app.request(`http://localhost:4747/api/ai${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
 type Script = (req: ModelRequest, use: (name: string, args?: Record<string, unknown>) => Promise<string>) => Promise<string> | string
 let asked: ModelRequest[] = []
 /** Stands in for Claude. What is asked on the side, such as a name for the chat, is answered by `side`. */

@@ -1,14 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Project } from '../../shared/sync.ts'
+import { TOKEN_RIGHTS, type Project } from '../../shared/sync.ts'
 import { DATA } from '../db/update.ts'
 import { AppError } from '../lib/errors.ts'
 import { otherKey } from '../lib/keys.ts'
 import { TABLES } from './tables.ts'
 
 /** Raise it whenever setup.sql changes. Connected projects then get the new one by themselves. */
-export const VERSION = 3
+export const VERSION = 4
 export const BUCKET = 'crm-files'
 export const TOKEN_PAGE = 'https://supabase.com/dashboard/account/tokens'
 
@@ -101,8 +101,9 @@ export const removeObjects = async (access: Access, names: string[]) => { await 
 
 // ---- The account, with the token that is pasted once ----
 
+const allowed = (how: string) => new Intl.ListFormat('en').format(TOKEN_RIGHTS.filter(r => r[1] === how).map(r => r[0]))
 /** What each step needs, in the words of the page where the token is made. */
-const RIGHTS = 'It needs Database and Data API config with "Read and write", and API keys, API key secrets and Projects (account-wide) with "Read only".'
+const RIGHTS = `It needs ${allowed('Read and write')} with "Read and write", and ${allowed('Read only')} with "Read only".`
 export const cleanToken = (input: string) => {
   const token = /sbp_[\w-]{20,}/.exec(input)?.[0]
   if (!token) {

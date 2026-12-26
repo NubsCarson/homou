@@ -31,7 +31,7 @@ vi.mock('../server/providers/index.ts', async original => {
     providerFor: (m: any, c: any) => (m.provider === phone.name ? phone : m.provider === 'practice' ? real.providerFor(m, c) : fakeProvider(m.mailboxId ?? 'main')),
   }
 })
-vi.mock('../server/providers/cloud.ts', async original => ({ ...await original<object>(), cloudReady: () => there.page, cloudUrl: () => (there.page ? 'https://page.example.com' : null), signKey: () => Buffer.alloc(32) }))
+vi.mock('../server/providers/cloud.ts', async original => ({ ...await original<object>(), cloudReady: () => there.page, cloudUrl: () => (there.page ? 'https://page.example.com' : null), customerAddress: () => (there.page ? 'https://page.example.com' : null), signKey: () => Buffer.alloc(32) }))
 vi.mock('../server/services/mail-domains.ts', () => ({ lookUp: async () => true }))
 vi.setConfig({ testTimeout: 60_000 })
 

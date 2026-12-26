@@ -1,6 +1,7 @@
 import type { dashboards } from '../server/db/schema.ts'
 import type { FieldDef } from './fields.ts'
 import type { ConditionGroup } from './types.ts'
+import type { TodayView } from './views.ts'
 
 export type WidgetType = 'number' | 'line' | 'area' | 'bar' | 'pie' | 'funnel' | 'table' | 'text'
 /** One number, chart, table or piece of text on a dashboard. They fill the page from left to right in the order they are saved. */
@@ -75,8 +76,16 @@ export type WidgetData = {
   period: Period | null
   /** How things stand at this moment, whatever dates are chosen. */
   now?: boolean
+  /** The rows are teammates, and `key` is the id of each. Null is nobody. */
+  people?: true
   error?: string
 }
+/** Home. `waitingTotal`: also the ones that are too many to list. */
+export type HomeView = TodayView & { waitingTotal: number }
+/** One thing behind a number of a teammate. Without a title: somebody who was deleted since, or whom only others see. */
+export type WorkItem = { at: number; title: string | null; about: string | null; link: string | null }
+/** What an automation did, by whose the people in it are. `sent`: emails and texts that went out in the name of this teammate. `memberId` null: nobody's. */
+export type TeammateStats = { memberId: string | null; people: number; answered: number; meetings: number; won: number; wonCents: number; sent: number }
 export type Period = { from: string; to: string; label: string; before: { from: string; to: string } }
 
 export type QueryField = Omit<FieldDef, 'kind'> & { kind: Exclude<FieldDef['kind'], 'time'>; group: boolean; /** Can be added up or averaged. */ number: boolean; unit?: Format }

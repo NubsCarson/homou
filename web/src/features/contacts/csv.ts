@@ -20,9 +20,11 @@ export const importTargets = (fields: CustomField[]): Target[] => [
   t('timezone', 'Timezone', ''), t('dateOfBirth', 'Birthday', 'dateofbirth dob birthdate', 'date'), t('dnd', 'Do not contact', 'dnd donotdisturb donotcontact unsubscribed optedout optout', 'dnd'),
   ...fields.filter(f => f.object === 'contact').map((f): Target => ({ id: `custom.${f.key}`, label: f.name, kind: f.type, names: [squash(f.name), squash(f.key)], options: f.options })),
 ]
+/** A column with names or email addresses of teammates. The import turns them into ids. */
+export const ASSIGNED = 'assignedTo'
 /** What a file of contacts can say about texts, next to everything else. */
-export const contactTargets = (fields: CustomField[]): Target[] => [
-  ...importTargets(fields), t('texts', 'Agreed to texts', 'textconsent smsconsent smsoptin textoptin', 'agreed'), t('texts.at', 'When asked about texts', 'smsconsentdate textconsentdate smsoptindate', 'moment'),
+export const contactTargets = (fields: CustomField[], team = false): Target[] => [
+  ...importTargets(fields), ...(team ? [t(ASSIGNED, 'Assigned to', 'assigned assigneduser owner contactowner recordowner accountowner leadowner salesrep teammate')] : []), t('texts', 'Agreed to texts', 'textconsent smsconsent smsoptin textoptin', 'agreed'), t('texts.at', 'When asked about texts', 'smsconsentdate textconsentdate smsoptindate', 'moment'),
   t('texts.where', 'Where asked about texts', 'smsconsentsource textconsentsource smsoptinsource'), t('texts.phone', 'Number asked about texts', '', 'phone'),
 ]
 const EMAIL = /^\S+@\S+\.\S+$/, PHONE = /^\+?[\d\s().-]{10,20}$/
@@ -166,12 +168,13 @@ const asked = (c: Consent | null | undefined) => ({
 })
 const WAYS = [['sms', 'text'], ['email', 'email'], ['call', 'call']] as const
 /** Every field, under headings the import recognises again. */
-export function toCsv(people: (ContactView & { consent?: Consent | null })[], fields: CustomField[]) {
+export function toCsv(people: (ContactView & { consent?: Consent | null })[], fields: CustomField[], team: { id: string; name: string }[] = []) {
+  const names = new Map(team.map(p => [p.id, p.name]))
   const mine = fields.filter(f => f.object === 'contact')
   return Papa.unparse(people.map(c => ({
     'First name': c.firstName, 'Last name': c.lastName, Email: c.email, Phone: phoneText(c.phone), Company: c.companyName, 'Job title': c.jobTitle, Type: c.type, Tags: c.tags.map(x => x.name).join('; '), Source: c.source, Website: c.website,
     'Street address': c.address1, City: c.city, State: c.state, 'Postal code': c.postalCode, Country: c.country, Timezone: c.timezone, Birthday: c.dateOfBirth, 'Do not contact': WAYS.every(([k]) => c.dnd.all || c.dnd[k]) ? 'yes' : WAYS.flatMap(([k, way]) => (c.dnd[k] ? way : [])).join(', '), ...asked(c.consent),
     ...Object.fromEntries(mine.map(f => { const v = c.custom[f.key]; return [f.name, f.type === 'date' || f.type === 'number' || f.type === 'money' ? v ?? '' : Array.isArray(v) ? v.join('; ') : valueText(f.type, v)] })),
-    'Other emails': c.additionalEmails.join('; '), 'Other phones': c.additionalPhones.map(phoneText).join('; '), Added: format(c.createdAt, 'yyyy-MM-dd'),
+    'Other emails': c.additionalEmails.join('; '), 'Other phones': c.additionalPhones.map(phoneText).join('; '), ...(team.length && { 'Assigned to': names.get(c.assignedId ?? '') ?? '' }), Added: format(c.createdAt, 'yyyy-MM-dd'),
   })), { escapeFormulae: true })
 }

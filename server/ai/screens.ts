@@ -5,7 +5,7 @@ import { NO_VALUE_OPERATORS, OPERATOR_LABELS } from '../../shared/conditions.ts'
 import { contactFields, opportunityFields, type FieldDef } from '../../shared/fields.ts'
 import type { ConditionGroup } from '../../shared/types.ts'
 import { aiRuns, db } from '../db/index.ts'
-import { getAccount, getSetting } from '../lib/settings.ts'
+import { getAccount, getPref } from '../lib/settings.ts'
 import { formatPhone } from '../lib/phone.ts'
 import { myNumbers } from '../providers/index.ts'
 import { findAppointment, listAppointments, listCalendars, listGoogleEvents } from '../services/calendars.ts'
@@ -16,6 +16,7 @@ import { listFields, listValues } from '../services/fields.ts'
 import { listFiles } from '../services/files.ts'
 import { listSmartLists, listTemplates } from '../services/lists.ts'
 import { mailboxEmails } from '../services/mailboxes.ts'
+import { acting, alone, firstPerson } from '../services/members.ts'
 import { needsForAi } from '../services/needs.ts'
 import { getOpportunity, listOpportunities, listPipelines } from '../services/opportunities.ts'
 import { todayView } from '../services/reports.ts'
@@ -106,7 +107,7 @@ describe('/contacts', (_, query) => {
 describeOverlay('contact', id => person(id, { where: 'Open in a side panel:', messages: 6, notes: true }))
 describe('/contacts/:id', ({ id }) => person(id, { where: 'The page of', messages: 10, notes: true }))
 describe('/companies', (_, query) => {
-  const search = query.get('q') ?? undefined, cold = query.get('list') === 'cold', saved = getSetting<{ by: string; dir: 'asc' | 'desc' }>('pref_company_sort'), { total, rows, cold: others } = queryCompanies({ search, cold, sort: saved?.by, dir: saved?.dir, limit: 25 })
+  const search = query.get('q') ?? undefined, cold = query.get('list') === 'cold', saved = getPref<{ by: string; dir: 'asc' | 'desc' }>('company_sort'), { total, rows, cold: others } = queryCompanies({ search, cold, sort: saved?.by, dir: saved?.dir, limit: 25 })
   return { label: 'Companies', text: `Companies${cold ? ' that are only here because of cold leads' : ''}${search ? `, searching for "${inline(search)}"` : ''}: ${total}${total > rows.length ? `, the first ${rows.length} are` : ''}.${others ? ` ${others} more are only here because of cold leads, and left out.` : ''}\n${list(rows.map(c => `${link(c.name, `/companies/${c.id}`)} ${[inline(c.industry, 40), plural(c.contactCount, 'contact'), `${money(c.openValueCents)} open`].filter(Boolean).join(', ')}`), 'None yet.')}`, ideas: ['Which company is worth the most to us?', 'Which companies have gone quiet?'] }
 })
 function company(id: string, where: string): Screen {
@@ -127,7 +128,7 @@ describeOverlay('company', id => company(id, 'Open in a side panel:'))
 // ---- Selling ----
 
 describe('/opportunities', (_, query) => {
-  const all = listPipelines(), p = all.find(x => x.id === query.get('pipeline')) ?? all.find(x => x.id === getSetting('pref_opportunities_pipeline')) ?? all[0]
+  const all = listPipelines(), p = all.find(x => x.id === query.get('pipeline')) ?? all.find(x => x.id === getPref('opportunities_pipeline')) ?? all[0]
   if (!p) return { label: 'Opportunities', text: 'Opportunities. There is no pipeline yet.' }
   const status = (['won', 'lost', 'abandoned', 'open'] as const).find(s => s === query.get('status')), filters = finished(parse(query.get('filters'))), search = query.get('q') ?? undefined, said = filterText(filters, 'opportunity')
   const rows = listOpportunities({ pipelineId: p.id, status: query.get('status') === 'all' ? undefined : status ?? 'open', filters, search }), now = Date.now()
@@ -149,7 +150,7 @@ describeOverlay('deal', id => {
 // ---- Calendar and tasks ----
 
 describe('/calendar', (_, query) => {
-  const { timezone } = getAccount(), view = getSetting<string>('pref_calendar_view') ?? 'timeGridWeek'
+  const { timezone } = getAccount(), view = getPref<string>('calendar_view') ?? 'timeGridWeek'
   const open = findAppointment(query.get('appointment'))
   const at = new TZDate(toMs(query.get('date') ?? '') || open?.startAt || Date.now(), timezone), y = at.getFullYear(), m = at.getMonth(), d = at.getDate()
   const [from, to] = (view === 'dayGridMonth' ? [new TZDate(y, m, 1, timezone), new TZDate(y, m + 1, 1, timezone)] : view === 'timeGridDay' ? [new TZDate(y, m, d, timezone), new TZDate(y, m, d + 1, timezone)] : [new TZDate(y, m, d - at.getDay(), timezone), new TZDate(y, m, d - at.getDay() + 7, timezone)]).map(x => x.getTime())
@@ -204,7 +205,8 @@ describe('/files', (_, query) => {
 })
 
 const SETTINGS: Record<string, [name: string, text: () => string, ideas?: string[]]> = {
-  business: ['Your business', () => { const a = getAccount(); return `Name: ${a.businessName || 'empty'}\nOwner: ${a.ownerName || 'empty'}\nWebsite: ${a.website || 'empty'}\nTime zone: ${a.timezone}\nEmail signature:\n${a.emailSignature || 'empty'}\nAbout the business:\n${a.aboutBusiness || 'empty'}\nHow AI should write:\n${a.aiVoice || 'empty'}` }, ['Write the "about your business" text with me', 'Make my email signature better']],
+  business: ['Your business', () => { const a = getAccount(); return `Name: ${a.businessName || 'empty'}\nWebsite: ${a.website || 'empty'}\nTime zone: ${a.timezone}\nAbout the business:\n${a.aboutBusiness || 'empty'}\nHow AI should write:\n${a.aiVoice || 'empty'}` }, ['Write the "about your business" text with me']],
+  profile: ['My profile', () => { const p = acting() ?? firstPerson(); return `Name: ${p.name || 'empty'}\nEmail: ${p.email ?? 'empty'}\nPhone: ${p.phone ?? 'empty'}\nEmail signature:\n${p.signature?.replace(/ src="data:[^"]+"/g, '') || 'empty'}` }, ['Make my email signature better']],
   connections: ['Connections', needsForAi, ['What do I need to connect first?', 'What works without Twilio?']],
   phone: ['Phone numbers', () => list(myNumbers().map((n, i) => `${formatPhone(n.number)}${n.label ? ` (${inline(n.label)})` : ''}${i ? '' : ', the default one'}: ${[n.sms && 'texts', n.voice && 'calls'].filter(Boolean).join(' and ')}${n.problem ? `. ${n.problem}` : ''}`), 'None yet.') + '\nOnly the owner can buy a number or give one back, on this screen.', ['Which number should be my default?', 'What does registering for texts mean?']],
   tags: ['Tags', () => list(listTags().map(t => `${inline(t.name)}: ${plural(t.contactCount, 'contact')}${t.workflowCount ? `, used in ${plural(t.workflowCount, 'automation')}` : ''}`), 'None yet.', 80), ['Which tags are never used?', 'Which tags mean the same thing?']],
@@ -219,7 +221,7 @@ const SETTINGS: Record<string, [name: string, text: () => string, ideas?: string
 }
 const settings = (key: string, query: URLSearchParams): Screen | null => {
   const s = SETTINGS[key], open = key === 'templates' ? listTemplates().find(t => t.id === query.get('template')) : undefined
-  return s ? { label: open?.name ?? s[0], text: `Settings, ${s[0]}.\n${open ? `Open: the template "${inline(open.name)}" (templateId ${open.id}).\n${open.subject ? `Subject: ${open.subject}\n` : ''}${open.body.slice(0, 3000)}\n\n` : ''}${s[1]()}`, ideas: open ? ['Make this template better', 'Make this shorter'] : s[2] } : null
+  return s ? { label: open?.name ?? s[0], text: `Settings, ${s[0]}.\n${open ? `Open: the template "${inline(open.name)}" (templateId ${open.id}).\n${open.subject ? `Subject: ${open.subject}\n` : ''}${open.body.slice(0, 3000)}\n\n` : ''}${s[1]()}`, ideas: open ? ['Make this template better', 'Make this shorter'] : key === 'profile' && !alone() ? undefined : s[2] } : null
 }
 describe('/settings', (_, query) => settings('business', query))
 describe('/settings/:section', ({ section }, query) => settings(section, query))

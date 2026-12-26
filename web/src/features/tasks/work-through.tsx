@@ -77,7 +77,7 @@ export function WorkThrough({ tasks, onExit }: { tasks: TaskView[]; onExit: () =
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto border-t lg:flex-row lg:overflow-hidden">
           <section aria-label="Current task" className="flex flex-1 flex-col p-6 lg:overflow-y-auto lg:p-10">
-            <div className="mx-auto w-full max-w-lg lg:my-auto">
+            <div className="w-full max-w-2xl">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
                 <span className="flex items-center gap-1.5"><type.icon className="size-3.5" />{type.label}</span>
                 {task.dueAt && <span className={cn('tabular-nums', task.dueAt < Date.now() && 'text-destructive')}>{task.dueAt < Date.now() ? 'Was due ' : 'Due '}{dueLabel(task.dueAt).replace(/^(Today|Tomorrow|Yesterday)/, w => w.toLowerCase())}</span>}

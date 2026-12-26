@@ -19,7 +19,7 @@ import { lookUp, NEEDS, needText, SLEEP, USES, type Need, type NeedKey, type Nee
 import { asked, askForError, trip } from '../web/src/features/needs/ask'
 import { FakeCloudflare } from './cloud-fake.ts'
 
-const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: res.status, body: await res.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }); return { status: res.status, body: await res.json() as any } }
 const states = async () => (await req('GET', '/connections/needs')).body as NeedStates
 const cloudflare = new FakeCloudflare()
 beforeAll(async () => { seed(); await cloudflare.start(); useFakeCloudflare(cloudflare.url); Object.assign(timing, { retry: 1, look: 1, looks: 3, push: 10, request: 2_000 }) })
@@ -45,7 +45,8 @@ describe('the words', () => {
     expect(lookUp('website_chat')!.title).toBe('Your website chat needs Cloudflare')
     expect(needText('booking_links')).toBe('Booking links need Cloudflare. Connect Cloudflare in Settings first')
     expect(needText('google')).toBe('Connect Google in Settings first')
-    expect(needText('teammates')).toBe('Signing in from another computer needs the whole CRM online, which is not there yet')
+    expect(needText('always')).toBe('Working while this computer is off needs the CRM online. Run it online in Settings first')
+    expect(needText('teammates')).toBe('Signing in from another computer needs a way in from other computers. Run it online in Settings first')
     expect(lookUp('fax')).toBeNull()
     expect(lookUp(undefined)).toBeNull()
   })
@@ -53,7 +54,7 @@ describe('the words', () => {
 
 describe('what is there', () => {
   it('starts with a calendar and nothing else, and hears of it when something changes', async () => {
-    expect(await states()).toEqual({ ai: 'off', google: 'off', cloud: 'off', phone: 'off', us_texts: 'off', supabase: 'off', github: 'off', online: 'off', calendar: 'on', google_calendar: 'off', business_name: 'off', address: 'off', your_name: 'off', your_email: 'off', your_phone: 'off', website: 'off' })
+    expect(await states()).toEqual({ ai: 'off', google: 'off', cloud: 'off', vercel: 'off', phone: 'off', us_texts: 'off', supabase: 'off', github: 'off', online: 'off', way_in: 'off', calendar: 'on', google_calendar: 'off', business_name: 'off', address: 'off', your_name: 'off', your_email: 'off', your_phone: 'off', website: 'off' })
     const heard: string[] = [], stop = onChanged(topics => { heard.push(...topics) })
     setAccount({ businessName: 'Acme' })
     await vi.waitFor(() => expect(heard).toContain('needs'))
@@ -121,9 +122,9 @@ describe('Ask AI', () => {
   it('knows what is missing, why, what it costs and where to go, and no agent gets to say it to a customer', async () => {
     const tool = getTool('check_setup'), said = await tool.run(parseArgs(tool, {}))
     expect(tool.ownerOnly).toBe(true)
-    expect(said).toContain(`Cloudflare: not connected. ${NEEDS.cloud.adds} ${NEEDS.cloud.why} Costs: Free.`)
+    expect(said).toContain(`Cloudflare: not connected. ${NEEDS.cloud.adds} ${NEEDS.cloud.why} Costs: Free to start.`)
     expect(said).toContain('[Connect Cloudflare](/settings/connections#cloud)')
-    expect(said).toContain('the whole CRM online: not possible yet')
+    expect(said).toContain('the CRM online: not connected. Everything going on')
     expect(lookAt('/settings/connections').text).toContain(NEEDS.cloud.why)
   })
 })

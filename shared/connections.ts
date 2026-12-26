@@ -1,6 +1,6 @@
 import { AI_CARDS } from './models.ts'
 
-type Entry = { key: string; name: string; /** What it gives you, in one line. */ gives: string; costs: string; /** Other words people search for. */ words: string; /** Folded away until it is connected. */ more?: boolean }
+type Entry = { key: string; name: string; /** What it gives you, in one line. */ gives: string; costs: string; /** Other words people search for. */ words: string; /** A small word next to the name. */ mark?: string; /** Folded away until it is connected. */ more?: boolean }
 /**
  * Everything the CRM can be connected to, by what a person wants it for, and the only place that says what each one gives and
  * costs. Settings, the first-time setup, Home and the search all show this list. The keys are in links that are already out there.
@@ -8,15 +8,17 @@ type Entry = { key: string; name: string; /** What it gives you, in one line. */
 const LIST = [
   { key: 'ai', name: 'AI models', about: 'Writes, answers and runs your agents. One is enough.', cards: AI_CARDS },
   { key: 'email', name: 'Email and calendar', about: 'Your inbox and your meetings in here.', cards: [
-    { key: 'google', name: 'Google', gives: 'Gmail and Google Calendar, with all your inboxes.', costs: 'Free', words: 'email gmail calendar mailbox inbox workspace' },
+    { key: 'google', name: 'Google', gives: 'Gmail and Google Workspace, with email and calendar.', costs: 'Free', words: 'email gmail calendar mailbox inbox workspace two-way sync' },
   ] },
   { key: 'texts', name: 'Texts and calls', about: 'A phone number of your own.', cards: [
     { key: 'phone', name: 'Twilio', gives: 'Texts, calls and voicemail, on one number or many.', costs: 'About $1.15 a month, plus use', words: 'phone sms texts calls voicemail numbers' },
   ] },
-  { key: 'website', name: 'Website and booking links', about: 'The part other people see.', cards: [
-    { key: 'cloud', name: 'Cloudflare', gives: 'Booking links, website chat and who opened your email.', costs: 'Free', words: 'public page booking links website chat domain opens clicks tracking unsubscribe' },
+  { key: 'website', name: 'Hosting', about: 'Booking links, and your whole CRM online if you like.', cards: [
+    { key: 'cloud', name: 'Cloudflare', gives: 'Booking links and website chat, or your whole CRM.', costs: 'Free to start', mark: 'Recommended', words: 'hosting host online server public page website booking links website chat domain opens clicks tracking unsubscribe' },
+    { key: 'vercel', name: 'Vercel', gives: 'Your whole CRM online, with its data in your Supabase.', costs: 'From $32 a month', words: 'hosting host online server domain deploy' },
   ] },
-  { key: 'data', name: 'Data and backup', about: 'Optional. Everything is already saved on this computer.', cards: [
+  // Where the data is stands under it on the page, because that changes (features/settings/data-place.tsx).
+  { key: 'data', name: 'Data and backup', about: 'Your data is on this computer.', cards: [
     { key: 'supabase', name: 'Supabase', gives: 'A second copy online, shared by all your computers.', costs: 'The free plan is enough to start', words: 'database data backup sync copy second computer' },
   ] },
   { key: 'knowledge', name: 'Knowledge for AI', about: 'Only for code. Notes, links and files need no connection.', cards: [
@@ -31,6 +33,8 @@ export const TOPICS: readonly Topic[] = LIST
 export const CARDS = TOPICS.flatMap(t => t.cards)
 export const CONNECTIONS = CARDS.map(c => c.key)
 export const cardLink = (key: ConnectionKey) => `/settings/connections#${key}`
+/** Where everybody connects their own email and calendar. The card of Google only has what is there once for the whole business. */
+export const MY_ACCOUNT = '/settings/profile#connections'
 
 /** What solves something. Without `url` it is solved inside the card. */
 export type Fix = { label: string; url?: string; /** Sign this Google account in again. */ account?: { id: string; email: string } }
@@ -40,6 +44,8 @@ export type ConnectionCard = {
   state: 'off' | 'started' | 'busy' | 'on'
   /** What it is connected to, or what is left to do. */
   detail: string
+  /** It is connected, and this is still missing before one can use it. */
+  next?: { label: string; url: string }
   /** What it costs the way it is used now. Null: what is said about it in general. */
   costs: string | null
   /** What is not working right now, in plain words. */

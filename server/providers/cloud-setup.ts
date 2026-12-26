@@ -6,7 +6,8 @@ import { TABLES } from '../../cloud/store.ts'
 import { AppError } from '../lib/errors.ts'
 
 const API = 'https://api.cloudflare.com/client/v4'
-const PERMISSIONS = [{ key: 'workers_scripts', type: 'edit' }, { key: 'd1', type: 'edit' }, { key: 'account_settings', type: 'read' }]
+/** The last one is for picking an own domain that is there already. A token without it does everything else. */
+const PERMISSIONS = [{ key: 'workers_scripts', type: 'edit' }, { key: 'd1', type: 'edit' }, { key: 'account_settings', type: 'read' }, { key: 'zone', type: 'read' }]
 /** Cloudflare's own page for a new token, with the name and the permissions filled in. */
 export const TOKEN_URL = `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent(JSON.stringify(PERMISSIONS))}&accountId=*&zoneId=all&name=${encodeURIComponent('Homou')}`
 /** Marks what belongs to the CRM, so nothing else in the account is ever touched. */
@@ -14,7 +15,7 @@ const TAG = 'crm-public-page'
 /** The first word of the address people see. The next one is only used when something else in the account already has it. */
 const NAMES = ['go', 'page', 'crm-page', 'crm-public-page']
 
-export const timing = { retry: 500, request: 30_000, look: 2_000, looks: 30, push: 1_500 }
+export const timing = { retry: 500, request: 30_000, /** For whole programs. */ upload: 300_000, look: 2_000, looks: 30, push: 1_500 }
 let rewrite = (url: string) => url
 /** Tests only: sends everything for Cloudflare and for the public page to a stand-in on this computer. */
 export function useFakeCloudflare(base: string) {
@@ -23,30 +24,39 @@ export function useFakeCloudflare(base: string) {
 }
 
 type Kind = 'token' | 'permission' | 'offline' | 'gone' | 'email' | 'busy' | 'refused'
-const WORDS: Record<Exclude<Kind, 'refused'>, string> = {
+const WORDS: Record<Kind, string> = {
   token: 'Cloudflare does not accept this token. Copy the whole token again, or make a new one.',
   permission: 'This token is missing a permission. Make a new one from the link, and leave the permissions the way they are.',
   offline: 'Could not reach Cloudflare. Check your internet connection and try again.',
-  gone: 'Cloudflare cannot find that any more.',
+  gone: 'Cloudflare cannot find that any more. Try again. If it says so once more, disconnect Cloudflare under Connections and connect it again.',
   email: 'Cloudflare wants you to confirm your email address first. Open the email they sent you, click the link in it, then connect again.',
   busy: 'Cloudflare is busy. Wait a minute and try again.',
+  refused: 'Cloudflare did not take this. Try again in a few minutes. If it says so once more, the details are in the server log.',
 }
+const FULL = 'Your Cloudflare account has reached a limit of its plan. Delete what you do not need under "Workers & Pages" there, or choose a bigger plan, then try again.'
 export class CloudflareError extends AppError {
   kind: Kind
-  constructor(kind: Kind, said?: string) {
-    super(kind === 'refused' ? `Cloudflare said: ${said || 'no reason given'}` : kind === 'permission' && said ? WORDS.permission.replace('a permission', `the permission ${said}`) : WORDS[kind], { status: 502, code: `cloudflare_${kind}` })
+  /** Cloudflare's own number for it. */
+  number: number
+  /** Its own words, which are for programmers. */
+  said: string
+  constructor(kind: Kind, said = '', number = 0) {
+    super(kind === 'refused' && /exceeded|reached.*limit/i.test(said) ? FULL : kind === 'permission' && said ? WORDS.permission.replace('a permission', `the permission ${said}`) : WORDS[kind], { status: 502, code: `cloudflare_${kind}` })
     this.kind = kind
+    this.number = number
+    this.said = said
   }
 }
 
 /** What a request needs, by its name on the page where the token is made. */
 const rightFor = (path: string) => (path.includes('/d1/') ? 'D1 (Edit)' : path.includes('/workers/') ? 'Workers Scripts (Edit)' : 'Account Settings (Read)')
 export async function cloudflare<T>(token: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  const form = body instanceof FormData
   for (let attempt = 0; ; attempt++) {
     const again = method === 'GET' && attempt < 2
     let res: Response
     try {
-      res = await fetch(rewrite(`${API}${path}`), { method, headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timing.request) })
+      res = await fetch(rewrite(`${API}${path}`), { method, headers: { authorization: `Bearer ${token}`, ...(body && !form ? { 'content-type': 'application/json' } : {}) }, body: form ? body : body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(form ? timing.upload : timing.request) })
     } catch {
       if (again) { await sleep(timing.retry * 2 ** attempt); continue }
       throw new CloudflareError('offline')
@@ -59,10 +69,11 @@ export async function cloudflare<T>(token: string, method: 'GET' | 'POST' | 'PUT
     if (code === 10034 || /verif\w* (your |an? )?email|verified email/i.test(message)) throw new CloudflareError('email')
     // The list of accounts is the first thing asked for, and every working token may read it.
     if (res.status === 401 || res.status === 403 || [1000, 6003, 6111, 9106, 9109, 10000].includes(code)) throw path.startsWith('/accounts?') ? new CloudflareError('token') : new CloudflareError('permission', rightFor(path))
-    throw new CloudflareError(res.status === 404 ? 'gone' : res.status === 429 ? 'busy' : 'refused', message.slice(0, 200))
+    if (res.status !== 404) console.error('[cloudflare]', method, path, res.status, code, message)
+    throw new CloudflareError(res.status === 404 ? 'gone' : res.status === 429 ? 'busy' : 'refused', message.slice(0, 200), code)
   }
 }
-const orNull = <T>(job: Promise<T>) => job.catch(err => { if (err instanceof CloudflareError && err.kind === 'gone') return null; throw err })
+export const orNull = <T>(job: Promise<T>) => job.catch(err => { if (err instanceof CloudflareError && err.kind === 'gone') return null; throw err })
 
 export type Place = { accountId: string; accountName: string; workerId: string; workerName: string; databaseId: string; url: string }
 export type Keys = { /** Signs counted links. Never changes, because emails that are out already carry the signatures. */ signKey: string; syncKey: string }
@@ -78,7 +89,7 @@ export async function findAccount(token: string, wanted?: string): Promise<Accou
 }
 
 /** The account's own part of the address. Cloudflare hands each name out only once in the world. */
-async function subdomain(token: string, accountId: string, wish: string) {
+export async function subdomain(token: string, accountId: string, wish: string) {
   const path = `/accounts/${accountId}/workers/subdomain`
   // An account without one is answered with an error, and which one is not written down anywhere.
   const have = await cloudflare<{ subdomain?: string } | null>(token, 'GET', path).catch(err => { if (err instanceof CloudflareError && (err.kind === 'gone' || err.kind === 'refused')) return null; throw err })

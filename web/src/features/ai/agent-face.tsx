@@ -62,8 +62,8 @@ export function AgentFace({ look, mood = 'awake', light, className }: { look: Ag
 /** The robot as it is right now. */
 export const AgentNow = ({ agent, className }: { agent: AgentView; className?: string }) => <AgentFace look={agent.look} mood={moodOf(agent)} light={stateOf(agent) === 'on'} className={className} />
 export const moodOf = (a: AgentView): Mood => (a.working ? 'working' : stateOf(a) === 'off' || stateOf(a) === 'rest' ? 'asleep' : 'awake')
-/** Next to a name or a word, where an icon would be. One that is gone gets a plain robot. */
+/** Next to a name or a word, where an icon would be. One that is gone, or that you may not look at, gets a plain robot. */
 export function AgentMark({ id, className }: { id: string | null | undefined; className?: string }) {
-  const { data } = useAgents(), look = data?.find(a => a.id === id)?.look
-  return <span className={cn('inline-grid size-4 shrink-0 place-items-center', className)}>{look ? <Drawing look={look} mood="awake" bare /> : data && <Bot className="size-full" />}</span>
+  const { data, isLoading } = useAgents(), look = data?.find(a => a.id === id)?.look
+  return <span className={cn('inline-grid size-4 shrink-0 place-items-center', className)}>{look ? <Drawing look={look} mood="awake" bare /> : !isLoading && <Bot className="size-full" />}</span>
 }

@@ -1,17 +1,28 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { like } from 'drizzle-orm'
-import { db, settings } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { and, eq, gte, isNotNull, lt, ne } from 'drizzle-orm'
+import { isOwn } from '../../shared/campaigns.ts'
+import { MY_ACCOUNT } from '../../shared/connections.ts'
+import { FIRST_ID } from '../../shared/team.ts'
+import { db, mailboxes, settings } from '../db/index.ts'
+import { teamAddress } from '../lib/address.ts'
+import { changed, currentActor, runAs } from '../lib/bus.ts'
 import { AppError, notConnected } from '../lib/errors.ts'
 import { PORT } from '../lib/paths.ts'
-import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
+import { getSetting, removeSetting, setQuietly, setSecret, setSetting } from '../lib/settings.ts'
 import { notify } from '../services/activity.ts'
+import { alone, memberOf } from '../services/members.ts'
+import { fingerprint } from '../services/sign-in.ts'
 import type { GoogleAppView, SignInView } from '../../shared/views.ts'
 
 /** Where Google sends the browser back to. The owner enters exactly this in their Google app. */
 export const REDIRECT_URI = `http://localhost:${PORT}/api/google/callback`
+/** The same for whoever opens the CRM from another computer. The owner enters this one there too, once. Null while nobody can. */
+export const teamRedirect = () => { const at = teamAddress(); return at && `${at}/api/google/callback` }
+/** Where a sign-in was begun: `door` as in lib/door.ts, and `browser`, a secret only that browser has, so nobody can have a colleague finish theirs. */
+export type Began = { door: 'home' | 'team'; browser?: string }
+export const redirectFor = (door: Began['door']) => (door === 'team' && teamRedirect()) || REDIRECT_URI
 const scope = (name: string) => `https://www.googleapis.com/auth/${name}`
 const GMAIL = scope('gmail.modify'), EVENTS = scope('calendar.events')
 /** Lets the CRM list the other calendars. Without it only the main one shows. */
@@ -36,7 +47,7 @@ export function pointAtFakeGoogle(base: string, faster: Partial<typeof timing> =
   Object.assign(timing, { minuteMs: 0 }, faster)
 }
 
-export type ProblemCode = 'denied' | 'admin' | 'internal' | 'personal' | 'address' | 'browser' | 'expired' | 'unticked' | 'wrong_secret' | 'wrong_account' | 'gmail_off' | 'calendar_off' | 'sign_in' | 'offline' | 'busy' | 'failed'
+export type ProblemCode = 'denied' | 'admin' | 'internal' | 'personal' | 'address' | 'browser' | 'expired' | 'unticked' | 'wrong_secret' | 'wrong_account' | 'gmail_off' | 'calendar_off' | 'sign_in' | 'offline' | 'busy' | 'failed' | 'taken' | 'elsewhere'
 /** Google's own names for why it does not let someone in. */
 const REFUSALS: Record<string, ProblemCode> = {
   access_denied: 'denied', admin_policy_enforced: 'admin', access_not_configured: 'admin', org_internal: 'internal', client_user_mismatch: 'personal', redirect_uri_mismatch: 'address', disallowed_useragent: 'browser',
@@ -57,6 +68,12 @@ export type GoogleState = {
   problem: ProblemCode | null
   syncMail: boolean
   newContactsFromMail: boolean
+  /** Just connected, and nobody has said yet whose emails come in. Until then only those of people who are here. */
+  asksWhose: boolean
+  /** When the answer was everybody. What strangers wrote between connecting and that is older mail. */
+  answeredAt: number
+  /** It stood with the inboxes of the business before its calendar was switched on or it became the main one. */
+  shared: boolean
   /** Its calendar counts too. */
   syncCalendar: boolean
   /** These two are kept with the main one, and count for every account. */
@@ -76,11 +93,11 @@ export type GoogleState = {
   calendarToken: string | null
   calendarReadAt: number
   /** Appointment changes Google has not been told about yet. Google does not email the guests about a `quiet` one, and does about a `tell` one, whatever is set. `calendar`: the google_calendars row a deleted event was in. */
-  outbox: { key: string; id: string; deletedEventId?: string; calendar?: string; quiet?: boolean; tell?: boolean }[]
+  outbox: { key: string; id: string; deletedEventId?: string; calendar?: string; quiet?: boolean; tell?: boolean; /** It happens somewhere else now, whatever Google has. */ place?: boolean }[]
 }
 const CLEAN: GoogleState = {
   signedWith: null, endsAt: null, scopes: [], email: null, ownAddresses: [], connectedAt: 0, problem: null,
-  syncMail: true, newContactsFromMail: false, syncCalendar: true, signatureFromCrm: true, inviteGuests: false,
+  syncMail: true, newContactsFromMail: false, asksWhose: false, answeredAt: 0, shared: false, syncCalendar: true, signatureFromCrm: true, inviteGuests: false,
   historyId: null, mailCheckedAt: 0, historyDoneTo: [0, ''], imported: null, unreadIds: [], toUnread: [], calendarToken: null, calendarReadAt: 0, outbox: [],
 }
 
@@ -91,11 +108,14 @@ export const inAccount = <T>(id: string, fn: () => T): T => account.run(id, fn)
 export const currentAccount = () => account.getStore() ?? MAIN
 const mine = (name: string) => (currentAccount() === MAIN ? name : `${name}:${currentAccount()}`)
 /** Every connected account, the main one first. */
-export const accountIds = (): string[] => db.select({ key: settings.key }).from(settings).where(like(settings.key, 'google_tokens%')).all()
+export const accountIds = (): string[] => db.select({ key: settings.key }).from(settings).where(and(gte(settings.key, 'google_tokens'), lt(settings.key, 'google_tokent'))).all()
   .map(row => row.key.split(':')[1] ?? MAIN).sort((a, b) => Number(b === MAIN) - Number(a === MAIN))
 
 export const state = (): GoogleState => ({ ...CLEAN, ...(currentAccount() !== MAIN && { syncCalendar: false }), ...getSetting<Partial<GoogleState>>(mine('google')) })
+/** How far it has read. Saved several times a minute. */
+const PLACE: (keyof GoogleState)[] = ['historyId', 'mailCheckedAt', 'calendarToken', 'calendarReadAt', 'unreadIds', 'toUnread']
 export function patchState(patch: Partial<GoogleState>) {
+  if ((Object.keys(patch) as (keyof GoogleState)[]).every(k => PLACE.includes(k))) return setQuietly(mine('google'), { ...state(), ...patch })
   setSetting(mine('google'), { ...state(), ...patch })
   changed('google', 'mailboxes')
 }
@@ -103,9 +123,11 @@ export function patchState(patch: Partial<GoogleState>) {
 type Tokens = { refreshToken: string; accessToken: string; expiresAt: number }
 const tokens = () => getSetting<Tokens>(mine('google_tokens'))
 export const isConnected = () => tokens() != null
+/** Mailboxes that belong to a teammate and not to the first person. They are never the main one. */
+export const teammates = () => new Set(db.select({ id: mailboxes.id }).from(mailboxes).where(and(isNotNull(mailboxes.memberId), ne(mailboxes.memberId, FIRST_ID))).all().map(m => m.id))
 /** The account everyday email goes out from: the one that was chosen, or else the first. */
 export function mainAccount(): string {
-  const ids = accountIds(), chosen = getSetting<string>('main_account')
+  const others = teammates(), ids = accountIds().filter(id => !others.has(id)), chosen = getSetting<string>('main_account')
   if (chosen && ids.includes(chosen)) return chosen
   return ids.includes(MAIN) || !ids.length ? MAIN : ids.reduce((a, b) => (inAccount(b, state).connectedAt < inAccount(a, state).connectedAt ? b : a))
 }
@@ -118,7 +140,7 @@ export const calendarAccounts = () => accountIds().filter(id => inAccount(id, us
 // ---- The Google app ----
 
 /** Made by the owner at Google, once, for every account. `personal`: it only lets in the account that made it. The rest is what is known to be right at Google. */
-type SavedApp = { clientId: string; personal?: boolean; address?: boolean; apis?: boolean; published?: boolean }
+type SavedApp = { clientId: string; personal?: boolean; address?: boolean; /** The address for other computers that Google knows. */ team?: string; apis?: boolean; published?: boolean }
 type App = SavedApp & { secret: string | null }
 const APP = 'google_app', APP_SECRET = 'google_app_secret', OLD_APPS = 'google_old_apps', FIRST_SECRET = 'google_secret'
 /** Older copies of the CRM had one app for the main account, which was personal, and another one for the mailboxes. */
@@ -148,16 +170,20 @@ function forgetOldApps() {
   if (getSetting(FIRST_SECRET) != null && !used.has(firstId())) removeSetting(FIRST_SECRET)
 }
 
-export function appView(): GoogleAppView {
-  const app = googleApp()
+/** For the owner: the second address, and whether Google knows it. */
+export const teamUri = () => { const url = teamRedirect(); return !url ? null : { url, works: getSetting<SavedApp>(APP)?.team === url } }
+/** The owner says that they added it at Google. Nobody can ask Google for that. */
+export const addressAdded = () => { const team = teamRedirect(); if (team) noteApp({ team }) }
+export function appView(door: Began['door'] = 'home'): GoogleAppView {
+  const app = googleApp(), redirectUri = redirectFor(door), there = redirectUri === REDIRECT_URI ? app?.address : app?.team === redirectUri || (app?.address === undefined ? undefined : false)
   return {
-    ready: !!app?.secret, clientId: app?.clientId ?? null, personal: !!app?.personal, redirectUri: REDIRECT_URI,
-    done: { app: !!app?.secret, address: app?.address ?? null, apis: app?.apis ?? null, published: app?.published ?? null },
+    ready: !!app?.secret, clientId: app?.clientId ?? null, personal: !!app?.personal, redirectUri,
+    done: { app: !!app?.secret, address: there ?? null, apis: app?.apis ?? null, published: app?.published ?? null },
   }
 }
 type AppFile = { web?: AppFile; installed?: AppFile; client_id?: string; client_secret?: string; project_id?: string; redirect_uris?: string[] }
 /** Keeps the app once Google knows it. `pasted` is the downloaded file, or whatever was copied from Google's page. */
-export async function saveApp(input: { pasted?: string; clientId?: string; clientSecret?: string; personal?: boolean }): Promise<GoogleAppView> {
+export async function saveApp(input: { pasted?: string; clientId?: string; clientSecret?: string; personal?: boolean }, door?: Began['door']): Promise<GoogleAppView> {
   const all = [input.pasted ?? '', ...[input.clientId, input.clientSecret].map(v => v?.replace(/\s/g, '') ?? '')].join(' '), clientId = /\d+-\w+\.apps\.googleusercontent\.com/.exec(all)?.[0], secret = /GOCSPX-[\w-]*/.exec(all)?.[0]
   let file: AppFile | undefined
   try { const json: AppFile = JSON.parse(input.pasted ?? ''); file = json.web ?? json.installed } catch { /* not the file */ }
@@ -169,13 +195,14 @@ export async function saveApp(input: { pasted?: string; clientId?: string; clien
   const before = googleApp(), same = before?.clientId === clientId
   // Accounts that signed in with the one before go on with it until they sign in again.
   if (before && !same && before.secret && getSetting(APP)) setSecret(OLD_APPS, { ...getSetting<Record<string, string>>(OLD_APPS), [before.clientId]: before.secret })
+  const team = file?.redirect_uris?.find(u => u === teamRedirect())
   const personal = input.personal ?? (/^personal-mode-app/.test(file?.project_id ?? '') || (same && before.personal))
-  setSetting(APP, { ...(same && getSetting<SavedApp>(APP)), clientId, personal: personal || undefined, ...(file && { address: !!file.redirect_uris?.some(u => u === REDIRECT_URI || u === 'http://localhost') }) } satisfies SavedApp)
+  setSetting(APP, { ...(same && getSetting<SavedApp>(APP)), clientId, personal: personal || undefined, ...(file && { address: !!file.redirect_uris?.some(u => u === REDIRECT_URI || u === 'http://localhost') }), ...(team && { team }) } satisfies SavedApp)
   setSecret(APP_SECRET, secret)
   forgetOldApps()
   for (const id of accountIds()) inAccount(id, () => { if (state().problem === 'wrong_secret') patchState({ problem: null }) })
   changed('google', 'mailboxes')
-  return appView()
+  return appView(door)
 }
 /** Google answers a sign-in that cannot work differently when it does not know the app. Without internet that comes out at the first real one. */
 async function tryApp(client_id: string, client_secret: string) {
@@ -229,8 +256,15 @@ export function needsOwner(code: ProblemCode) {
   patchState({ problem: code, ...(aWeek && { endsAt: Date.now() }) })
   if (known) return
   if (code === 'wrong_secret') notify('Google needs a new secret from you', { body: 'Email and calendar are paused until then.', link: '/settings/connections#google' })
-  else if (code === 'sign_in') notify(`${email} needs you to sign in again`, { group: 'sign_in', who: email ?? '', body: usesCalendar() ? 'Its email and calendar are paused until you do.' : 'Its email is paused until you do.', link: currentAccount() === mainAccount() ? '/settings/connections#google' : '/workflows?tab=mailboxes' })
+  else if (code === 'sign_in') notify(`${email} needs you to sign in again`, { group: 'sign_in', who: email ?? '', body: usesCalendar() ? 'Its email and calendar are paused until you do.' : 'Its email is paused until you do.', ...toPerson(), link: standsAt() })
 }
+const whoseIs = (id: string) => db.select({ id: mailboxes.memberId }).from(mailboxes).where(eq(mailboxes.id, id)).get()?.id ?? null
+/** Whose mailbox the current one is hears of it. The team's is for whoever looks after the team. */
+export const toPerson = (id = currentAccount()) => { const whose = whoseIs(id); return whose ? { to: [whose] } : {} }
+/** Whether it stands under somebody's My profile, and not with the inboxes of the business. */
+export const isSomebodys = (id = currentAccount()) => { const memberId = whoseIs(id); return isOwn({ memberId, main: id === mainAccount(), syncCalendar: inAccount(id, usesCalendar), shared: inAccount(id, state).shared }, { id: memberId ?? FIRST_ID, alone: alone() }) }
+/** Where the current one is signed in again. Not every admin can open Connections, but the mailboxes. */
+const standsAt = () => (isSomebodys() ? MY_ACCOUNT : `/workflows?tab=mailboxes&box=${currentAccount()}`)
 
 const refreshing = new Map<string, Promise<string>>()
 async function refresh(old: Tokens) {
@@ -270,7 +304,7 @@ async function explain(res: Response, url: string) {
   return new GoogleError(code, message, res.status)
 }
 
-type CallOptions = { method?: string; body?: unknown; raw?: { type: string; data: Buffer }; timeoutMs?: number; token?: string; once?: boolean }
+type CallOptions = { method?: string; body?: unknown; raw?: { type: string; parts: Buffer[] }; timeoutMs?: number; token?: string; once?: boolean }
 /** One Google request. Waits out rate limits and hiccups, except that `once` never repeats a request Google may already have acted on. */
 export async function call<T = any>(url: string, { method = 'GET', body, raw, timeoutMs = timing.requestMs, token, once }: CallOptions = {}): Promise<T> {
   let rejected: string | undefined
@@ -281,7 +315,7 @@ export async function call<T = any>(url: string, { method = 'GET', body, raw, ti
       const res = await fetch(url, {
         method, signal: AbortSignal.timeout(timeoutMs),
         headers: { authorization: `Bearer ${bearer}`, ...(raw ? { 'content-type': raw.type } : body === undefined ? {} : { 'content-type': 'application/json' }) },
-        body: raw ? new Uint8Array(raw.data) : body === undefined ? undefined : JSON.stringify(body),
+        body: raw ? new Blob(raw.parts as Uint8Array<ArrayBuffer>[]) : body === undefined ? undefined : JSON.stringify(body),
       })
       if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T
       if (res.status === 401 && !token && !rejected) { rejected = bearer; continue }
@@ -300,31 +334,35 @@ export async function call<T = any>(url: string, { method = 'GET', body, raw, ti
   }
 }
 
-type Attempt = { app: App; verifier: string; until: number; done: (t: TokenAnswer, app: App) => Promise<string | SignInView>; failed: (why: ProblemCode) => string | SignInView }
+type Attempt = { app: App; verifier: string; until: number; /** Whoever began it. It goes on in their name. */ by: string | null; redirectUri: string; browser: string | null; done: (t: TokenAnswer, app: App) => Promise<string | SignInView>; failed: (why: ProblemCode) => string | SignInView }
 const attempts = new Map<string, Attempt>()
 /** The Google page to open for signing in. `done` and `failed` run when Google sends the browser back, and return the page to go to, or how it went. */
-export function signInLink({ scopes, hint, prompt = 'consent', done, failed }: Pick<Attempt, 'done' | 'failed'> & { scopes: string[]; hint?: string | null; prompt?: string }) {
+export function signInLink({ scopes, hint, prompt = 'consent', began = { door: 'home' }, done, failed }: Pick<Attempt, 'done' | 'failed'> & { scopes: string[]; hint?: string | null; prompt?: string; began?: Began }) {
   const app = googleApp()
   if (!app?.secret) throw new AppError('Set up Google in Settings first', { status: 409, code: 'not_connected', data: 'google' })
-  const id = randomBytes(24).toString('base64url'), verifier = randomBytes(48).toString('base64url')
+  const id = randomBytes(24).toString('base64url'), verifier = randomBytes(48).toString('base64url'), redirectUri = redirectFor(began.door)
   for (const [key, a] of attempts) if (a.until < Date.now()) attempts.delete(key)
-  attempts.set(id, { app, done, failed, verifier, until: Date.now() + 15 * 60_000 })
+  attempts.set(id, { app, done, failed, verifier, until: Date.now() + 15 * 60_000, by: currentActor().by, redirectUri, browser: began.browser ? fingerprint(began.browser) : null })
   return `${urls.signIn}?${new URLSearchParams({
-    client_id: app.clientId, redirect_uri: REDIRECT_URI, response_type: 'code', scope: scopes.join(' '), access_type: 'offline', prompt, state: id,
+    client_id: app.clientId, redirect_uri: redirectUri, response_type: 'code', scope: scopes.join(' '), access_type: 'offline', prompt, state: id,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', ...(hint && { login_hint: hint }),
   })}`
 }
-/** Google sends the browser back here, whatever the sign-in was for. A link works only once. */
-export async function finishSignIn(query: { code?: string; state?: string; error?: string }): Promise<string | SignInView> {
+/** Google sends the browser back here, whatever the sign-in was for. A link works only once. `browser`: the secret this browser was given at the start. */
+export async function finishSignIn(query: { code?: string; state?: string; error?: string }, browser?: string): Promise<string | SignInView> {
   const attempt = attempts.get(query.state ?? '')
   attempts.delete(query.state ?? '')
   if (!attempt) return { state: 'failed', account: null, email: null, why: 'expired' }
   try {
-    if (attempt.until < Date.now()) throw new GoogleError('expired', 'Too late')
+    if (attempt.until < Date.now() || (attempt.by && memberOf(attempt.by)?.status !== 'active')) throw new GoogleError('expired', 'Too late')
+    // Somebody was sent the link of a colleague. Their mailbox would end up with that one.
+    if (attempt.browser && attempt.browser !== fingerprint(browser ?? '')) throw new GoogleError('elsewhere', 'Another browser')
     if (query.error) throw new GoogleError(REFUSALS[query.error] ?? 'failed', query.error)
-    const answer = await askForToken(attempt.app, { grant_type: 'authorization_code', code: query.code ?? '', redirect_uri: REDIRECT_URI, code_verifier: attempt.verifier })
+    const answer = await askForToken(attempt.app, { grant_type: 'authorization_code', code: query.code ?? '', redirect_uri: attempt.redirectUri, code_verifier: attempt.verifier })
       .catch(err => { throw err.code === 'sign_in' ? new GoogleError('expired', err.message) : err })
-    return await attempt.done(answer, attempt.app)
+    const went = await runAs({ actor: 'me', by: attempt.by, depth: 0 }, () => attempt.done(answer, attempt.app))
+    noteApp(attempt.redirectUri === REDIRECT_URI ? { address: true } : { team: attempt.redirectUri })
+    return went
   } catch (err) {
     const code = err instanceof GoogleError ? err.code : 'failed'
     if (!(err instanceof GoogleError)) console.error('[google sign-in]', err)
@@ -343,18 +381,19 @@ type SignIn = {
   email?: string
   /** Ask for its calendar too. */
   calendar?: boolean
-  /** Which account an address is, new or not. */
-  slotFor: (email: string) => string
+  began?: Began
+  /** Which account an address is, new or not. Null: it belongs to somebody else here. */
+  slotFor: (email: string) => string | null
   /** Runs in that account. */
   connected: (id: string, news: { isNew: boolean; newCalendar: boolean }) => void
 }
 /** The Google page where an account signs in. */
-export function startSignIn({ tag, account: again, email: wanted, slotFor, connected, ...input }: SignIn) {
+export function startSignIn({ tag, account: again, email: wanted, began, slotFor, connected, ...input }: SignIn) {
   const known = again ?? accountIds().find(id => inAccount(id, state).email === wanted), before = known ? inAccount(known, state) : null, calendar = input.calendar || !!before?.syncCalendar
   const note = (view: SignInView) => { signIns.set(tag, view); if (signIns.size > 200) signIns.delete(signIns.keys().next().value!); changed('google'); return view }
   const hint = before?.email ?? wanted, expected = again && hint
   return signInLink({
-    scopes: scopesFor(calendar), hint, prompt: hint ? 'consent' : 'consent select_account',
+    scopes: scopesFor(calendar), hint, began, prompt: hint ? 'consent' : 'consent select_account',
     failed: why => {
       if (why === 'gmail_off' || why === 'calendar_off') noteApp({ apis: false })
       return note({ state: 'failed', account: again ?? null, email: hint ?? null, why })
@@ -363,6 +402,7 @@ export function startSignIn({ tag, account: again, email: wanted, slotFor, conne
       const { emailAddress } = await call<{ emailAddress: string }>(`${urls.gmail}/profile`, { token: t.access_token }), email = emailAddress.toLowerCase()
       if (expected && email !== expected) throw new GoogleError('wrong_account', email)
       const id = again ?? slotFor(email)
+      if (!id) throw new GoogleError('taken', email)
       return inAccount(id, async () => {
         const had = usesCalendar(), isNew = await keepAccount(t, app, calendar)
         connected(id, { isNew, newCalendar: !had && usesCalendar() })
@@ -378,7 +418,7 @@ async function keepAccount(t: TokenAnswer, app: App, calendar: boolean) {
   const token = t.access_token
   const profile = await call<{ emailAddress: string; historyId: string }>(`${urls.gmail}/profile`, { token })
   if (calendar) await call(`${urls.calendar}?maxResults=1`, { token })
-  const email = profile.emailAddress.toLowerCase(), isNew = !isConnected(), { problem } = state()
+  const email = profile.emailAddress.toLowerCase(), isNew = !isConnected(), { problem, email: before } = state()
   // Not only on the card, because a week from now everything that sends email would stop. Said once, until it is published.
   if (t.refresh_token_expires_in && googleApp()?.published !== false) notify('Publish your Google app', { body: `Until you do, Google signs every account out after 7 days, ${email} on ${new Date(Date.now() + t.refresh_token_expires_in * 1000).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}. Publish it, then sign in once more.`, link: '/settings/connections#google' })
   noteApp({ published: !t.refresh_token_expires_in, address: true, ...(calendar && { apis: true }) })
@@ -391,7 +431,7 @@ async function keepAccount(t: TokenAnswer, app: App, calendar: boolean) {
   setSecret(mine('google_tokens'), { refreshToken, accessToken: token, expiresAt: Date.now() + t.expires_in * 1000 })
   patchState({
     signedWith: app.clientId, signedInAt: Date.now(), endsAt: t.refresh_token_expires_in ? Date.now() + t.refresh_token_expires_in * 1000 : null, scopes: granted, email, problem: null, ownAddresses: [...new Set([email, ...(aliases?.sendAs ?? []).map(a => a.sendAsEmail.toLowerCase())])],
-    ...(calendar && { syncCalendar: true }), ...(isNew && { connectedAt: Date.now(), historyId: profile.historyId, mailCheckedAt: Date.now(), historyDoneTo: [0, ''] as GoogleState['historyDoneTo'], unreadIds: [], calendarToken: null }),
+    ...(calendar && { syncCalendar: true }), ...(isNew && email !== before && { asksWhose: true, newContactsFromMail: false }), ...(isNew && { connectedAt: Date.now(), historyId: profile.historyId, mailCheckedAt: Date.now(), historyDoneTo: [0, ''] as GoogleState['historyDoneTo'], unreadIds: [], calendarToken: null }),
   })
   forgetOldApps()
   return isNew
@@ -428,6 +468,8 @@ export function describeProblem(code: ProblemCode): { message: string; fix: 'sig
     case 'wrong_account': return { message: `That was a different account. Sign in as ${state().email}.`, fix: 'sign_in' }
     case 'gmail_off': return { message: 'Gmail is turned off in your Google project. Turn it on, wait a minute, then try again.', fix: { label: 'Turn on Gmail', url: consoleLink('apis/library/gmail.googleapis.com') } }
     case 'calendar_off': return { message: 'Google Calendar is turned off in your Google project. Turn it on, wait a minute, then try again.', fix: { label: 'Turn on Calendar', url: consoleLink('apis/library/calendar-json.googleapis.com') } }
+    case 'taken': return { message: 'That mailbox is connected here already, and belongs to somebody else.', fix: null }
+    case 'elsewhere': return { message: 'This sign-in was started in another browser. Start it again in this one.', fix: 'sign_in' }
     case 'offline': return { message: 'Could not reach Google. Check your internet. Everything catches up by itself.', fix: null }
     case 'busy': return { message: 'Google asked the CRM to slow down. It tries again by itself.', fix: null }
     case 'failed': return { message: 'Google answered with an error. The CRM tries again by itself.', fix: null }

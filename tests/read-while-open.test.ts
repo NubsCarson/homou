@@ -26,7 +26,7 @@ it('what arrives in the conversation in front of you is read, also STOP and an o
   conversation = { id: 'v1', contactId: 'c1', unread: 0, lastInboundAt: 100, lastMessageAt: 100 }
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     if (init.method === 'PATCH') { const patch = JSON.parse(String(init.body)); asked.push(patch); conversation = { ...conversation, ...patch } }
-    const json = url.endsWith('/conversation') || init.method === 'PATCH' ? conversation : url.endsWith('/contacts/c1') ? { id: 'c1', name: 'Mia Fox', firstName: 'Mia' } : []
+    const json = url.endsWith('/conversation') || init.method === 'PATCH' ? conversation : url.endsWith('/contacts/c1') ? { id: 'c1', name: 'Mia Fox', firstName: 'Mia' } : url.endsWith('/me') ? { id: 'owner', alone: true, team: [], rights: { write: true } } : []
     return new Response(JSON.stringify(json), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   root = createRoot(document.body.appendChild(document.createElement('div')))

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import type { CompanyView } from '@shared/types'
 import { useConfirm } from '@/components/app/confirm'
+import { deleteNow } from '@/features/deleted/data'
 import { api, showError } from '@/lib/api'
 import { plural } from '@/lib/format'
 import { sendingChange, withChanges } from '@/lib/on-the-way'
@@ -25,10 +26,4 @@ export function useUpdateCompany(id: string) {
     onSuccess: (company, _patch, ctx) => { ctx.answered(); qc.setQueryData(key, withChanges(company)) },
   })
 }
-export function useDeleteCompany() {
-  const confirm = useConfirm()
-  return async (c: CompanyView) => {
-    if (!(await confirm({ title: `Delete ${c.name}?`, description: `${c.contactCount ? `Its ${plural(c.contactCount, 'person stays', 'people stay')} in your contacts, without a company. ` : ''}Its own notes, tasks and files are deleted. This cannot be undone.`, action: 'Delete', destructive: true }))) return false
-    try { await api.del(`/companies/${c.id}`); toast.success(`Deleted ${c.name}`); return true } catch (err) { showError(err); return false }
-  }
-}
+export const deleteCompany = (c: CompanyView) => deleteNow([c.id], c.name, () => api.del(`/companies/${c.id}`))

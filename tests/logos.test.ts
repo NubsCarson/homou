@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createElement } from 'react'
@@ -59,7 +60,7 @@ describe('the connections are called what the tool is called', () => {
   it('has a card with a logo for each of them', () => {
     // ChatGPT is what people call it, and its logo is the one of OpenAI.
     expect(CARDS.map(c => c.name.toLowerCase().replace('chatgpt', 'openai')).sort()).toEqual(Object.values(CONNECTION_BRAND).sort())
-    const out = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(ConnectCards, { connected: Object.fromEntries(CONNECTIONS.map(k => [k, true])) as Record<ConnectionKey, boolean> })))
+    const out = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(MemoryRouter, null, createElement(ConnectCards, { connected: Object.fromEntries(CONNECTIONS.map(k => [k, true])) as Record<ConnectionKey, boolean> }))))
     expect(out.match(/<img /g)).toHaveLength(CONNECTIONS.length)
     // Links that are already out there keep working.
     for (const key of CONNECTIONS) expect(out).toContain(`href="/settings/connections#${key}"`)

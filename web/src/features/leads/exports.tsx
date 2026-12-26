@@ -2,16 +2,19 @@ import { Download, Ellipsis, FileSpreadsheet, FileUp, Trash2, UserPlus, X, Zap }
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import type { LeadExport } from '@shared/leads'
+import { FIRST_ID } from '@shared/team'
 import { brandAt, BrandTile } from '@/components/app/brand-logo'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { downloadUrl } from '@/features/files/files'
+import { useMay } from '@/features/records/assign'
 import { dayLabel, shortWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { macApp } from './app'
-import { bringIn, dealtWith, people, removeExport, useDownloads, useExports, useSites, watchDownloads } from './data'
+import { bringIn, dealtWith, people, removeExport, useAtHome, useDownloads, useExports, useSites, watchDownloads } from './data'
 
 /** Both ways to use a file. Each opens the import that is already there, with the file in it. */
 function useAdd(file: LeadExport) {
@@ -26,7 +29,7 @@ export function warnings(f: Pick<LeadExport, 'here' | 'blocked' | 'rows'>) {
 
 /** The newest file that nobody has decided about yet. */
 export function ExportBar({ file, more, onList }: { file: LeadExport; more: number; onList: () => void }) {
-  const add = useAdd(file), warn = warnings(file), { data: sites } = useSites(), from = sites?.find(s => s.name === file.site)
+  const add = useAdd(file), may = useMay(), warn = warnings(file), { data: sites } = useSites(), from = sites?.find(s => s.name === file.site)
   return (
     <section aria-label="New export" className="@container shrink-0 border-t bg-background">
       {/* Messages at the bottom right would cover the buttons. */}
@@ -40,8 +43,8 @@ export function ExportBar({ file, more, onList }: { file: LeadExport; more: numb
         <Button variant="ghost" size="icon-sm" aria-label="Not now" className="self-start text-muted-foreground @lg:hidden" onClick={() => dealtWith(file.id)}><X /></Button>
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" className="text-muted-foreground @max-lg:hidden" onClick={() => dealtWith(file.id)}>Not now</Button>
-          <Button variant="outline" size="sm" onClick={add.contacts}>Add to contacts</Button>
-          <Button size="sm" onClick={add.automation}>Add to automation</Button>
+          {may('import') && <Button variant="outline" size="sm" onClick={add.contacts}>Add to contacts</Button>}
+          {may('bulk') && <Button size="sm" onClick={add.automation}>Add to automation</Button>}
         </div>
       </div>
     </section>
@@ -65,6 +68,7 @@ export function ExportList({ marked, onClose, title = true }: { marked: string |
   )
 }
 function Item({ file: f, marked }: { file: LeadExport; marked: boolean }) {
+  const { team, callIt } = usePeople(), who = callIt(f.memberId ?? FIRST_ID), may = useMay()
   const add = useAdd(f), row = useRef<HTMLLIElement>(null), warn = warnings(f), used = f.automations.length > 0 || f.added > 0
   useEffect(() => { if (marked) row.current?.scrollIntoView({ block: 'nearest' }) }, [marked])
   return (
@@ -72,13 +76,13 @@ function Item({ file: f, marked }: { file: LeadExport; marked: boolean }) {
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <p title={f.name} className="truncate text-[13px] font-medium">{f.name}</p>
-          <p className="truncate text-xs text-muted-foreground" title={dayLabel(f.createdAt)}>{[people(f.rows), f.site, shortWhen(f.createdAt)].filter(Boolean).join(', ')}</p>
+          <p className="truncate text-xs text-muted-foreground" title={dayLabel(f.createdAt)}>{[people(f.rows), f.site, shortWhen(f.createdAt), team.length > 0 && `added by ${who === 'You' ? 'you' : who}`].filter(Boolean).join(', ')}</p>
         </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-xs" aria-label={`Options for ${f.name}`} className="-mr-1.5 text-muted-foreground"><Ellipsis /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-64">
-            <DropdownMenuItem onSelect={add.automation}><Zap />Add to automation</DropdownMenuItem>
-            <DropdownMenuItem onSelect={add.contacts}><UserPlus />Add to contacts</DropdownMenuItem>
+            {may('bulk') && <DropdownMenuItem onSelect={add.automation}><Zap />Add to automation</DropdownMenuItem>}
+            {may('import') && <DropdownMenuItem onSelect={add.contacts}><UserPlus />Add to contacts</DropdownMenuItem>}
             <DropdownMenuItem asChild><a href={downloadUrl(f)} download={f.name}><Download />Download</a></DropdownMenuItem>
             <DropdownMenuItem variant="destructive" onSelect={() => removeExport(f)}><Trash2 />Delete the file</DropdownMenuItem>
           </DropdownMenuContent>
@@ -89,8 +93,8 @@ function Item({ file: f, marked }: { file: LeadExport; marked: boolean }) {
         {!f.automations.length && f.added > 0 && <p>{f.added.toLocaleString()} added to your contacts</p>}
         {!used && <><p className="text-muted-foreground">{f.here === f.rows ? warn : ['Not used yet', warn && warn.charAt(0).toLowerCase() + warn.slice(1)].filter(Boolean).join(', ')}</p>
           <div className="flex gap-1.5 pt-1.5">
-            <Button variant="outline" size="xs" onClick={add.automation}>Add to automation</Button>
-            <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={add.contacts}>Add to contacts</Button>
+            {may('bulk') && <Button variant="outline" size="xs" onClick={add.automation}>Add to automation</Button>}
+            {may('import') && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={add.contacts}>Add to contacts</Button>}
           </div></>}
       </div>
     </li>
@@ -101,7 +105,8 @@ function Item({ file: f, marked }: { file: LeadExport; marked: boolean }) {
 
 const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders'
 export function WatchSwitch() {
-  const { data } = useDownloads(), id = useId()
+  const { data } = useDownloads(), id = useId(), here = useAtHome()
+  if (!here) return <p className="text-[13px] text-pretty text-muted-foreground">Your Downloads folder is only watched while the CRM runs on your own computer. Choose the file here instead.</p>
   const why: ReactNode = data?.problem === 'asking' ? 'Your Mac is asking whether that is all right. Choose Allow.'
     : data?.problem === 'blocked' ? <>Your Mac does not allow it. Open <a href={PRIVACY} className="text-foreground underline underline-offset-2">Files and Folders</a> in System Settings, find the app you started the CRM with ({macApp ? 'Homou' : 'usually Terminal'}), and turn on Downloads.</>
     : data?.problem === 'missing' ? `${data.folder} is not there.` : null

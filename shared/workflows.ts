@@ -2,6 +2,7 @@ import { NO_VALUE_OPERATORS } from './conditions.ts'
 import type { FieldDef, FieldKind } from './fields.ts'
 import type { Wording } from './campaigns.ts'
 import type { NeedKey, UseKey } from './needs.ts'
+import type { Give, SendAs, Who } from './team.ts'
 import type { ConditionGroup, SettingsPatch, Workflow, WorkflowGraph, WorkflowSettings, WorkflowStep, WorkflowTrigger } from './types.ts'
 
 /**
@@ -12,6 +13,8 @@ export type Input =
   | 'text' | 'longtext' | 'html' | 'number' | 'money' | 'toggle' | 'time' | 'url'
   | 'select' | 'tag' | 'tags' | 'pipeline' | 'stage' | 'calendar' | 'workflow' | 'agent' | 'custom_value' | 'smart_list' | 'step' | 'phone_numbers'
   | 'duration' | 'days' | 'fields' | 'date_field' | 'field_values' | 'extract_fields' | 'key_values' | 'schedule' | 'conditions' | 'files' | 'wordings' | 'call_results' | 'model'
+  /** Only with a team. `give`: a Give. `who`: a Who. `person`: a Who that means one. `send_as`: a SendAs. `people`: a list of teammates by id. */
+  | 'give' | 'who' | 'person' | 'send_as' | 'people'
 export type ConfigField = {
   key: string
   label: string
@@ -137,7 +140,7 @@ export const STEPS: StepDef[] = [
   { type: 'add_note', label: 'Add note', description: 'Save a note on the contact', group: 'Contact', icon: 'sticky-note', needs: ['contact'], config: [c('body', 'Note', 'longtext', { merge: true, required: true })] },
   { type: 'create_task', label: 'Add task', description: 'Put something on your to-do list', group: 'Contact', icon: 'circle-check-big', config: [c('title', 'Task', 'text', { merge: true, required: true }), c('description', 'Details', 'longtext', { merge: true }), c('type', 'Type', 'select', { default: 'todo', options: o(['todo', 'To-do'], ['call', 'Call'], ['sms', 'Text'], ['email', 'Email']) }), c('due', 'Due in', 'duration', { default: { amount: 1, unit: 'days' }, help: '0 days is today' }), c('priority', 'Priority', 'select', { default: 'none', options: o(['none', 'None'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']) })] },
   { type: 'set_dnd', label: 'Do not disturb', description: 'Turn contact by text, email or call off or on', group: 'Contact', icon: 'bell-off', needs: ['contact'], config: [c('channel', 'Channel', 'select', { required: true, default: 'all', options: o(['all', 'Everything'], ['sms', 'Texts'], ['email', 'Emails'], ['call', 'Calls']) }), c('on', 'Do not contact them', 'toggle', { default: true })] },
-  { type: 'delete_contact', label: 'Delete contact', description: 'Permanently delete the contact and end here', group: 'Contact', icon: 'trash-2', needs: ['contact'], config: [] },
+  { type: 'delete_contact', label: 'Delete contact', description: 'Delete the contact and end here. For 30 days you can bring them back', group: 'Contact', icon: 'trash-2', needs: ['contact'], config: [] },
 
   { type: 'create_opportunity', label: 'Add opportunity', description: 'Add an opportunity, or update the open one', group: 'Opportunity', icon: 'circle-dollar-sign', needs: ['contact'], config: [c('pipelineId', 'Pipeline', 'pipeline', { required: true }), c('stageId', 'Stage', 'stage', { required: true }), c('name', 'Name', 'text', { merge: true, default: '{{contact.name}}' }), c('value', 'Value', 'text', { merge: true, placeholder: '0' }), c('duplicates', 'Add another even if one is already open', 'toggle', { default: false })], outputs: [{ key: 'id', label: 'Opportunity ID' }] },
   { type: 'move_opportunity', label: 'Move opportunity', description: 'Move the opportunity to another stage', group: 'Opportunity', icon: 'square-kanban', needs: ['contact'], config: [c('pipelineId', 'Pipeline', 'pipeline', { required: true }), c('stageId', 'Stage', 'stage', { required: true })] },
@@ -174,12 +177,54 @@ export const STEPS: StepDef[] = [
   { type: 'webhook', label: 'Webhook', description: 'Send data to another app and use its reply', group: 'Data', icon: 'webhook', config: [c('method', 'Method', 'select', { default: 'POST', options: o(['POST', 'POST'], ['GET', 'GET'], ['PUT', 'PUT'], ['PATCH', 'PATCH'], ['DELETE', 'DELETE']) }), c('url', 'URL', 'url', { merge: true, required: true, placeholder: 'https://' }), c('headers', 'Headers', 'key_values', { merge: true }), c('data', 'Data to send', 'key_values', { merge: true, help: 'Leave empty to send the contact' })], outputs: [{ key: 'status', label: 'Status code' }, { key: 'body', label: 'Reply' }] },
 ]
 
+// ---- With a team ----
+
+/** Offered only with a team, so they are on lists of their own. Automations that have one always know it. */
+export const TEAM_TRIGGERS: TriggerDef[] = [
+  { type: 'assigned_changed', label: 'Assigned person changed', description: 'When a contact is given to a teammate, or to nobody', group: 'Contacts', icon: 'user-check', config: [c('to', 'Given to', 'select', { default: ANY, options: o([ANY, 'Anybody, or nobody'], ['somebody', 'A teammate'], ['nobody', 'Nobody']) }), c('people', 'Any of these teammates', 'people', { when: { key: 'to', is: ['somebody'] }, help: 'Leave empty for any teammate' })], scopes: ['contact', 'company'] },
+  { type: 'teammate_answered', label: 'Teammate answered', description: 'When a teammate texts or emails a contact by hand', group: 'Conversations', icon: 'message-square-share', config: [c('people', 'Any of these teammates', 'people', { help: 'Leave empty for any teammate' }), c('channel', 'Channel', 'select', { options: CHANNELS, default: ANY }), c('contains', 'Message contains', 'text', { placeholder: 'price, demo, call me', help: 'Any of these words or phrases, separated by commas. Leave empty for any message' })], scopes: ['contact', 'company', 'message'] },
+]
+export const TEAM_STEPS: StepDef[] = [
+  { type: 'assign', label: 'Assign', description: 'Give the contact to a teammate, or share contacts out', group: 'Team', icon: 'user-check', needs: ['contact'], config: [
+    c('to', 'Assign to', 'give', { required: true, default: { kind: 'shared', people: 'everyone', skipAway: true } satisfies Give }), c('onlyFree', 'Only if nobody has it', 'toggle', { default: true }), c('deal', 'Also their open opportunity', 'toggle', { default: true }),
+  ], outputs: [{ key: 'name', label: 'Who got it' }] },
+  { type: 'followers', label: 'Followers', description: 'Let teammates see the contact without giving it to them', group: 'Team', icon: 'users', needs: ['contact'], config: [c('action', 'Do this', 'select', { required: true, default: 'add', options: o(['add', 'Add'], ['remove', 'Take away']) }), c('who', 'Whom', 'who', { required: true, default: { kind: 'members', ids: [] } satisfies Who })] },
+]
+const FOR = c('for', 'For', 'person'), ASK_WHOM = c('askWho', 'Ask whom', 'person', { when: { key: 'approve', is: [true] } }), WHOSE = c('whose', 'With any of these teammates', 'people', { help: 'Leave empty for any teammate' }), BY = c('by', 'Changed by', 'people', { help: 'Leave empty for anybody' })
+/** What a trigger or a step can say besides, once there is a team. Left out, a person is the assigned one, and of "Notify" whoever made the automation, as before there was a team. */
+export const TEAM_FIELDS: Record<string, ConfigField[]> = {
+  send_sms: [c('sendAs', 'From', 'send_as'), ASK_WHOM], send_email: [ASK_WHOM], notify_me: [c('to', 'Who', 'who', { default: { kind: 'assigned' } satisfies Who }), c('mail', 'Also by email', 'toggle', { default: true })],
+  add_comment: [c('names', 'Name with @', 'who', { help: 'They hear of it, if they see the contact' })], create_task: [FOR], create_opportunity: [FOR], split: [c('turns', 'Even turns instead of chance', 'toggle')],
+  task_completed: [c('by', 'Done by', 'people', { help: 'Leave empty for anybody' }), c('whose', 'Whose task', 'people', { help: 'Leave empty for any teammate' })],
+  appointment_booked: [WHOSE, { ...BY, label: 'Booked by' }], appointment_status: [WHOSE, BY], appointment_moved: [WHOSE, { ...BY, label: 'Moved by' }],
+}
+const TEAM_LABELS: Record<string, string> = { approve: 'Ask before sending' }
+/** The settings of a trigger or a step, as they are shown. Whom something is for comes first. */
+export function fieldsOf(def: Pick<StepDef, 'type' | 'config'>, team: boolean): ConfigField[] {
+  if (!team) return def.config
+  const more = TEAM_FIELDS[def.type] ?? [], own = def.config.map(f => (TEAM_LABELS[f.key] ? { ...f, label: TEAM_LABELS[f.key] } : def.type === 'goal' && f.key === 'event' ? { ...f, options: [...f.options!, { value: 'answered', label: 'A teammate answers' }] } : f))
+  return [...more.filter(f => f.input === 'who'), ...own, ...more.filter(f => f.input !== 'who')]
+}
+/** "Wait for reply", the other way round. */
+export const waitForTeammate = (graph: WorkflowGraph): WorkflowStep => { const step = newStep(graph, 'wait_reply'); return { ...step, config: { ...step.config, from: 'teammate', timeout: { amount: 5, unit: 'minutes' } satisfies Duration }, branches: [{ id: 'replied', name: 'Answered', steps: [] }, { id: 'timeout', name: 'No answer', steps: [] }] } }
+/** Nobody is chosen yet. */
+const noOne = (v: Give | Who | SendAs) => (v.kind === 'members' ? !v.ids.length : v.kind === 'member' ? !v.id : v.kind === 'field' ? !v.path : v.kind === 'shared' && v.people !== 'everyone' && !v.people.length)
+/** Everybody a trigger or a step names, by id. */
+export function peopleIn(config: Record<string, any>): string[] {
+  const of = (v: any): string[] => (Array.isArray(v) ? v.flatMap(x => (typeof x === 'string' ? [x] : x?.id ? [x.id] : [])) : !v || typeof v !== 'object' ? [] : [...(v.kind === 'members' ? v.ids : v.kind === 'member' ? [v.id] : []), ...of(v.people), ...(v.otherwise?.id ? [v.otherwise.id] : [])])
+  return ['to', 'who', 'names', 'for', 'askWho', 'sendAs', 'people', 'by', 'whose'].flatMap(k => of(config[k]))
+}
+/** Percent that were set and do not add up. Everybody the same is 1 each. */
+const sharesOff = (v: Give | undefined) => { if (v?.kind !== 'shared' || v.people === 'everyone' || v.people.every(p => p.share === 1)) return null; const sum = v.people.reduce((n, p) => n + p.share, 0); return sum === 100 ? null : sum }
+
 export type Duration = { amount: number; unit: 'minutes' | 'hours' | 'days' | 'weeks' }
 export const durationMs = (d: Duration | null | undefined) => (d ? Number(d.amount) * { minutes: 60_000, hours: 3_600_000, days: 86_400_000, weeks: 604_800_000 }[d.unit] : 0)
 
-export const triggerDef = (type: string) => TRIGGERS.find(t => t.type === type)
-export const stepDef = (type: string) => STEPS.find(s => s.type === type)
-export const DEFAULT_WORKFLOW_SETTINGS: WorkflowSettings = { allowReentry: true, stopOnResponse: false, window: null }
+export const triggerDef = (type: string) => TRIGGERS.find(t => t.type === type) ?? TEAM_TRIGGERS.find(t => t.type === type)
+export const stepDef = (type: string) => STEPS.find(s => s.type === type) ?? TEAM_STEPS.find(s => s.type === type)
+/** When a new automation may text and email. Nobody wants a text at 2 AM. */
+export const DAYTIME: NonNullable<WorkflowSettings['window']> = { start: '08:00', end: '20:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }
+export const DEFAULT_WORKFLOW_SETTINGS: WorkflowSettings = { allowReentry: true, stopOnResponse: false, window: DAYTIME }
 
 const defaults = (fields: ConfigField[]) => Object.fromEntries(fields.filter(f => f.default !== undefined).map(f => [f.key, structuredClone(f.default)]))
 /** Visits every step, including the ones inside branches, top to bottom. */
@@ -198,9 +243,10 @@ export const resultsOf = (b: { filters?: ConditionGroup }): string[] => (b.filte
 /** The step "Add task" for a call. It has an entry of its own where steps are picked, because that is what people look for. */
 export const callTask = (graph: WorkflowGraph): WorkflowStep => { const step = newStep(graph, 'create_task'); return { ...step, config: { ...step.config, type: 'call', title: 'Call {{contact.name}}', due: { amount: 0, unit: 'days' } } } }
 export const branchId = () => `b_${crypto.randomUUID().slice(0, 8)}`
-export function newStep(graph: WorkflowGraph, type: string): WorkflowStep {
+/** `team`: with what is preset once there is one. */
+export function newStep(graph: WorkflowGraph, type: string, team = false): WorkflowStep {
   const def = stepDef(type)!
-  const step: WorkflowStep = { id: newStepId(graph, type), type, config: defaults(def.config) }
+  const step: WorkflowStep = { id: newStepId(graph, type), type, config: defaults(fieldsOf(def, team)) }
   if (def.branching === 'fixed') step.branches = def.fixedBranches!.map(b => ({ ...b, steps: [] }))
   if (def.branching === 'filters') step.branches = [{ id: branchId(), name: 'Path 1', filters: { match: 'all', conditions: [] }, steps: [] }, { id: 'none', name: 'Everyone else', steps: [] }]
   if (def.branching === 'results') step.branches = [{ id: branchId(), name: 'Reached', filters: byResult(['answered', 'meeting_booked', 'not_interested']), steps: [] }, { id: 'none', name: 'Not reached', steps: [] }]
@@ -308,6 +354,8 @@ export function emailFields(graph: WorkflowGraph, stepId: string): FieldDef[] {
   return emailSteps(graph).filter(e => ids.includes(e.step.id)).flatMap(({ step, name }) => ([['opened', 'They opened'], ['clicked', 'They clicked a link in'], ['answered', 'They answered'], ['sent', 'They got']] as const).map(([key, what]): FieldDef => ({ path: `emails.${step.id}.${key}`, label: `${what} ${name}`, kind: 'checkbox', filterOnly: true })))
 }
 
+/** Said another way once it is about teammates. */
+export const teamTitle = (s: WorkflowStep) => (s.type === 'notify_me' && s.config.to ? 'Notify' : s.type === 'wait_reply' && s.config.from === 'teammate' ? 'Wait for a teammate' : null)
 const TASKS: Record<string, string> = { call: 'Call task', sms: 'Text task', email: 'Email task' }
 const DID: Record<string, string> = { opened: 'open', clicked: 'click a link in', answered: 'answer', sent: 'get' }
 /** "Did they open Email 1?", when that is all an If / else asks. */
@@ -318,7 +366,7 @@ export function questionOf(step: WorkflowStep, emails: { step: WorkflowStep; nam
 }
 /** What a step is called on its card: its own name, or "Email 2", "Call task", "Did they open Email 1?". */
 export const titleOfStep = (step: WorkflowStep, emails: { step: WorkflowStep; name: string }[]): string =>
-  step.name || (emails.find(e => e.step.id === step.id)?.name ?? (step.type === 'create_task' ? TASKS[step.config.type] : questionOf(step, emails)) ?? stepDef(step.type)?.label ?? step.type)
+  step.name || (emails.find(e => e.step.id === step.id)?.name ?? teamTitle(step) ?? (step.type === 'create_task' ? TASKS[step.config.type] : questionOf(step, emails)) ?? stepDef(step.type)?.label ?? step.type)
 
 export type EmailIn = { id?: string; /** Days after the email before it. Ignored for the first one. */ waitDays: number; /** Left out, one without a subject is a reply. */ thread?: 'reply' | 'new'; wordings: { id?: string; subject: string; html: string }[] }
 /** Emails with days between them, as steps. For ready-made ones, AI, samples, an import from Instantly and tests. */
@@ -341,7 +389,7 @@ export type Fix = { label: string; settings?: SettingsPatch; step?: { id: string
  * `need`: what it is waiting for, from shared/needs.ts. `link`: where that is put right, when it is another place than the usual one.
  */
 export type Problem = { message: string; stepId?: string; triggerId?: string; tab?: 'steps' | 'people' | 'settings' | 'mailboxes'; at?: 'tracking' | 'business'; need?: UseKey | NeedKey; link?: string; fix?: Fix }
-const blank = (v: unknown) => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && 'conditions' in v! && !(v as ConditionGroup).conditions.length) || (typeof v === 'object' && 'amount' in v! && !(Number((v as Duration).amount) > 0))
+const blank = (v: unknown) => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && 'conditions' in v! && !(v as ConditionGroup).conditions.length) || (typeof v === 'object' && 'amount' in v! && !(Number((v as Duration).amount) > 0)) || (typeof v === 'object' && 'kind' in v! && noOne(v as Give))
 export const visible = (f: ConfigField, config: Record<string, any>) => !f.when || f.when.is.includes(config[f.when.key])
 /** Pictures count: some emails are only one. */
 const noText = (html: string) => !/<img/i.test(html) && !html.replace(/<[^>]*>|&nbsp;/g, '').trim()
@@ -366,7 +414,7 @@ export function findProblems(graph: WorkflowGraph): Problem[] {
   eachStep(graph.steps, s => {
     if (s.disabled) return
     const def = stepDef(s.type)
-    const name = s.name || def?.label
+    const name = s.name || teamTitle(s) || def?.label
     if (!def) return void out.push({ stepId: s.id, message: `Unknown step "${s.type}"` })
     if (s.type === 'create_contact' && s.config.switch) nobody = false
     if (nobody && def.needs?.includes('contact')) out.push({ stepId: s.id, message: `${name}: needs a contact. Pick a list on the schedule, or add "Find or add contact" first` })
@@ -374,6 +422,8 @@ export function findProblems(graph: WorkflowGraph): Problem[] {
       const all = wordingsOf(s), email = emails.find(e => e.step === s)!.name, needsSubject = threadOf(graph, s) !== 'reply'
       all.forEach((w, i) => { const which = `${email}${all.length > 1 ? `, wording ${wordingLetter(i)},` : ''}`; if (needsSubject && !w.subject.trim()) out.push({ stepId: s.id, message: `${which} has no subject` }); if (noText(w.html)) out.push({ stepId: s.id, message: `${which} has no text` }) })
     } else for (const label of missing(def.config, s.config)) out.push({ stepId: s.id, message: `${name}: "${label}" is empty` })
+    for (const f of TEAM_FIELDS[s.type] ?? []) if (s.config[f.key] != null && f.input !== 'toggle' && f.input !== 'people' && visible(f, s.config) && blank(s.config[f.key])) out.push({ stepId: s.id, message: `${name}: "${f.label}" is empty` })
+    if (s.type === 'assign' && sharesOff(s.config.to) != null) out.push({ stepId: s.id, message: `${name}: the shares add up to ${sharesOff(s.config.to)}, not to 100` })
     if (unfinished(s.config.filters)) out.push({ stepId: s.id, message: `${name}: a condition has no value yet` })
     if (def.branching !== 'results') for (const b of s.branches ?? []) if (unfinished(b.filters)) out.push({ stepId: s.id, message: `${name}: a condition in "${b.name}" has no value yet` })
     if (s.type === 'go_to' && s.config.stepId && !ids.has(s.config.stepId)) out.push({ stepId: s.id, message: `${name}: the step it jumps to was deleted` })

@@ -34,6 +34,8 @@ export function holdIn(copy: Database.Database, to: { name: string; createdAt: n
   // How far automations got with what starts at a time. Whatever was due until now was done.
   put.run('workflow_clock', JSON.stringify(at), at)
   put.run('campaign_silence_until', JSON.stringify({ false: at - 3 * DAY, true: at }), at)
+  // It may be the data in use right now (host/move.ts), and nothing may go out before that is noticed.
+  known = undefined
 }
 
 /** What was planned back then. What you plan yourself after going back goes out as always. */

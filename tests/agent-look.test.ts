@@ -37,7 +37,7 @@ describe('the face of an agent', () => {
     expect(listAgents().slice(0, 7).map(a => a.look)).toEqual(before.slice(5).map(a => a.look))
   })
   it('is the one you pick, without counting as a change to its job', async () => {
-    const a = make(), was = getAgent(a.id).updatedAt, patch = (look: unknown) => app.request(`http://localhost:4747/api/ai/agents/${a.id}`, { method: 'PATCH', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ look }) })
+    const a = make(), was = getAgent(a.id).updatedAt, patch = (look: unknown) => app.request(`http://localhost:4747/api/ai/agents/${a.id}`, { method: 'PATCH', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify({ look }) }, { door: 'home' })
     expect(await (await patch({ color: 2, face: 7 })).json()).toMatchObject({ look: { color: 2, face: 7 } })
     expect((await patch({ color: LOOKS.colors, face: 0 })).status).toBe(400)
     make()

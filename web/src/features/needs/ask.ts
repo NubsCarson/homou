@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { lookUp, needText, type NeedKey, type UseKey } from '@shared/needs'
 
 /** One value that every part of the page can see and change. */
-function shared<T>(value: T) {
+export function shared<T>(value: T) {
   const listeners = new Set<() => void>()
   return {
     get: () => value,

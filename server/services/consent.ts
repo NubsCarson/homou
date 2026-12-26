@@ -7,6 +7,7 @@ import { readyState } from '../providers/twilio-api.ts'
 import { logActivity } from './activity.ts'
 import { wrongNumbers, wrongNumberText } from './call-list.ts'
 import { getContact } from './contacts.ts'
+import { acting } from './members.ts'
 
 /** Whether people agreed to get texts. Every time they were asked is a line in their timeline that is never changed. START and STOP are read from the texts themselves. */
 
@@ -96,7 +97,7 @@ const place = (page: string | undefined) => (page && URL.canParse(page) ? new UR
 /** Writes down that somebody was asked, and what they said. */
 export function noteConsent(contactId: string, record: Omit<ConsentRecord, 'at'> & { at?: number }) {
   const { at = Date.now(), ...meta } = record, yes = record.info || record.marketing
-  logActivity({ type: TYPE, title: record.how === 'text' ? `Texted ${record.note}` : !yes ? 'Gave a phone number without agreeing to texts' : record.how === 'you' ? 'Agreed to texts, written down by you' : record.how === 'booking' ? 'Agreed to texts when booking' : `Agreed to texts on ${place(record.page)}`, contactId, createdAt: at, meta })
+  logActivity({ type: TYPE, title: record.how === 'text' ? `Texted ${record.note}` : !yes ? 'Gave a phone number without agreeing to texts' : record.how === 'you' ? `Agreed to texts, written down by ${acting()?.name || 'you'}` : record.how === 'booking' ? 'Agreed to texts when booking' : `Agreed to texts on ${place(record.page)}`, contactId, createdAt: at, meta })
   refreshConsent(contactId)
   if (yes && FORMS.includes(record.how)) for (const fn of agreed) fn(contactId, record.phone)
 }

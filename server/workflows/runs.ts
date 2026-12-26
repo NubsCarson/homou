@@ -1,9 +1,9 @@
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import type { WorkflowPerson } from '../../shared/campaigns.ts'
 import type { WaitFor, Workflow, WorkflowGraph, WorkflowLog, WorkflowRun, WorkflowStep } from '../../shared/types.ts'
 import type { WorkflowRunView } from '../../shared/views.ts'
-import { emailSteps, stepDef, titleOfStep, triggerDef } from '../../shared/workflows.ts'
-import { aiRuns, approvals, db, emailSends, workflowLogs, workflowPeople, workflowRuns, workflows, workflowVersions } from '../db/index.ts'
+import { emailSteps, stepDef, teamTitle, titleOfStep, triggerDef } from '../../shared/workflows.ts'
+import { aiRuns, approvals, db, emailSends, seesDeleted, withDeleted, workflowLogs, workflowPeople, workflowRuns, workflows, workflowVersions } from '../db/index.ts'
 import { ai } from '../lib/ai-hooks.ts'
 import { changed, currentActor } from '../lib/bus.ts'
 import { notFound } from '../lib/errors.ts'
@@ -12,6 +12,7 @@ import { notify } from '../services/activity.ts'
 import { contactsById, findContact } from '../services/contacts.ts'
 import { buildContext } from '../services/context.ts'
 import { locate } from './graph.ts'
+import { keepers } from './team.ts'
 import { sayDuration } from './time.ts'
 
 /** What a run remembers between steps. */
@@ -45,10 +46,15 @@ export const varsOf = (run: WorkflowRun) => run.vars as Vars
 /** The deal that started this run. Its goals are about that one only, because another deal has a run of its own. */
 export const dealOf = (run: WorkflowRun) => (triggerDef(String(run.trigger.type))?.scopes.includes('opportunity') ? run.opportunityId : null)
 export const GOING = ['active', 'waiting'] as const
+/** For services, which the engine needs itself. Filled in by engine.ts and answers.ts. */
+export const engine = { recover: (_which: SQL) => {}, asksToStop: (_text: string) => false }
 
 /** Looked up at every step of every run, so each of these is only put together once. */
-const workflowBy = db.select().from(workflows).where(eq(workflows.id, sql.placeholder('id'))).prepare(), versionBy = db.select().from(workflowVersions).where(eq(workflowVersions.id, sql.placeholder('id'))).prepare(), runBy = db.select().from(workflowRuns).where(eq(workflowRuns.id, sql.placeholder('id'))).prepare()
-const personBy = db.select().from(workflowPeople).where(and(eq(workflowPeople.workflowId, sql.placeholder('workflowId')), eq(workflowPeople.contactId, sql.placeholder('contactId')))).prepare()
+const workflowBy = db.select().from(workflows).where(eq(workflows.id, sql.placeholder('id'))).prepare(), versionBy = db.select().from(workflowVersions).where(eq(workflowVersions.id, sql.placeholder('id'))).prepare()
+/** Whether a question also finds what is deleted is settled when it is put together, so for these there are two. */
+const twice = <T>(put: () => T) => { const usual = put(), all = withDeleted(put); return () => (seesDeleted() ? all : usual) }
+const runBy = twice(() => db.select().from(workflowRuns).where(eq(workflowRuns.id, sql.placeholder('id'))).prepare())
+const personBy = twice(() => db.select().from(workflowPeople).where(and(eq(workflowPeople.workflowId, sql.placeholder('workflowId')), eq(workflowPeople.contactId, sql.placeholder('contactId')))).prepare())
 export const findWorkflow = (id: string) => workflowBy.get({ id })
 export const getWorkflow = (id: string): Workflow => { const row = findWorkflow(id); if (!row) throw notFound('Automation'); return row }
 /** What the CRM writes down by itself. The list is sorted by what the owner changed last, so this does not count as a change. */
@@ -56,10 +62,10 @@ export function setWorkflow(id: string, patch: Partial<Workflow>) { db.update(wo
 /** The steps people go through now. Before it is turned on, that is the draft. */
 export const liveGraph = (w: Workflow): WorkflowGraph => (w.versionId && getVersion(w.versionId)?.graph) || w.draft
 export const getVersion = (id: string) => versionBy.get({ id })
-export const getRun = (id: string) => runBy.get({ id })
+export const getRun = (id: string) => runBy().get({ id })
 
 /** Whom a run is about, as a person of its automation. */
-export const findPerson = (workflowId: string, contactId: string | null | undefined): WorkflowPerson | undefined => (contactId ? personBy.get({ workflowId, contactId }) : undefined)
+export const findPerson = (workflowId: string, contactId: string | null | undefined): WorkflowPerson | undefined => (contactId ? personBy().get({ workflowId, contactId }) : undefined)
 export const setPerson = (id: string, patch: Partial<WorkflowPerson>) => { if (db.update(workflowPeople).set(patch).where(eq(workflowPeople.id, id)).run().changes) changed('workflows') }
 /** They were added, by hand, from a list or by another automation, and their emails go out a few at a time. Whoever a trigger brings gets everything right away. */
 export const isPaced = (w: Pick<Workflow, 'settings'>, run: Pick<WorkflowRun, 'trigger'>) => !!w.settings.sending && ['manual', 'workflow'].includes(String(run.trigger.type))
@@ -73,8 +79,9 @@ export function saveRun(id: string, patch: Partial<WorkflowRun>) {
 }
 /** One run is over. Every appointment has one of its own, and as long as another one goes on, that is where they are. */
 function goOnWithOther(id: string) {
-  const { contactId, workflowId, test } = getRun(id)!
-  if (test || !contactId) return
+  // Not there any more when this step has just deleted them.
+  const { contactId, workflowId, test } = getRun(id) ?? {}
+  if (test || !contactId || !workflowId) return
   const other = db.select({ id: workflowRuns.id }).from(workflowRuns).where(and(eq(workflowRuns.workflowId, workflowId), eq(workflowRuns.contactId, contactId), eq(workflowRuns.test, false), inArray(workflowRuns.status, [...GOING]))).orderBy(desc(workflowRuns.createdAt), sql`rowid desc`).limit(1).get()
   if (other) db.update(workflowPeople).set({ runId: other.id }).where(and(eq(workflowPeople.workflowId, workflowId), eq(workflowPeople.contactId, contactId), eq(workflowPeople.runId, id))).run()
 }
@@ -82,7 +89,7 @@ export const wait = (run: WorkflowRun, vars: Vars, resumeAt: number | null, wait
 export function finish(run: WorkflowRun, status: 'completed' | 'removed' | 'failed', reason: string | null) {
   const latest = getRun(run.id)
   if (!saveRun(run.id, { status, reason, resumeAt: null, waitFor: null, finishedAt: Date.now() })) return false
-  dropApproval(varsOf(latest!).state)
+  dropApproval(varsOf(latest ?? run).state)
   return true
 }
 /** Nobody should be asked about a message the workflow no longer wants to send, or about what its agent wanted to do. */
@@ -94,21 +101,22 @@ export function dropApproval(state: Vars['state']) {
   if (state?.aiRunId && currentActor().runId !== state.aiRunId && db.select({ id: aiRuns.id }).from(aiRuns).where(and(eq(aiRuns.id, state.aiRunId), inArray(aiRuns.status, ['running', 'needs_approval']))).get()) ai.stopRun(state.aiRunId)
 }
 
-export const stepName = (step: WorkflowStep) => step.name || stepDef(step.type)?.label || step.type
+export const stepName = (step: WorkflowStep) => step.name || teamTitle(step) || stepDef(step.type)?.label || step.type
 /** What its card says: "Email 2", "Wait 3 days". */
 export const stepTitle = (step: WorkflowStep, graph: WorkflowGraph, emails = emailSteps(graph)) => (step.type === 'wait' && !step.name && step.config.mode === 'duration' ? `Wait ${sayDuration(step.config.duration)}` : titleOfStep(step, emails))
-export function log(run: WorkflowRun, step: WorkflowStep, status: WorkflowLog['status'], detail: string, output?: unknown) {
+/** A step that was going on while its contact was deleted still says how it ended, for when they are brought back. */
+export const log = (run: WorkflowRun, step: WorkflowStep, status: WorkflowLog['status'], detail: string, output?: unknown) => withDeleted(() => {
   if (!getRun(run.id)) return
   const last = db.select().from(workflowLogs).where(eq(workflowLogs.runId, run.id)).orderBy(sql`rowid desc`).limit(1).get()
   // A wait that is checked many times is still one line.
   if (status === 'waiting' && last?.status === 'waiting' && last.stepId === step.id) db.update(workflowLogs).set({ detail, output }).where(eq(workflowLogs.id, last.id)).run()
   else db.insert(workflowLogs).values({ runId: run.id, workflowId: run.workflowId, stepId: step.id, type: step.type, name: stepName(step), status, detail: detail.slice(0, 5_000), output }).run()
-}
+})
 export const logsOf = (runId: string) => db.select().from(workflowLogs).where(eq(workflowLogs.runId, runId)).orderBy(sql`rowid`).all()
 
 const HOUR = 3_600_000
 /** Says something once, then stays quiet about it for a while. */
-export function alertOnce(key: string, quietFor: number, title: string, opts: { body?: string; link?: string }) {
+export function alertOnce(key: string, quietFor: number, title: string, opts: Parameters<typeof notify>[1]) {
   const now = Date.now(), sent = getSetting<Record<string, number>>('workflow_alerts') ?? {}
   if (now - (sent[key] ?? 0) < quietFor) return
   notify(title, opts)
@@ -123,7 +131,7 @@ export function failRun(run: WorkflowRun, step: WorkflowStep, reason: string) {
   log(run, step, 'failed', reason)
   if (run.test) return
   const who = findContact(run.contactId)?.name
-  alertOnce(`fail:${run.workflowId}:${reason}`, HOUR, `"${getWorkflow(run.workflowId).name}" stopped${who ? ` for ${who}` : ''}`, { body: `${stepTitle(step, getVersion(run.versionId)!.graph)}: ${reason}`, link: `/workflows/${run.workflowId}?run=${run.id}` })
+  alertOnce(`fail:${run.workflowId}:${reason}`, HOUR, `"${getWorkflow(run.workflowId).name}" stopped${who ? ` for ${who}` : ''}`, { body: `${stepTitle(step, getVersion(run.versionId)!.graph)}: ${reason}`, link: `/workflows/${run.workflowId}?run=${run.id}`, to: keepers(getWorkflow(run.workflowId)), about: run.contactId })
 }
 
 /** What became of the emails of this run, by step, for conditions such as "They opened Email 1". What a mail scanner did does not count. */

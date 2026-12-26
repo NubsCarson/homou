@@ -5,6 +5,7 @@ export type SiteFacts = {
   text: string
   /** Addresses of scripts and frames. */
   loads: string[]
+  frames: string[]
   /** Ids of Google Tag Manager, which can bring the chat along. */
   tagManagers: string[]
   links: { text: string; url: string }[]
@@ -26,6 +27,7 @@ export async function readSite(data: Uint8Array, type: string, address: string):
   try {
     const full = (url: string | null) => { try { return url ? [new URL(url, document.baseURI).href] : [] } catch { return [] } }
     const loads = [...document.querySelectorAll('script[src],iframe[src]')].flatMap(el => full(el.getAttribute('src')))
+    const frames = [...document.querySelectorAll('iframe[src]')].flatMap(el => full(el.getAttribute('src')))
     const words = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
     const label = (box: Element) => [box.id && words(document.querySelector(`label[for="${window.CSS?.escape?.(box.id) ?? box.id.replace(/["\\]/g, '')}"]`)), words(box.closest('label')), box.getAttribute('aria-label'), box.getAttribute('placeholder')].find(t => t?.trim())?.trim() ?? ''
     const phoneBoxes = [...document.querySelectorAll('input')].filter(box => {
@@ -36,6 +38,6 @@ export async function readSite(data: Uint8Array, type: string, address: string):
     const ticks = [...document.querySelectorAll('input[type=checkbox]')].slice(0, 100).map(box => ({ text: (label(box) || words(box.parentElement)).slice(0, 1_500), checked: box.hasAttribute('checked'), required: box.hasAttribute('required') || box.getAttribute('aria-required') === 'true' }))
     for (const el of document.querySelectorAll('script,style,noscript,template')) el.remove()
     const text = words(document.body).slice(0, 300_000)
-    return { title: document.title.slice(0, 300), text, loads, tagManagers: [...new Set(html.match(/\bGTM-[A-Z0-9]{4,12}\b/g) ?? [])], links, phoneBoxes, ticks, drawnByScript: text.length < 200 && /<script/i.test(html) }
+    return { title: document.title.slice(0, 300), text, loads, frames, tagManagers: [...new Set(html.match(/\bGTM-[A-Z0-9]{4,12}\b/g) ?? [])], links, phoneBoxes, ticks, drawnByScript: text.length < 200 && /<script/i.test(html) }
   } finally { window.close() }
 }

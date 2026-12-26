@@ -3,14 +3,15 @@ import { app } from '../server/app.ts'
 import { addSampleData, removeSampleData } from '../server/db/sample.ts'
 import { seed } from '../server/db/seed.ts'
 import { getSetting, removeSetting, setSetting } from '../server/lib/settings.ts'
-import { createContact, deleteContacts } from '../server/services/contacts.ts'
+import { createContact } from '../server/services/contacts.ts'
 import { countOpportunities, listOpportunities, listPipelines } from '../server/services/opportunities.ts'
 import { todayView } from '../server/services/reports.ts'
 import { guessCurrency, STARTERS } from '../server/services/setup.ts'
 import { setLink, type Link } from '../server/sync/state.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 
 const api = async (method: string, path: string, body?: unknown) => {
-  const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })
   return { status: res.status, body: await res.json() as any }
 }
 

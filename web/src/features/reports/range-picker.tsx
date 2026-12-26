@@ -20,7 +20,7 @@ export function RangePicker({ range, allTime = true, onPick, inherit, className 
   )
   return (
     <Popover open={open} onOpenChange={o => { setOpen(o); if (o) setDays(range.range.includes('..') ? { from: toDate(range.from), to: toDate(range.to) } : null) }}>
-      <PopoverTrigger asChild><Button variant="outline" size="sm" aria-label={`Dates: ${inherit?.on ? inherit.label : rangeLabel(range.range)}`} className={cn('font-normal', className)}><CalendarDays className="text-muted-foreground" /><span className="truncate">{inherit?.on ? inherit.label : rangeLabel(range.range)}</span><ChevronDown className="opacity-50" /></Button></PopoverTrigger>
+      <PopoverTrigger asChild><Button variant="outline" size="sm" aria-label={`Dates: ${inherit?.on ? inherit.label : rangeLabel(range.range)}`} className={cn('font-normal', className)}><CalendarDays className="text-muted-foreground max-sm:hidden" /><span className="truncate">{inherit?.on ? inherit.label : rangeLabel(range.range)}</span><ChevronDown className="opacity-50" /></Button></PopoverTrigger>
       <PopoverContent align="end" collisionPadding={12} className="max-h-(--radix-popover-content-available-height) w-auto overflow-y-auto p-1">
         {days ? (
           <div>

@@ -38,19 +38,21 @@ export function NeverEmail() {
   }
   const needle = search.trim().toLowerCase(), found = rows?.filter(b => b.value.includes(needle))
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (good.length) add.mutate(good) }}>
-        <label htmlFor="block" className="block font-medium">Never write to</label>
-        <p className="text-[13px] text-pretty text-muted-foreground">An address blocks one person. A domain like example.com blocks everyone there. People who unsubscribe or bounce are added by themselves. Automations and agents never write to them, except to answer someone who just wrote to you and never unsubscribed.</p>
-        <Textarea id="block" rows={2} value={text} placeholder="dana@example.com, example.org" onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !text.includes('\n')) && !e.shiftKey) { e.preventDefault(); if (good.length) add.mutate(good) } }} />
-        <div className="flex items-center gap-3"><p className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{values.length > good.length ? `Not an address or domain: ${values.filter(v => !good.includes(v)).slice(0, 3).join(', ')}` : ''}</p><input ref={input} type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" className="hidden" aria-label="A file with addresses or domains" onChange={e => { const [picked] = e.target.files ?? []; e.target.value = ''; if (picked) void read(picked) }} /><Button type="button" size="sm" variant="ghost" onClick={() => input.current?.click()}><FileUp />Import a list</Button><Button size="sm" variant="outline" disabled={!good.length || add.isPending}>Block{good.length > 1 && ` ${good.length.toLocaleString()}`}</Button></div>
-      </form>
-      {file && (
-        <section aria-label="From your file" className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3">
-          <div className="min-w-48 flex-1"><p className="truncate font-medium" title={file.name}>{sayBlock(file.values)} in {file.name}</p><p className="truncate text-[13px] text-muted-foreground">{file.values.slice(0, 5).join(', ')}</p></div>
-          <div className="flex gap-2"><Button size="sm" variant="ghost" onClick={() => setFile(null)}>Cancel</Button><Button size="sm" disabled={add.isPending} onClick={() => add.mutate(file.values)}>Block {file.values.length === 1 ? 'it' : 'them'}</Button></div>
-        </section>
-      )}
+    <div className="grid items-start gap-x-10 gap-y-6 @4xl:grid-cols-[22rem_minmax(0,1fr)]">
+      <div className="space-y-6">
+        <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (good.length) add.mutate(good) }}>
+          <label htmlFor="block" className="block font-medium">Never write to</label>
+          <p className="text-[13px] text-pretty text-muted-foreground">An address blocks one person. A domain like example.com blocks everyone there. People who unsubscribe or bounce are added by themselves. Automations and agents never write to them, except to answer someone who just wrote to you and never unsubscribed.</p>
+          <Textarea id="block" rows={2} value={text} placeholder="dana@example.com, example.org" onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !text.includes('\n')) && !e.shiftKey) { e.preventDefault(); if (good.length) add.mutate(good) } }} />
+          <div className="flex items-center gap-3"><p className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{values.length > good.length ? `Not an address or domain: ${values.filter(v => !good.includes(v)).slice(0, 3).join(', ')}` : ''}</p><input ref={input} type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" className="hidden" aria-label="A file with addresses or domains" onChange={e => { const [picked] = e.target.files ?? []; e.target.value = ''; if (picked) void read(picked) }} /><Button type="button" size="sm" variant="ghost" onClick={() => input.current?.click()}><FileUp />Import a list</Button><Button size="sm" variant="outline" disabled={!good.length || add.isPending}>Block{good.length > 1 && ` ${good.length.toLocaleString()}`}</Button></div>
+        </form>
+        {file && (
+          <section aria-label="From your file" className="flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3">
+            <div className="min-w-48 flex-1"><p className="truncate font-medium" title={file.name}>{sayBlock(file.values)} in {file.name}</p><p className="truncate text-[13px] text-muted-foreground">{file.values.slice(0, 5).join(', ')}</p></div>
+            <div className="flex gap-2"><Button size="sm" variant="ghost" onClick={() => setFile(null)}>Cancel</Button><Button size="sm" disabled={add.isPending} onClick={() => add.mutate(file.values)}>Block {file.values.length === 1 ? 'it' : 'them'}</Button></div>
+          </section>
+        )}
+      </div>
       {error && !rows ? <EmptyState icon={ShieldBan} title="The never-email list did not load" description={error.message}><Button variant="outline" onClick={() => void refetch()}>Try again</Button></EmptyState>
         : !rows || !found ? <div className="space-y-2"><Skeleton className="h-10" /><Skeleton className="h-10" /></div>
         : !rows.length ? <EmptyState icon={ShieldBan} title="Nobody is blocked" description="Add your current customers here if they should never get a cold email." /> : (

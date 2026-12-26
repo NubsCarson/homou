@@ -42,25 +42,27 @@ export async function hostFiles(s: PhoneState, name: string, files: HostedFile[]
   await deploy(s, serviceSid, environment.sid, buildSid)
   return { environmentSid: environment.sid as string, domain: environment.domain_name as string }
 }
-/** A newer script at the same address, so the numbers that point there need no change. */
-export async function replaceFunction(s: PhoneState, file: HostedFile) {
-  const { functions = [] } = await twilio(s, 'GET', `${at(s.serviceSid!)}/Functions?PageSize=50`)
-  const old = (functions as Json[]).find(f => f.friendly_name === file.path.slice(1))
-  const sid = old?.sid ?? (await twilio(s, 'POST', `${at(s.serviceSid!)}/Functions`, { FriendlyName: file.path.slice(1) })).sid
-  const version = await upload(s, s.serviceSid!, file, sid)
-  await deploy(s, s.serviceSid!, s.environmentSid!, await build(s, s.serviceSid!, { Functions: [version], Assets: [] }))
+/** Newer scripts at the same addresses, so the numbers that point there need no change. */
+export async function replaceFunctions(s: PhoneState, files: HostedFile[]) {
+  const { functions = [] } = await twilio(s, 'GET', `${at(s.serviceSid!)}/Functions?PageSize=50`), versions: string[] = []
+  for (const file of files) {
+    const old = (functions as Json[]).find(f => f.friendly_name === file.path.slice(1))
+    const sid = old?.sid ?? (await twilio(s, 'POST', `${at(s.serviceSid!)}/Functions`, { FriendlyName: file.path.slice(1) })).sid
+    versions.push(await upload(s, s.serviceSid!, file, sid))
+  }
+  await deploy(s, s.serviceSid!, s.environmentSid!, await build(s, s.serviceSid!, { Functions: versions, Assets: [] }))
 }
 
-/** Variables of this kind that are not given any more are taken away. */
-export async function setVariables(s: PhoneState, serviceSid: string, environmentSid: string, variables: Record<string, string>, prefix?: string) {
+/** Variables with such a name that are not given any more are taken away. */
+export async function setVariables(s: PhoneState, serviceSid: string, environmentSid: string, variables: Record<string, string>, sometimes?: RegExp) {
   const base = `${at(serviceSid)}/Environments/${environmentSid}/Variables`
   if (!Object.keys(variables).length) return
-  const existing = (await twilio(s, 'GET', `${base}?PageSize=1000`)).variables as Json[]
+  const existing = (await twilio(s, 'GET', `${base}?PageSize=100`)).variables as Json[]
   for (const [Key, Value] of Object.entries(variables)) {
     const old = existing.find(v => v.key === Key)
     if (old?.value !== Value) await twilio(s, 'POST', old ? `${base}/${old.sid}` : base, { Key, Value })
   }
-  if (prefix) for (const old of existing) if (old.key.startsWith(prefix) && !(old.key in variables)) await remove(s, `${base}/${old.sid}`)
+  if (sometimes) for (const old of existing) if (sometimes.test(old.key) && !(old.key in variables)) await remove(s, `${base}/${old.sid}`)
 }
 
 /** Fine if it is already gone. */

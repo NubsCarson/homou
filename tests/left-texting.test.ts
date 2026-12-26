@@ -18,11 +18,12 @@ import type { WebReply } from '../server/providers/web.ts'
 import { bookAppointment, listCalendars } from '../server/services/calendars.ts'
 import { buildContext } from '../server/services/context.ts'
 import { noteConsent } from '../server/services/consent.ts'
-import { createContact, deleteContacts } from '../server/services/contacts.ts'
+import { createContact } from '../server/services/contacts.ts'
 import { listMessages } from '../server/services/conversations.ts'
 import { deliverDue, sendMessage } from '../server/services/messages.ts'
 import * as reg from '../server/services/registration.ts'
 import { saveWidget, widgetPreview } from '../server/services/widget.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { NUMBER_SAYS, type RegistrationForm, type RegistrationView } from '../shared/registration.ts'
 import type { Call, ContactView, MessageView } from '../shared/types.ts'
 import type { PhoneStatus } from '../shared/views.ts'
@@ -43,7 +44,7 @@ vi.mock('../web/src/features/phone/phone-provider', () => ({ usePhone: () => ({ 
 
 let fake: Awaited<ReturnType<typeof startFakeTwilio>>
 const PAGE = 'https://chat.northwind.example', SITE = 'https://northwind.example', LOCAL = '+14155550101', SECOND = '+14155550102', US = '+13125550147'
-const ask = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: res.status, ...(await res.json() as any) } }
+const ask = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }); return { status: res.status, ...(await res.json() as any) } }
 const call = (method: string, path = '', body?: unknown): Promise<RegistrationView & { status: number; error?: string; code?: string; data?: any }> => ask(method, `/phone/registration${path}`, body)
 const lines = async () => ((await ask('GET', '/phone/status')) as PhoneStatus).lines
 const widget = async () => (await ask('GET', '/widget')) as WidgetView
@@ -187,20 +188,24 @@ describe('the confirmation', () => {
   })
 })
 
-function show(node: ReactNode) {
+function show(node: ReactNode, numbers: object[] = []) {
   const client = new QueryClient()
-  client.setQueryData(['connections'], { phone: { connected: true, numbers: [] }, google: { connected: false } })
+  client.setQueryData(['connections'], { phone: { connected: true, numbers }, google: { connected: false } })
   return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, node)))
 }
 
 describe('a call that is over', () => {
   const contact = { id: 'c1', name: 'Maya Chen', phone: US, additionalPhones: [], dnd: {}, custom: {}, tags: [] } as unknown as ContactView
-  const card = async (status: Call['status'], more: Partial<Call> = {}) => {
+  const card = async (status: Call['status'], more: Partial<Call> = {}, numbers?: object[]) => {
     const { MessageItem } = await import('../web/src/features/conversations/message-item')
     const message = { id: 'm1', contactId: 'c1', channel: 'call', direction: 'out', status: 'sent', source: 'me', body: 'Outgoing call', files: [], createdAt: 1, call: { id: 'k1', providerSid: 'CA1', status, durationSec: 0, toNumber: US, fromNumber: LOCAL, ...more } } as unknown as MessageView
-    return show(createElement(MessageItem, { message, contact, first: true, last: true, onToggle: () => {} }))
+    return show(createElement(MessageItem, { message, contact, first: true, last: true, onToggle: () => {} }), numbers)
   }
   afterEach(() => { delete web.over.CA1 })
+  it('says that its recording is on its way, on a number that is recorded', async () => {
+    const now = { startedAt: Date.now() - 60_000, durationSec: 40 }, coming = expect.stringContaining('The recording is on its way')
+    expect([await card('completed', now, [{ number: LOCAL, recorded: true }]), await card('completed', now, [{ number: LOCAL }])]).toEqual([coming, expect.not.stringContaining('on its way')])
+  })
   it('stops saying "Calling" at once, and says what Twilio found when that is there', async () => {
     expect(await card('ringing')).toContain('>Calling<')
     web.over.CA1 = { answered: false, sec: 0 }

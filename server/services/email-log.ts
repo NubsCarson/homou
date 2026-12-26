@@ -3,7 +3,7 @@ import { and, desc, eq, gt, gte, inArray, isNull, lte, notExists, sql } from 'dr
 import { resultId } from '../../shared/calls.ts'
 import type { EmailEvent, EmailSend } from '../../shared/campaigns.ts'
 import type { Call, Message } from '../../shared/types.ts'
-import { db, emailEvents, emailSends, forgotten, messages, workflowPeople, workflowRuns } from '../db/index.ts'
+import { db, emailEvents, emailSends, forgotten, messages, withDeleted, workflowPeople, workflowRuns } from '../db/index.ts'
 import { changed, emit, type EventType } from '../lib/bus.ts'
 import { block } from './never-email.ts'
 
@@ -13,16 +13,16 @@ export type EmailOrigin = Partial<Pick<EmailSend, 'workflowId' | 'runId' | 'step
 const row = (messageId: string) => db.select().from(emailSends).where(eq(emailSends.messageId, messageId)).get()
 
 /** Called when an email is written. It only counts once `noteSent` says it went out, so until then sentAt is 0. */
-export function rememberOrigin(m: Pick<Message, 'id' | 'contactId' | 'mailboxId' | 'runId' | 'source'>, origin: EmailOrigin = {}) {
+export function rememberOrigin(m: Pick<Message, 'id' | 'contactId' | 'mailboxId' | 'runId' | 'source' | 'memberId'>, origin: EmailOrigin = {}) {
   const run = (m.source === 'workflow' || m.source === 'campaign') && m.runId ? db.select().from(workflowRuns).where(eq(workflowRuns.id, m.runId)).get() : undefined
-  db.insert(emailSends).values({ messageId: m.id, token: randomBytes(12).toString('base64url'), contactId: m.contactId, mailboxId: m.mailboxId ?? 'main', workflowId: run?.workflowId, runId: run?.id, stepId: run?.stepId, ...origin, sentAt: 0 }).onConflictDoNothing().run()
+  db.insert(emailSends).values({ messageId: m.id, token: randomBytes(12).toString('base64url'), contactId: m.contactId, mailboxId: m.mailboxId ?? 'main', memberId: m.memberId, workflowId: run?.workflowId, runId: run?.id, stepId: run?.stepId, ...origin, sentAt: 0 }).onConflictDoNothing().run()
 }
 /** It went out. Only the first time counts, however often it was tried or found again. From now on this person hears from that mailbox in this automation. */
 export function noteSent(messageId: string, practice: boolean, at = Date.now()) {
   const send = db.update(emailSends).set({ sentAt: at, practice }).where(and(eq(emailSends.messageId, messageId), eq(emailSends.sentAt, 0))).returning().get()
   if (!send) return
   const { workflowId, contactId, runId, stepId, mailboxId } = send
-  const person = workflowId && contactId ? db.select().from(workflowPeople).where(and(eq(workflowPeople.workflowId, workflowId), eq(workflowPeople.contactId, contactId))).get() : undefined
+  const person = workflowId && contactId ? withDeleted(() => db.select().from(workflowPeople).where(and(eq(workflowPeople.workflowId, workflowId), eq(workflowPeople.contactId, contactId))).get()) : undefined
   if (person) {
     db.update(workflowPeople).set({ mailboxId, mailboxAt: person.mailboxId === mailboxId ? person.mailboxAt ?? at : at, firstEmailAt: person.firstEmailAt ?? at, lastEmailAt: Math.max(person.lastEmailAt ?? 0, at) }).where(eq(workflowPeople.id, person.id)).run()
     if (!person.firstEmailAt) emit('campaign.started', { contactId, messageId, data: { workflowId, personId: person.id, runId, stepId } })
@@ -48,7 +48,7 @@ export function noteEvent(messageId: string, e: { type: EmailEvent['type']; at?:
     const ref = e.ref ?? (e.at ? [e.type, messageId, e.at, e.url].join(':') : undefined)
     if (!db.insert(emailEvents).values({ messageId, type: e.type, at, machine: !!e.machine, url: e.url, detail: e.detail, ref }).onConflictDoNothing().run().changes) return
     // Nothing happens to an email that never left, so this is proof that it did, even if Google went quiet while it was sent.
-    if (!send.sentAt) noteSent(messageId, send.practice, Math.min(at, db.select({ at: messages.createdAt }).from(messages).where(eq(messages.id, messageId)).get()?.at ?? at))
+    if (!send.sentAt) noteSent(messageId, send.practice, Math.min(at, withDeleted(() => db.select({ at: messages.createdAt }).from(messages).where(eq(messages.id, messageId)).get())?.at ?? at))
     if (e.machine) return
     const column = COLUMN[e.type], first = send[column] == null
     if (first || at < send[column]!) db.update(emailSends).set({ [column]: at }).where(eq(emailSends.messageId, messageId)).run()
@@ -60,7 +60,7 @@ export function noteEvent(messageId: string, e: { type: EmailEvent['type']; at?:
 }
 
 /** Where an email went. Of a contact that was deleted since, only that is kept. */
-const sentTo = (messageId: string) => db.select({ to: messages.toAddress }).from(messages).where(eq(messages.id, messageId)).get()?.to ?? db.get<{ to: string } | undefined>(sql`select substr(sid, ${`mail:${messageId}:`.length + 1}) "to" from ${forgotten} where sid like ${`mail:${messageId}:%`}`)?.to
+export const sentTo = (messageId: string) => withDeleted(() => db.select({ to: messages.toAddress }).from(messages).where(eq(messages.id, messageId)).get())?.to ?? db.get<{ to: string } | undefined>(sql`select substr(sid, ${`mail:${messageId}:`.length + 1}) "to" from ${forgotten} where sid like ${`mail:${messageId}:%`}`)?.to
 /** Called before contacts are deleted: whoever unsubscribes from an email they still have must stay out, also when the next file brings them in again. */
 export const keepAddresses = (contactId: string) => { db.run(sql`insert or ignore into ${forgotten} select 'mail:' || s.message_id || ':' || m.to_address from email_sends s join messages m on m.id = s.message_id where s.contact_id = ${contactId} and (s.workflow_id is not null or m.run_id like 'many:%') and s.sent_at > 0 and not s.practice and m.to_address is not null`) }
 

@@ -14,7 +14,7 @@ import { createContact } from '../server/services/contacts.ts'
 import { createField, deleteField } from '../server/services/fields.ts'
 import { shape } from '../web/src/features/dashboards/shape.ts'
 
-const call = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/dashboards${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: res.status, json: await res.json() } }
+const call = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/dashboards${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, { door: 'home' }); return { status: res.status, json: await res.json() } }
 const tool = async (name: string, args: unknown) => { const t = findTool(name)!, input = parseArgs(t, args); return { title: t.title(input), text: await t.run(input) } }
 const count: Query = { source: 'contacts', measures: [{ metric: 'contacts' }] }, bySource: Query = { ...count, groupBy: { field: 'contact.source' } }
 const number: WidgetInput = { title: 'New contacts', type: 'number', query: count }

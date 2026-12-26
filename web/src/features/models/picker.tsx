@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { useGo } from '@/features/needs/use-need'
 import { dayLabel } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useOwnsAi, useWhyOff } from '@/features/ai/data'
 import { connected, resolve, shortName, useModels } from './data'
 
 /** Where an AI is connected, in Settings. */
@@ -39,8 +40,9 @@ export function DefaultPicker({ tier, onPick, ...look }: Look & { tier: 'smart' 
 type Row = { value: ModelChoice | null; label: string; hint: string }
 function Picker({ view, value, shown = value ?? 'smart', first, use, onPick, look = 'field', id, disabled, className, 'aria-label': label = 'Model' }: Look & { view: ModelsView | undefined; value: ModelChoice | null; /** What the button says when nothing is chosen. */ shown?: ModelChoice; first: Row[]; use: ModelUse; onPick: (v: ModelChoice | null) => void }) {
   const [open, setOpen] = useState(false), [search, setSearch] = useState(''), [all, setAll] = useState<string[]>([])
-  const now = resolve(view, shown), on = connected(view), follows = first.find(f => f.value === value), box = useRef<HTMLDivElement>(null), go = useGo()
+  const now = resolve(view, shown), on = connected(view), follows = first.find(f => f.value === value), box = useRef<HTMLDivElement>(null), go = useGo(), mine = useOwnsAi(), why = useWhyOff()
   // Whatever is open here waits, and you come back to it.
+  if (view && !on.length && !mine) return look === 'quiet' ? null : <p id={id} className={cn('text-[13px] text-pretty text-muted-foreground', className)}>{why}</p>
   if (view && !on.length) return <Button asChild variant={look === 'quiet' ? 'ghost' : 'outline'} size={look === 'quiet' ? 'sm' : 'default'} className={cn(look === 'quiet' ? 'rounded-lg px-2 font-normal text-muted-foreground' : 'w-full justify-start font-normal', className)}><Link id={id} to={CONNECT_AI} onClick={e => { e.preventDefault(); go('ai') }}><Plus />{NEEDS.ai.action}</Link></Button>
   const pick = (v: ModelChoice | null) => { setOpen(false); if (v !== value) onPick(v) }
   const says = now.gone ? `${now.name} is not there any more` : now.state?.problem?.message
@@ -86,10 +88,10 @@ function Picker({ view, value, shown = value ?? 'smart', first, use, onPick, loo
             ))}
           </CommandList>
         </Command>
-        <div className="flex shrink-0 items-center gap-1 border-t p-1">
+        {mine && <div className="flex shrink-0 items-center gap-1 border-t p-1">
           {on.length < COMPANIES.length && <Button asChild variant="ghost" size="sm" className="font-normal text-muted-foreground"><Link to={CONNECT_AI} onClick={() => setOpen(false)}><Plus />Connect another AI</Link></Button>}
           {first.some(f => f.value) && <Button asChild variant="ghost" size="sm" className="ml-auto font-normal text-muted-foreground"><Link to="/settings/ai" onClick={() => setOpen(false)}>Change the default</Link></Button>}
-        </div>
+        </div>}
       </PopoverContent>
     </Popover>
   )

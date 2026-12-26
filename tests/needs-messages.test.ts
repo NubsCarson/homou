@@ -22,7 +22,7 @@ describe('a {{tag}} that comes out blank', () => {
     for (const f of contactFields({ customFields: listFields(), tags: [], pipelines: [] })) expect(needOfTag(f.path), f.path).toBeNull()
   })
   it('knows the need of every detail about you that can go in a message', () => {
-    for (const f of accountFields.filter(x => !x.path.startsWith('right_now.'))) expect(lookUp(needOfTag(f.path))?.to, f.path).toMatch(/^\/settings\/business#/)
+    for (const f of accountFields.filter(x => !x.path.startsWith('right_now.'))) expect(lookUp(needOfTag(f.path))?.to, f.path).toMatch(f.path.startsWith('user.') ? /^\/settings\/profile#/ : /^\/settings\/business#/)
     expect(appointmentFields({ customFields: [], tags: [], pipelines: [] }).some(f => f.path === 'appointment.manage_link')).toBe(true)
   })
   it('has nothing to wait for once the detail is there', () => {

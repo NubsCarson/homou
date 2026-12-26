@@ -22,7 +22,7 @@ import { readCsv } from '../web/src/features/contacts/csv'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-home-')), folder = path.join(home, 'Downloads')
 const HOUR = 3_600_000
 const call = async (method: string, at: string, data?: unknown) => {
-  const raw = data instanceof Buffer, res = await app.request(`/api/leads${at}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', ...(raw ? {} : { 'content-type': 'application/json' }) }, body: raw ? new Uint8Array(data) : data === undefined ? undefined : JSON.stringify(data) })
+  const raw = data instanceof Buffer, res = await app.request(`/api/leads${at}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', ...(raw ? {} : { 'content-type': 'application/json' }) }, body: raw ? new Uint8Array(data) : data === undefined ? undefined : JSON.stringify(data) }, { door: 'home' })
   return { status: res.status, headers: res.headers, text: await res.clone().text(), json: await res.json().catch(() => null) }
 }
 const APOLLO = `First Name,Last Name,Title,Company,Email,Contact Owner
@@ -233,7 +233,7 @@ describe('what the Mac app asks', () => {
     expect(somethingBefore(soon, now)).toBe(false)
   })
   it('answers with what the Dock and the sleep setting need', async () => {
-    expect((await call('GET', '/app')).json).toEqual({ mac: process.platform === 'darwin', built: expect.any(Boolean), unread: 0, awake: false })
+    expect((await call('GET', '/app')).json).toEqual({ mac: process.platform === 'darwin', built: expect.any(Boolean), inApp: false, unread: 0, awake: false })
   })
 })
 

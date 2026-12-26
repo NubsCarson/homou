@@ -1,17 +1,20 @@
 import { ChevronLeft, ChevronRight, Download, FolderClosed, Trash2, X } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { FileRow } from '@shared/types'
+import { FIRST_ID } from '@shared/team'
 import { ContactPicker } from '@/components/app/contact'
+import { PersonName, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { dateTime, fileSize } from '@/lib/format'
+import { useMine } from '@/features/records/assign'
 import { downloadUrl, fileUrl, folderOf, iconOf, kindOf, patchFile, removeFile } from './files'
 import { MoveMenu } from './move-menu'
 
 /** One file, large, with its details. Arrow keys go to the next and previous file of the list it was opened from. */
 export function FilePreview({ files, openId, onOpen }: { files: FileRow[]; openId: string | null; onOpen: (id: string | null) => void }) {
   const at = files.findIndex(f => f.id === openId)
-  const file = files[at]
+  const file = files[at], team = usePeople().team.length > 0, mine = useMine()
   const step = (by: number) => { const next = files[at + by]; if (next) onOpen(next.id) }
   useEffect(() => {
     if (!file) return
@@ -36,8 +39,9 @@ export function FilePreview({ files, openId, onOpen }: { files: FileRow[]; openI
               <aside className="shrink-0 space-y-3 border-t p-4 text-[13px] md:w-64 md:border-t-0 md:border-l">
                 <Detail label="Folder">{file.messageId ? <span className="flex h-8 items-center gap-2 text-muted-foreground"><FolderClosed className="size-4" />{folderOf(file)}</span> : <MoveMenu file={file}><Button variant="outline" size="sm" className="w-full justify-start font-normal"><FolderClosed />{folderOf(file)}</Button></MoveMenu>}</Detail>
                 <Detail label="Contact"><ContactPicker value={file.contactId} placeholder="Link a contact" className="h-8" onChange={(contactId, c) => void patchFile(file.id, { contactId }, { contactId, contactName: c?.name ?? null })} /></Detail>
+                {team && !file.messageId && <Detail label="Added by"><span className="flex h-6 items-center"><PersonName id={file.memberId ?? FIRST_ID} full /></span></Detail>}
                 <p className="text-muted-foreground tabular-nums">{fileSize(file.size)}<br />Added {dateTime(file.createdAt).replace(/^(Today|Yesterday)/, w => w.toLowerCase())}</p>
-                <Button variant="ghost" size="sm" className="-ml-2 text-destructive hover:text-destructive" onClick={() => { onOpen(files[at + 1]?.id ?? files[at - 1]?.id ?? null); removeFile(file.id, `${file.name} deleted`) }}><Trash2 />Delete</Button>
+                {mine(file.memberId) && <Button variant="ghost" size="sm" className="-ml-2 text-destructive hover:text-destructive" onClick={() => { onOpen(files[at + 1]?.id ?? files[at - 1]?.id ?? null); removeFile(file.id, `${file.name} deleted`) }}><Trash2 />Delete</Button>}
               </aside>
             </div>
           </>

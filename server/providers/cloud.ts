@@ -5,6 +5,7 @@ import { liveCalendar, onPush, receivers, sources, type Pulled } from './cloud-h
 import type { CloudStatus } from '../../shared/booking.ts'
 import type { EmailSend } from '../../shared/campaigns.ts'
 import { contacts, db, emailSends } from '../db/index.ts'
+import { ownDomain, teamAddress } from '../lib/address.ts'
 import { changed, onEvent, runAs, tabsOpen } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError, needs } from '../lib/errors.ts'
@@ -38,6 +39,8 @@ const forget = () => Object.assign(live, { failures: 0, problem: null, stuck: fa
 export const ownUrl = (): string | null => { const s = online(); return s?.token && s.liveAt ? s.url : null }
 /** The same, or the page of the computer that does the sending. */
 export const cloudUrl = (): string | null => { const reach = duty.mine() ? null : duty.reach(); return reach ? reach.page : ownUrl() }
+/** For links customers see. Once the CRM runs online under a domain of its own, everything has that one address, and it leads on to the page (host/online.ts). */
+export const customerAddress = () => (process.env.CRM_HOST && ownUrl() && ownDomain() ? teamAddress() : cloudUrl())
 export const cloudReady = () => cloudUrl() !== null
 /** Where the page is and its keys, for "Test it" in the settings. Null while it is not connected. */
 export const publicPage = () => { const s = online(); return s?.token ? { ...s, token: s.token } : null }

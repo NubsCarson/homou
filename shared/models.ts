@@ -5,7 +5,8 @@
  *   GET    /models                          ModelsView
  *   PATCH  /models                          { smart?: ModelId | null, fast?: ModelId | null } -> ModelsView. Null goes back to choosing by itself.
  *   POST   /companies/:company/connect      ConnectInput -> ModelsView. One tiny call first, saved only when that works. Error code 'connect_failed'.
- *   POST   /companies/:company/signin       -> { url }. Only where `signin` is 'browser'. The page comes back to the server, and the state changes by itself.
+ *   POST   /companies/:company/signin       -> { url }. Where `signin` is 'browser'. The page comes back to the server, and the state changes by itself. For Claude `url` is null: Claude Code opens the page, and `login` says how it goes.
+ *   DELETE /companies/claude/signin         -> ModelsView. Stops that.
  *   POST   /companies/:company/refresh      -> ModelsView. Reads the company's own list again.
  *   DELETE /companies/:company              -> ModelsView
  * "Test it" is the test every connection has: POST /api/connections/:company/test.
@@ -66,6 +67,11 @@ export type Model = {
 
 /** Why a company does not answer right now. */
 export type AiProblem = { code: 'plan_limit' | 'credits' | 'signin' | 'key' | 'offline' | 'overloaded'; message: string; until: number | null }
+export type ClaudeSignIn = 'here' | 'out' | 'missing'
+/** Signing in to Claude Code from here. open: its page is, and waits for a yes. trying: that came, and it is being connected. */
+export type ClaudeLogin = { state: 'open' } | { state: 'trying' } | { state: 'failed'; message: string }
+/** The same by hand, in a terminal. */
+export const CLAUDE_LOGIN = 'claude auth login'
 export type CompanyState = {
   key: CompanyKey
   connected: boolean
@@ -73,8 +79,14 @@ export type CompanyState = {
   mode: 'signin' | 'key' | 'local' | null
   /** The last characters of the key. */
   keyHint: string | null
-  /** A way in without a key. here: one click, because this computer is signed in already. browser: a page of the company opens. */
-  signin: 'here' | 'browser' | null
+  /**
+   * A way in without a key. here: one click, because this computer is signed in already. browser: a page of the company opens.
+   * The others are only for Claude, whose sign-in is that of Claude Code. out: that is on this computer, with nobody signed in. missing: it is not
+   * on this computer. looking: not known yet. Null for Claude: it did not say.
+   */
+  signin: 'browser' | ClaudeSignIn | 'looking' | null
+  /** Claude only, once somebody started to sign in to Claude Code here. */
+  login?: ClaudeLogin | null
   /** Ollama only: where it answers. */
   address: string | null
   problem: AiProblem | null
@@ -127,7 +139,7 @@ export const COMPANY: Record<CompanyKey, Company> = {
     name: 'Claude', by: 'Anthropic', gives: 'Anthropic\'s models, for writing, answers and agents.', costs: 'Your Claude plan, or pay per use', words: 'assistant sonnet opus haiku',
     billed: 'Billed by Anthropic for what you use. Needed when agents work all day or your plan\'s limits get in the way.',
     keyUrl: 'https://platform.claude.com/settings/keys', keyLooks: 'sk-ant-…', billingUrl: 'https://platform.claude.com/settings/billing',
-    steps: ['Add a few dollars of credit', 'Make a key and copy it', 'Paste it here'],
+    steps: ['Add a few dollars of credit', 'Make a key. If it asks where your code runs, pick "Somewhere else". Then copy it', 'Paste it here'],
   },
   openai: {
     name: 'ChatGPT', by: 'OpenAI', gives: 'OpenAI\'s models, for writing, answers and agents.', costs: 'Your ChatGPT plan, or pay per use', words: 'openai gpt',

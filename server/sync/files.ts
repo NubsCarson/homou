@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { eq, lt } from 'drizzle-orm'
-import { db, files, sqlite, syncConflicts, syncFiles as known } from '../db/index.ts'
+import { db, files, sqlite, syncConflicts, syncFiles as known, withDeleted } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { FILES_DIR } from '../lib/paths.ts'
@@ -11,9 +11,9 @@ import { download, listObjects, removeObjects, SupabaseError, upload } from './s
 const DAY = 86_400_000, AGAIN = 10 * 60_000
 type Todo = { path: string; name: string; mime: string; size: number }
 /** Files whose bytes are not known to be in both places yet, newest first. */
-const todo = (limit: number) => sqlite.prepare(`select f.path, max(f.name) name, max(f.mime) mime, max(f.size) size from files f left join sync_files s on s.path = f.path
-  where s.path is null or (s.state = 'missing' and s.tried_at < ?) group by f.path order by max(f.created_at) desc limit ?`).all(Date.now() - AGAIN, limit) as Todo[]
-export const filesWaiting = () => sqlite.prepare(`select count(distinct f.path) from files f left join sync_files s on s.path = f.path where s.path is null or s.state = 'missing'`).pluck().get() as number
+const todo = (limit: number) => withDeleted(() => sqlite.prepare(`select f.path, max(f.name) name, max(f.mime) mime, max(f.size) size from files f left join sync_files s on s.path = f.path
+  where s.path is null or (s.state = 'missing' and s.tried_at < ?) group by f.path order by max(f.created_at) desc limit ?`).all(Date.now() - AGAIN, limit) as Todo[])
+export const filesWaiting = () => withDeleted(() => sqlite.prepare(`select count(distinct f.path) from files f left join sync_files s on s.path = f.path where s.path is null or s.state = 'missing'`).pluck().get() as number)
 export const filesTooBig = () => db.selectDistinct({ name: files.name, size: files.size }).from(files).innerJoin(known, eq(known.path, files.path)).where(eq(known.state, 'too_big')).all()
 
 const mark = (file: string, state: typeof known.$inferSelect['state']) => { const row = { state, triedAt: Date.now() }; db.insert(known).values({ path: file, ...row }).onConflictDoUpdate({ target: known.path, set: row }).run() }
@@ -48,7 +48,7 @@ export async function tidyUp() {
   if (!to || link()?.phase !== 'live' || !duty.mine() || Date.now() - tidiedAt < DAY) return
   tidiedAt = Date.now()
   db.delete(syncConflicts).where(lt(syncConflicts.createdAt, Date.now() - 30 * DAY)).run()
-  const used = new Set(db.select({ path: files.path }).from(files).all().map(f => f.path)), gone: string[] = []
+  const used = new Set(withDeleted(() => db.select({ path: files.path }).from(files).all()).map(f => f.path)), gone: string[] = []
   for (let from = 0; ; from += 1000) {
     const list = await listObjects(to, from)
     gone.push(...list.filter(o => !used.has(o.name) && Date.now() - Date.parse(o.created_at) > 30 * DAY).map(o => o.name))

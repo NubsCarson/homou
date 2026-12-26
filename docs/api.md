@@ -1,6 +1,6 @@
 # The API
 
-What the screens and the server agreed on. Contacts, opportunities, messages, calendars and settings are not in here, read `server/routes/crm.ts` for those. Everything below is under `/api` and only answers on this computer.
+What the screens and the server agreed on. Contacts, opportunities, messages, calendars and settings are not in here, read `server/routes/crm.ts` for those. Everything below is under `/api` and only answers on this computer. Who may ask what in a team is under Teams.
 
 ## Automations (`server/routes/workflows.ts`)
 On screen they are automations. The code, the tables, `/api/workflows` and `/workflows` keep the word workflow. Types are in `shared/campaigns.ts`, `shared/workflows.ts` and `shared/views.ts`, what may be sent is in `shared/inputs.ts`. Fixed paths stand before `/:id`.
@@ -13,7 +13,7 @@ On screen they are automations. The code, the tables, `/api/workflows` and `/wor
 | Route | Returns |
 |---|---|
 | `GET /workflows` | `WorkflowSummary[]`, last changed first |
-| `POST /workflows` `{ name, description?, graph?, settings?: SettingsPatch, list?: true }` | `Workflow`, a draft. `list` starts with what fits a list of people: `DEFAULT_SENDING`, `LIST_EMAIL`, every connected mailbox, stop when they answer, once per person |
+| `POST /workflows` `{ name, description?, graph?, settings?: SettingsPatch, list?: true }` | `Workflow`, a draft. Texts and emails go out from 8 AM to 8 PM (`DAYTIME`) unless `settings.window` says otherwise, null is at any hour. `list` starts with what fits a list of people: `DEFAULT_SENDING`, `LIST_EMAIL`, every connected mailbox, stop when they answer, once per person |
 | `GET /workflows/email-stats?kind=campaigns\|all&from=&to=` or `&range=30d` | `EmailReport` without `steps`. Over every email campaign, or over every automation |
 | `POST /workflows/write` `{ workflowId, stepId, prompt, model? }` | `{ wordings: Wording[] }` written by AI. Nothing is saved |
 | `GET /workflows/contact/:contactId` | `PersonView[]`, one per automation, the ones they are still in first |
@@ -71,6 +71,8 @@ Live topics: `workflows` for automations, their people and the never-email list,
 | `web/src/features/mailboxes` | `MailboxesTab`, `NeverEmail` |
 | `web/src/lib/queries.ts` | `useMailboxes`, `useCameFrom(recordId)` |
 
+**With a team** there are `TEAM_STEPS` (assign, followers), `TEAM_TRIGGERS` (assigned_changed, teammate_answered) and `TEAM_FIELDS` in `shared/workflows.ts`. `fieldsOf(def, team)` gives the settings of a step, for the screen and for AI. `PATCH /workflows/:id` takes `openedAt` with `graph` and answers 409 `stale`. 403 `no_right` when a member has it send from somebody else's own mailbox or number.
+
 ## Never email (`server/routes/blocklist.ts`)
 | Route | Returns |
 |---|---|
@@ -121,8 +123,9 @@ Any AI route answers 409 with `code: 'not_connected'`, `data: 'claude'` when no 
 | `GET /ai/models` | `ModelsView`: every company, the models of the connected ones, what the three words stand for now, and what you picked |
 | `PATCH /ai/models` `{ smart?, fast? }` | `ModelsView`. `null` goes back to choosing by itself |
 | `POST /ai/companies/:company/connect` `{ mode: 'key', key }`, `{ mode: 'signin' }` or `{ mode: 'local', address? }` | `ModelsView`. One tiny question first, saved only when that works (400 `connect_failed`) |
-| `POST /ai/companies/:company/signin` | `{ url }` of a page of the company, which comes back to `/auth/callback`. Only where `signin` is `browser` |
-| `POST /ai/companies/:company/refresh` | `ModelsView`, with its own list of models read again |
+| `POST /ai/companies/:company/signin` | `{ url }` of a page of the company, which comes back to `/auth/callback`. Where `signin` is `browser`. For `claude` Claude Code itself opens the page with `claude auth login`, `url` is null, and `login` in the view says how it goes: `open`, `trying`, or `failed` with a message. Once somebody said yes it connects by itself |
+| `DELETE /ai/companies/claude/signin` | `ModelsView`. Stops that |
+| `POST /ai/companies/:company/refresh` | `ModelsView`, with its own list of models read again. For `claude` it looks anew who is signed in to Claude Code, which `signin` says: `here`, `out` (nobody), `missing` (not on this computer), `looking`, or `null` when it did not answer. Whoever was signing in and did it by hand is connected then |
 | `DELETE /ai/companies/:company` | `ModelsView` |
 
 An error that comes from a model carries `ModelErrorData`: the company and the model. The screen offers another one that is connected. Nothing switches by itself. `model_gone`: the company does not offer it any more. `model_closed`: this account may not use it, or it cannot do what is needed there.
@@ -138,22 +141,25 @@ Types in `shared/views.ts`. As many numbers as wanted, one of them the default. 
 | `GET /phone/owned` | `PhoneOwned[]`: on the account and not used here |
 | `POST /phone/buy` `{ phoneNumber, monthly }` | `PhoneStatus`. Only ever called from an explicit click that shows number and price. 409 `search_again` when it was not offered at that price in the last half hour. Twilio is asked once, and a lost answer is looked up on the account |
 | `POST /phone/use` `{ sid, takeOver? }` | `PhoneStatus`. Use a number already on the account. 409 `number_in_use` with `data.usedBy` when it works for another tool and `takeOver` is not set |
-| `PATCH /phone/lines/:sid` `{ label?, greeting?, toVoicemail?, isDefault? }` | `PhoneStatus` |
+| `PATCH /phone/lines/:sid` `{ label?, greeting?, toVoicemail?, isDefault?, memberId?, ring?, record?, notice?, transcripts? }` | `PhoneStatus`. `:sid` may be the number itself, which is how somebody changes their own: who rings and the greeting. With another `memberId` the number rings that person alone, and its own greeting stays with whoever had it (`greetingOf`, `of`): it is there again when the number comes back to them. `notice` is what the other side hears about recording, empty for nothing. 409 `terms` with `data.link` when Twilio's terms for transcripts are still open |
 | `GET /phone/lines/:sid/uses` | `PhoneUses`: what giving it back would touch |
 | `POST /phone/lines/:sid/leave` | `PhoneStatus`. Back to its old settings, still on the account. 502 `cannot_restore` when that fails |
 | `POST /phone/lines/:sid/give-back` `{ number }` | `PhoneStatus`. Cancels it at Twilio. Only ever called from an explicit click |
 | `POST /phone/lines/:sid/repair` | `PhoneStatus`. Its calls come here again, after somebody changed that at Twilio |
 | `POST /phone/disconnect` `{ force? }` | `PhoneStatus`. Restores the original settings of every number. 502 `cannot_restore` when that fails; `force` forgets them anyway |
-| `PATCH /phone/settings` `{ record?, voicemailGreeting? , ringSeconds? }` | `PhoneStatus`. For all numbers |
+| `PATCH /phone/settings` `{ voicemailGreeting?, ringSeconds? }` | `PhoneStatus`. For all numbers |
+| `PUT /phone/greetings/:who` `{ fileId }`, `DELETE /phone/greetings/:who` | `PhoneStatus`. A greeting in somebody's own voice, and back to the written one. `:who` is a number, the id of a person (for their numbers) or `all`, which only an owner changes. The file is what `web/src/lib/phone-sound.ts` makes: WAV, 8,000 Hz, one channel, 16 bits, under two minutes. `spoken` in the status has them. The one of somebody who left stays for the 30 days in which they can be brought back, and is then deleted here and at Twilio |
 | `GET /phone/token` | `{ token, identity }` for the browser phone |
 | `POST /phone/sync` | `{ ok: true }` check for new texts and calls now |
-| `GET /phone/recordings/:callId` | redirect to the audio saved on this computer, 404 until it is ready |
-| `GET /phone/from?contactId=&for=` | `{ number, problem }`: the number somebody is texted from when nobody picks another one. `for=call` for calls |
+| `GET /phone/recordings/:callId` | redirect to the audio saved on this computer, 404 until it is ready. One that is deleted under Files is gone from its call too (`recordingFileId` empty) and is not fetched again. The transcript stays |
+| `GET /phone/from?contactId=&for=` | `{ number, problem, note? }`: the number somebody is texted from when nobody picks another one. `for=call` for calls |
 | `POST /phone/dial` `{ phone, contactId?, from?, taskId?, again?, tab? }` | `{ phone, contactId, name, connected, practice, from }`. Checks a call before it is made: emergency numbers, do not disturb, sample people, your own number. `connected` false means there is no line yet, `practice` that nothing rings. With `taskId` it is a call from the list and the rules of the list count too: not at night there, not a wrong number, nobody a second time today unless `again`. With `tab` it takes the line, and 409 `busy` when another window is on a call |
 | `POST /phone/line` `{ tab, on }` | `{ ok: true }`. Which window is on a call. Said every few seconds while it goes on, and forgotten after 90 seconds of silence |
 | `GET /phone/blocked` | `{ why }`: why Twilio blocks calls to US and Canadian phones, or `null`. Asked when a call ended at once, because the browser is not told |
-| `GET /phone/caller?phone=` | `{ contactId, name, companyName }` or `null` |
-| `GET /phone/calls?contactId=&since=` | `RecentCall[]`, newest first, 30 max without `since` |
+| `GET /phone/caller?phone=&line=` | `{ contactId, name, companyName }` or `null`. In a team also `of` and `first`: whose contact it is, and who is asked first. For somebody one does not see `contactId` and `name` are null |
+| `GET /phone/calls?contactId=&since=&who=&number=&missed=&search=&limit=&before=` | `RecentCall[]`, newest first, 30 without `limit` and 1,000 at most. `before`: the id of the last one you have, for what is older. `who`: `me` or a teammate, for what they made, took or missed. `number`: one of yours. `search` finds names, numbers, notes and what was said, and `found` has the words around it |
+| `GET /phone/calls/:id` | The `Call` with its transcript, and `writing` while there is none. 404 for somebody who does not see the contact |
+| `POST /phone/calls/:id/write` | `{ ok }`. Writes it down again after that failed |
 | `POST /phone/calls` `{ phone, contactId?, direction, sid?, line?, answered?, outcome?, notes? }` | `Call`. With `sid` a call running in the browser, without it one made on another phone. `line` is your number |
 | `PATCH /phone/calls/:id` `{ outcome?, taskId?, at?, notes?, onContact? }` | `Resulted`: the call, and what became of its tasks. `outcome` is the id of a result, `null` takes it back with everything it did. `at` is when to call again. `before` in the answer is what to send for Undo. `onContact` also keeps the notes on the contact |
 | `GET /phone/results` | `CallResult[]`: what can be said about a call, in the order of the owner. `off` is hidden, `gone` removed and only there for old calls |
@@ -163,9 +169,27 @@ Types in `shared/views.ts`. As many numbers as wanted, one of them the default. 
 | `POST /phone/list/check` `{ ids, agreed? }` | `CallCheck`: whom calling these contacts would reach, who waits because it is night there, and who is left out and why |
 | `POST /phone/list` `{ ids }` | `{ taskIds, added }`. Puts them on the list of calls, each of them once |
 
+**Handing a call over** (`server/providers/twilio-handover.ts`). `sid` is the id of the call at Twilio, which every browser on it gets as `callSid`.
+| Route | Returns |
+|---|---|
+| `GET /phone/handover/who` | `CanAnswer[]`: the teammates who take calls, those who can answer right now first |
+| `POST /phone/handover` `{ sid, to: { memberId } \| { phone }, ask }` | `HandoverView`. Only by whoever has the call. `ask`: the customer hears music, and the browser calls the other one with what is in `connect`. 409 `over` when they hung up, `busy` while an older script is replaced. When whoever gets it does not see the contact, the notes so far move from the call to the contact |
+| `POST /phone/handover/talk` `{ sid, talk }` | `{ ok }`. Which call the talk before it is. Without it nobody can be given the customer, so the browser says it until it worked |
+| `POST /phone/handover/now` `{ sid }` | `HandoverView`. Whoever was asked gets the customer. 409 `over` when the customer hung up, `gone` when the other one did |
+| `POST /phone/handover/back` `{ sid }` | `{ ok }`. It rings whoever gave it away, and then takes a message. 409 `taken` when somebody has it or picked up their phone |
+| `GET /phone/handover?sid=` | `HandoverView` or `null` when it is over. `picked`: a phone was picked up, and whether by a person is not known yet. Topic `handover` |
+
+`POST /phone/calls` with `answered` by somebody else's browser makes it their call. The setting `phone_handovers` holds what is under way, `watchHandovers()` looks after it every 3 seconds, and `conclude()` writes down how it ended. Somebody who hangs up while they wait for whoever is asked first counts as an answered call, and somebody who was handed over right away and reached nobody as a missed one. A browser is told with `kind` what rings: `ask`, `give` or `back`.
+
+**Recordings and transcripts.** Each number says for itself whether its calls are recorded (`Line.record`), what the other side hears about it (`notice`) and whether they are written down (`transcripts`). A number without `record` goes by the one switch for all from before (`phone_settings.record`), which nothing changes any more. `server/providers/twilio-transcripts.ts` hands a recording to Twilio, asks every ten seconds how far it is, and keeps what is under way or failed in the setting `phone_transcripts`. The text on the call has one turn a line, `[0:05] Them: Hello`, with `Us` for our side: `writeSaid()` and `readSaid()` in `shared/calls.ts`. Voicemails are plain text. `web/src/features/phone/recording.tsx` has the one player and the one transcript, for the call log and the conversation.
+
+**An incoming call** leaves the conversation unread once it is over, also when somebody answered (`keepCall()` in `messages.ts`). When it is open all the time, a click on its line in the list reads it. Whose customer or number it was hears who answered.
+
 **How a call went.** `shared/calls.ts` has the seven results, `server/services/call-results.ts` the own ones (setting `call_results`) and what each does. A result is kept by id, so a new name changes nothing else. `setResult()` acts on the open call tasks of that person, remembers what it did, and an Undo puts back exactly that. Older words ("Left a voicemail") are read as the closest result by `resultId()`.
 
 **The list of calls** is nothing but the open tasks of type `call`. `server/services/call-list.ts` says who can be called, and `mayCall()` checks it again for every single call. `server/lib/their-time.ts` knows what time it is for somebody: their own time zone, or the ones their area code lies in. `web/src/features/phone/session.ts` holds one sitting, for one window.
+
+**In a team** members get only their own lines from `GET /phone/status`, without prices or the account. `POST /phone/dial` answers with `of` for somebody one does not see, and `POST /phone/calls` with `null` for a teammate's own phone, which is never a contact.
 
 **In automations** a result is the event `call.result` `{ callId, direction, result }`, sent once the few seconds for Undo are over (`tellResults()`, which also sends what a closed CRM still owes). The trigger `call_ended` with `status: 'picked'` and `results: id[]` starts with it, once per call. The step `wait_call` waits for the next result of that person after it and goes on by `branches` on `call.result`, or by the last one after `timeout`. A `create_task` step of type `call` makes no second open call for the same person.
 
@@ -209,13 +233,14 @@ Everything is under `/phone/registration` and answers with a `RegistrationView` 
 `sendMessage` refuses a text US carriers would stop with 409 `not_registered` and `data.link`. Automations skip the step with that reason.
 
 ## Google (`server/routes/google.ts`)
-One Google app per CRM, made by the owner, lets in every account. Types in `shared/views.ts`.
+One Google app per CRM, made by the owner, lets in every account. Types in `shared/views.ts`. The app, the note about a new address and shared inboxes stand on the card in Connections, and everybody's own account under My profile (`MY_ACCOUNT` in `shared/connections.ts`). `isOwn(mailbox, me)` in `shared/campaigns.ts` says which is which, and `isSomebodys(id)` the same on the server: notices and the card lead there, and `placeOf(me, mailbox)` does it on the screens. Alone it goes by what an account is used for, so `keepPlace` writes it down (`memberId`, or `shared`) before a calendar is switched or another one becomes the main one.
 
 | Route | Returns |
 |---|---|
 | `GET /google/status` | `GoogleStatus` with the app and what counts for every account |
-| `POST /google/app` `{ pasted }` or `{ clientId, clientSecret }`, `personal?` | `GoogleAppView`. `pasted` is the file Google offers to download. Asks Google whether it knows the app before saving it. The secret is stored encrypted and never sent back |
-| `GET /google/open?tag=&account=&email=&calendar=true` | redirect to Google's sign-in page. Opened in a window of its own. `tag` is any new name, `account` signs that one in again, `email` is picked at Google already, `calendar` asks for the calendar too. The desktop app has to hand it to the real browser, because Google refuses windows inside an app |
+| `POST /google/app` `{ pasted }` or `{ clientId, clientSecret }`, `personal?` | `GoogleAppView`. `pasted` is the file Google offers to download. Asks Google whether it knows the app before saving it. `done.address` is about the address the CRM is open at. The secret is stored encrypted and never sent back |
+| `POST /google/address` | `GoogleStatus`. The owner says that the outside address was added at Google, which nobody can ask Google for. Bringing a file with it, or a sign-in there, says so by itself. Another address starts over |
+| `GET /google/open?tag=&account=&email=&calendar=true&mine=true` | redirect to Google's sign-in page. Opened in a window of its own. `tag` is any new name, `account` signs that one in again and leaves it whose it is, `email` is picked at Google already, `calendar` asks for the calendar too, `mine` is for whoever asks and not for the business. The desktop app has to hand it to the real browser, because Google refuses windows inside an app |
 | `GET /google/open/:tag` | `SignInView`: how that sign-in goes. Topic `google`. It stays `waiting` when Google shows an error on its own page |
 | `GET /google/callback` | a small page that closes itself, or a redirect for the sign-in of the booking page |
 | `PATCH /google/settings` `{ signatureFromCrm?, inviteGuests? }` | `GoogleStatus` |
@@ -224,8 +249,11 @@ One Google app per CRM, made by the owner, lets in every account. Types in `shar
 ## Reports (`server/routes/reports.ts`)
 | Route | Returns |
 |---|---|
-| `GET /reports/today?timezone=` | `TodayView` for Home. `practiced`: something was written in practice, so Home says that practice mode is on. `timezone` is the one of the computer it is shown on, without it the account's |
-| `GET /reports/overview?from=&to=&pipelineId=` | `OverviewReport`. `from` and `to` are days ("2026-03-01"), both included, in the account timezone. `pipelineId` narrows only the deal numbers |
+| `GET /reports/today?timezone=&who=` | `HomeView` for Home: `TodayView` with `waitingTotal`, because `waiting` holds 300 people at most. `who=me` also has who waits and is nobody's. A teammate gets their own short `setup`. `practiced`: something was written in practice, so Home says that practice mode is on. `timezone` is the one of the computer it is shown on, without it the account's |
+| `GET /reports/overview?from=&to=&pipelineId=&who=` | `OverviewReport`. `from` and `to` are days ("2026-03-01"), both included, in the account timezone. `pipelineId` narrows only the deal numbers |
+
+### News outside the CRM (`server/services/notices.ts`)
+`sendNotices()` once a minute, only with a team. What `notify` marked with `mail: 'due'` goes to that person as one email, at most one in five minutes, from the main mailbox and belonging to no contact. Whoever has the CRM open only gets it when it stays unread for five minutes. It is marked `sent` before it leaves, so after a crash one is missing and none comes twice. A message of somebody who is nobody's is in every bell, is never sent to all of them, and leaves the bells of the others once one of them answers or takes that person. By text only for what somebody switched on. In the first minute of their hours everybody hears once what is due and whom they meet. Whoever was added and never came in hears nothing.
 
 ## First run (`server/routes/setup.ts`)
 | Route | Returns |
@@ -245,6 +273,21 @@ One Google app per CRM, made by the owner, lets in every account. Types in `shar
 | `DELETE /hold` | turns them on again |
 | `GET /prefs`, `PUT /prefs/:key` `{ value }` | every per-screen choice at once, by key |
 
+## Deleted (`server/routes/crm.ts`, `server/services/trash.ts`)
+| Route | Returns |
+|---|---|
+| `POST /contacts/delete` `{ ids }`, `DELETE /companies/:id`, `DELETE /opportunities/:id` | `{ ok: true }`, for contacts also `appointments`: how many planned ones went off the calendar with them. Everything can come back for 30 days (`DELETED_DAYS`) |
+| `GET /trash?search&limit&offset` | `DeletedList`: `total`, the page of `rows`, and with the first page the `ids` of all of them, for "select all" |
+| `POST /trash/back` `{ ids }` | `{ back }`. A deal brings its contact along |
+| `POST /trash/erase` `{ ids }` | `{ erased }`. For good, and only what is in the list |
+
+While something is deleted, every other route acts as if it did not exist. Three answers say that it can come back:
+- `404` with `data: { deleted: true }` for one contact, company or opportunity, and for every change to something that is deleted or belongs to it, except `/phone/calls/:id`.
+- `409` with the code `deleted` and `data: { contactId, name, what }`, when an email or phone belongs to somebody who was deleted. `showError` turns it into an offer to bring them back.
+- `deleted: true` on a match of `GET /contacts/existing` and `GET /companies/existing`.
+
+`POST /contacts/import` has `back`: the ids of people from the file who had been deleted. `POST /workflows/:id/people` has it as a number. An activity `contact_back` and a notification say that somebody came back because they wrote, called or booked.
+
 ## Tasks (`server/routes/crm.ts`)
 | Route | Returns |
 |---|---|
@@ -259,7 +302,7 @@ Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from an
 | Route | Returns |
 |---|---|
 | `GET /mailboxes` | `MailboxView[]`, main first |
-| `PATCH /mailboxes/:id` `{ name?, signature?, paused?, dailyLimit?, rampUp?, rampStart?, rampStep?, gapMin?, gapExtra?, tags?, replyTo?, skipWords?, knownOnly?, importDays?: 0 \| 30, main?: true, syncMail?, newContactsFromMail?, syncCalendar? }` | `MailboxView`. `paused: false` also ends a rest and forgives what came back before. 409 `sign_in` when Google was never asked for its calendar |
+| `PATCH /mailboxes/:id` `{ name?, signature?, paused?, dailyLimit?, rampUp?, rampStart?, rampStep?, gapMin?, gapExtra?, tags?, replyTo?, skipWords?, knownOnly?, importDays?: 0 \| 30, main?: true, syncMail?, newContactsFromMail?, syncCalendar? }` | `MailboxView`. `paused` is only about automations: writing by hand, incoming email and the calendar go on. `paused: false` also ends a rest and forgives what came back before. `newContactsFromMail` and `knownOnly` are the two answers to whose emails come in, and either one ends `asksWhose`. 409 `sign_in` when Google was never asked for its calendar |
 | `PATCH /mailboxes` `{ ids, patch }` | `MailboxView[]`, all of them. The same change for many. `patch` takes `addTags` and `removeTags` instead of `tags` |
 | `GET /mailboxes/today` | `{ text }`: what holds emails to lists back today, in a sentence or two |
 | `GET /mailboxes/protection`, `PATCH /mailboxes/protection` `{ bounceLimit?, bounceAfter?, perCompany?, firstPlain?, defaults? }` | `Protection`. Counts for every automation and mailbox. `defaults` is what a new list of people starts with, with `windows` for the sending hours |
@@ -273,16 +316,17 @@ Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from an
 How much may go out is decided in `server/services/protection.ts` and nowhere else. Whatever sends to many people asks `canSendNow(mailbox, now, own)` before each email (`why` in plain words, `until` when it ends by itself), and `limitToday`, `gapFor`, `freeAt`, `companyFull`, `tooManyBack` and `plainText` for the parts. `own` is what an automation has set for itself in `settings.sending`. `boxesOf(settings.email, mailboxes)` in `shared/campaigns.ts` says which mailboxes were picked, by hand and by tag, and `listSenders(workflow)` in `server/workflows/boxes.ts` what each of them may do right now. `checkBounces` and `restMailbox` in `mailboxes.ts` pause one by itself and tell the owner once.
 
 ## Email in both directions (`server/providers/google-mail.ts`, `server/services/strangers.ts`, routes in `server/routes/crm.ts`)
-What a mailbox brings in is `mailRules(id)`: the main account only people who are in the CRM (`newContactsFromMail` turns that off), a mailbox for cold email everyone (`knownOnly` limits it). On screen and in `PATCH` both names are the same switch. An answer to something the CRM or you wrote belongs to the person it was written to, whatever address it comes from.
+What a mailbox brings in is `mailRules(id)`: only people who are in the CRM, or everyone (`newContactsFromMail`, or `knownOnly` the other way round). Every new one starts with the first, and `asksWhose` is true until somebody answered. When the answer is everyone, what strangers wrote between connecting and `answeredAt` comes in too, quietly like older mail. The screens ask with `AskWhose`, offer the same at the account with `WhoseMail`, and `useAsking()` has the ones that wait. For the main one the rule stands in the state of its account and for the others in their row, so `updateMailbox` carries it along when another one becomes the main one. An answer to something the CRM or you wrote belongs to the person it was written to, whatever address it comes from.
 
 Someone who is not here yet becomes a contact of the type `other` with the source `Email`, `Text message` or `Call`. Automations and agents for new contacts skip them unless a filter names `contact.type` or `contact.source` (`meantFor`). `server/providers/mail-kind.ts` decides from the email alone whether a person wrote it, what they are called, and whether a warm-up tool sent it.
 
 | Route | Returns |
 |---|---|
 | `GET /conversations?mailbox=&number=` | Only conversations with email of that mailbox, or texts and calls on that number |
+| `GET /conversations/counts?who=` | How many each view holds, and `mail`: some of it is email that came in from a connected mailbox. While it is false the inbox says whose would (`ComesIn`) |
 | `GET /conversations/:id` | also `stranger`: got in touch by themselves, and nobody has said yet who it is |
 | `POST /conversations/:id/keep` `{ as: 'lead' \| 'other' }` | `{ ok }`. The bar for new people goes |
-| `POST /conversations/:id/not-a-contact`, `DELETE` takes it back | `{ ok }`. Out of sight at once, removed after 10 seconds. Their address or number stays out until it is added by hand |
+| `POST /conversations/:id/not-a-contact`, `DELETE` takes it back | `{ ok }`. Out of sight at once, removed after 10 seconds. They are among what was deleted, and what they write stays out until you bring them back |
 | `GET /conversations/left-out` | `{ today, list: LeftOut[] }`: the last week of what no person seems to have written |
 | `POST /conversations/left-out/person` `{ id }` | `{ conversationId }`. Brings in everything from that address that was left out, and whatever comes next, under the name on the list unless it clearly is a company's |
 | `GET /messages?contactId=` | also what others here wrote in the same email threads, with `writer`. `listMessages` without `threads` leaves those out, which is what AI and automations read |
@@ -328,6 +372,8 @@ A message from the chat goes through `receiveMessage({ website: true, provider: 
 For the registration for business texting: `optInFacts()` in `server/services/widget.ts` (legal name, addresses, sentences, and how people agree in the words the registration wants, null while there is no place to agree) and `checkSite(url)` in `server/services/site-check.ts`.
 
 ## Booking (`server/routes/crm.ts`, calendars part)
+`listPage` on `PATCH /calendars/rules`: the public page has one address, `/b`, with every type that is on. Off at first, because a type can be meant only for whoever gets its link.
+
 | Route | Returns |
 |---|---|
 | `PATCH /calendars/:id` also takes `booking` (merged), `googleCalendarId`, `conflictIds`, `slug` | `Calendar` |
@@ -341,18 +387,27 @@ For the registration for business texting: `optInFacts()` in `server/services/wi
 | `GET /appointments/:id/news?startAt=&cancelled=true` | `AppointmentNews`, the message that would tell the person, or null when there is none to send. `practice`: it would only be saved here |
 | `POST /appointments/:id/tell` | sends that message. `{ ok, simulated }`, where `simulated` is a practice message that never left |
 
+`location` of an appointment is one text, and `whereOf` in `shared/booking.ts` reads the kind from it: `Google Meet` until Google has made the link and then the link itself, `Phone call`, any other text for a location, `''` for none. Left out when booking, it is as the type says. A change to or away from Google Meet makes or removes the link at Google as well. A link that was swapped or taken off in Google is swapped or gone here too.
+
 Merge tag: `{{booking.<slug>}}` is that calendar's link, ready to paste into any message.
 
 ## Dashboards (`server/routes/dashboards.ts`)
+The saved choice `report_mail` holds the ids of the pages somebody gets by email when their Monday begins, with the numbers of the week before (`mailReports` in `services/notices.ts`). Everybody chooses for themselves, and only what they see is counted.
+
 Types in `shared/metrics.ts`.
 
 | Route | Returns |
 |---|---|
-| `GET /dashboards` | `Dashboard[]` in order |
-| `POST /dashboards` `{ name, description?, widgets?, range? }`, `GET/PATCH/DELETE /dashboards/:id`, `POST /dashboards/:id/duplicate`, `POST /dashboards/order` `{ ids }` | `Dashboard` |
-| `GET /dashboards/:id/data?range=` | `{ [widgetId]: WidgetData }` |
+| `GET /dashboards` | `Dashboard[]` in order: one's own (`memberId`) and everybody's (null) |
+| `POST /dashboards` `{ name, description?, widgets?, range?, shared? }`, `GET/PATCH/DELETE /dashboards/:id`, `POST /dashboards/:id/duplicate`, `POST /dashboards/order` `{ ids }` | `Dashboard` |
+| `GET /dashboards/:id/data?range=&who=` | `{ [widgetId]: WidgetData }` |
+| `GET /dashboards/work?member=&what=&range=` | `WorkItem[]`: what is behind a number of a teammate, the newest 200 |
 | `POST /dashboards/run` `{ query, type, range }` | `WidgetData` |
 | `GET /dashboards/catalog` | everything a query may use, with labels |
+
+With a team every source has a field for the teammate it counts for (`mate`), and `who` narrows by that one. Work counts for whoever did it, what was won for whoever it is assigned to. What was done by hand without a name was the first person. The source `team` puts calls, texts, emails, answers, tasks, meetings and wins next to each other. Alone none of this is in the catalogue.
+
+One's own dashboard is changed by its maker, and one that is everybody's by whoever has the right `setup`. `openedAt` goes along with `widgets`: 409 `stale` when a teammate saved the page since.
 
 Fields and numbers for automations, all in `server/services/metric-sources.ts`:
 - `emails`: `email.workflow_id`, `email.kind` (to a list, from a trigger, by hand, a deleted automation), `email.counts_opens`, `email.counts_clicks`. `open_rate` and `click_rate` are out of the people who got an email that counts it.
@@ -392,7 +447,7 @@ Types are in `shared/leads.ts`.
 | `GET /leads/files` | `LeadExport[]`, newest first: rows, columns, who is already here, who may not be emailed, and which `automations` they were added to |
 | `PATCH /leads/files/:id` `{ seen }`, `DELETE /leads/files/:id` | `{ ok: true }` |
 | `GET /leads/downloads`, `POST /leads/downloads` `{ on }` | `{ on, folder, problem }`. Watches the Downloads folder for new CSV files |
-| `GET /leads/app` | `{ mac, built, unread, awake }`. The Mac app asks this for its badge, and to know if this Mac may sleep |
+| `GET /leads/app` | `{ mac, built, inApp, unread, awake }`. The Mac app asks this for its badge, and to know if this Mac may sleep |
 | `POST /leads/app/open` | `{ ok: true }`. Opens the `Homou.app` in this folder, or the `CRM.app` from before it had that name |
 
 A file is handed on by address: `/workflows/new?file=<id>` and `/contacts?import=<id>`. `emailStatusOf(row)` reads what its columns say about an address, whatever the platform calls them.
@@ -444,7 +499,7 @@ What to know when you change something:
 | Route | Returns |
 |---|---|
 | `GET /connections` | what is connected, for every screen that needs to know |
-| `GET /connections/cards` | `ConnectionCard[]`, in the order of `TOPICS`. Topic `connection-cards`. From what is known already, nobody is asked |
+| `GET /connections/cards` | `ConnectionCard[]`, in the order of `TOPICS`. Topic `connections`, which `changed()` adds to everything that can change a card. From what is known already, nobody is asked |
 | `GET /connections/needs` | `NeedStates`: `on`, `soon` or `off` for everything in `shared/needs.ts`. Topic `needs`, which only changes when one of them does |
 | `POST /connections/:key/test` `{ kind?, account?, phone? }` | the cards, at once. How it goes shows up in `test`, step by step. `kind`: `check` is free. `text` and `call` go to the owner's own phone and cost money, so only a button with the price on it may ask for them |
 
@@ -454,16 +509,220 @@ A test makes real requests with the saved keys, belongs to nobody, counts nowher
 The only words for what a part of the CRM needs, why, what it costs, how long it takes and what works without it. `NEEDS` are the things to connect or fill in, `USES` what people want to do with them.
 
 - Server: `throw needs('booking_links')` from `server/lib/errors.ts`. The code is `not_connected` for a connection and `not_set_up` for a setting, and `data` is the name of the use or the need. `notConnected('phone')` is the same. `needs('email', { why, link })` when this case is known better: then `data` is `{ need, link }`.
-- A need that is `soon` is only waiting for somebody else, unless it has a `next`: Twilio without a phone number is half set up, and every button says and leads to what is left.
+- A need that is `soon` is only waiting for somebody else, unless it has a `next`: Twilio without a phone number and the Google app without an account are half set up, and every button says and leads to what is left. `wayTo(need, state)` has that button, and `wayFor(name)` on the server the link for AI.
 - `showError` opens the window by itself for such an error, and for `not_registered`. Another message than the usual one is shown in it as the reason.
 - Before the click: `const need = useNeed('booking_links')`, then `onClick={need.or(() => copy())}`. `<NeedsLine name>` is the quiet line, with `full` when it has to say what needs it, `<NeedNote name>` the one with a button. Both are gone once it works.
 - A `{{tag}}` that comes out blank can wait for something of yours: `needOfTag(path)` says what, or null when it is about the person. `useWaiting(text)` is what a text waits for right now and `<WaitingNotes names>` says it. The message box keeps such a tag, fills it when the message goes out, and asks instead of sending while something is missing. `/messages/fill` takes `{{appointment...}}` from the next appointment of that person.
 - `useGo()(name)` leads to the card and back. Meanwhile the screen that was left stays as it is, out of sight (`features/needs/screens.tsx`), so nothing typed is lost. It goes back by itself when the need is met. Whoever came for texts then hears that US phones still wait for the registration. A screen comes back with its queries as they were, so one that depends on what was just set up without its topic hearing of it takes `staleTime: 0`.
-- There is no overview of its own: Settings > Connections is it. What works without anything stands on top of that page, what needs the whole CRM online at its end, and where everything is kept on the Supabase card and under Settings > Data (`<Stored>`).
+- There is no overview of its own: Settings > Connections is it. What works without anything stands on top of that page, what only works with the CRM online at its end, and where everything is kept on the Supabase card and under Settings > Data (`<Stored>`).
 - `SLEEP` says what happens while the computer is off. `useSleepNote()` gives each sentence once.
 - Ask AI reads the same words with `check_setup`, and hears them after a tool that failed because something is missing (`missingForAi`). Agents get neither, because what they know can end up in front of a customer.
 - `<ByItself by="texts">` names what is on already and writes to real people once that is connected. An automation in practice is not in it.
 - Automations: a `Problem` of `checkWorkflow` has the name of its `need`, and `link` when that is put right in another place, so the screen offers the button (`<WayTo>` in `features/workflows/needs.tsx`). Links of yours that would be blank are found before it is turned on, also when nobody is in it. Later on a step that lacks something waits: `untilSetUp` in `server/workflows/steps.ts` writes down in `state.waits` what for, `isSetUp` is asked every minute, and `state.label` is what the People tab says.
+
+## Running online (`server/host/`, `server/routes/host.ts`)
+Settings > Connections > Run it online. The CRM moves to the owner's own account at Cloudflare or Vercel, as it is, and comes back the same way. What a host has to bring is in `server/host/types.ts`.
+
+| File | |
+|---|---|
+| `work.ts` | Who does the work, for the owner's computer: `online.json` next to the database, never in it, because the database moves, comes back as another one and is replaced by backups |
+| `move.ts` | This computer's side, one step after the other: `making`, `copying`, `opening`, `away`, and back `fetching`, `landing`, `here`. `updating` brings a new version up |
+| `online.ts` | The online copy's side. Nothing of the CRM is loaded before everything is there, counted and opened |
+| `pack.ts` | The whole database and every file in parts of about a megabyte. `shelf.ts` reads and writes the files |
+| `update.ts` | An update of the data tried on a copy |
+| `accounts.ts` | The connected accounts. Cloudflare's is the one of the booking page. Vercel's token stays in `online.json` and never goes along |
+| `copy.ts` | Everything in one file, to download online and to go on with on a computer |
+
+**Never two, never none.** The old home writes down that it has given up before the new one hears that it may start. Every step can be done again. After a crash the next start goes on where it was.
+- There: the online copy is `ready`, this computer writes `opening`, then says `open`. Called off in between, only the online copy knows whether it had heard, so it is asked.
+- Back: the online copy is `paused`, everything is fetched and counted, it becomes `given` and never starts by itself again, then this computer writes `landing`. If an owner let it go on there meanwhile, it stays there.
+- Given up: the file is read and counted first. Then the online copy is taken away, or, when the company does not let this computer, stopped for good with its key (`endThere`). While neither works and something still answers there, this computer does not start.
+- Stopped for an update, and the computer never came back: after ten minutes the online copy goes on by itself with what it has. When it was being brought back, an owner has to sign in and say so. Both go by a time that is written down, because a host takes a program out of memory when it likes.
+- Standing still because of the line or a full disk, this computer tries again every minute (`run`). Any other reason waits for a click.
+- The key of the online copy was changed at the company: it gets the one of this computer once more (`withKey`). The `.key` file of this computer is gone: nothing can reach the online copy any more, and the page says how to go on (`keyLost`).
+- `duty.asleep()` stops every job, the sync with Supabase and every route but `/health`, `/host`, `/in`, `GET /me`, `/me/prove` and `/leads/app`, which answer 503 `away`. `duty.closing` is the time before: nothing new begins, and what is going out gets there (`standStill` in `start.ts`).
+
+| Route, on the owner's computer | |
+|---|---|
+| `GET /host` | `HostView`. Also online, for owners, with `online: true` |
+| `GET /host/before?host=` | `HostBefore`: what is still to do or to know, and whether email, password and code are set |
+| `POST /host/vercel` `{ token, account? }`, `DELETE /host/vercel` | Connects Vercel, `HostView` with `accounts` when the token is good for several. 409 without Supabase, because Vercel has no database. Cloudflare is connected with `/cloud/connect` |
+| `POST /host/begin` `{ host }` | `HostView`. 409 `not_connected`, `sign_in`, `apart`, `elsewhere`, `large` or `leftover` with what to do first |
+| `POST /host/domain` `{ name }`, `GET /host/domains` | An address of the owner's own, null takes it away. While it does not work yet, `GET /host` looks again each time. Once it does, `team_address` changes online, open pages hear `moved`, and the old address leads to the new one. This computer always asks the address the company gave, so a domain that breaks cuts nothing off |
+| `GET /host/copy` | Everything as one file, for an owner online, who types their password first |
+| `POST /host/use-copy` | The body is that file. Counted first, the old data is saved as a backup, automations wait like after going back to a backup. While the CRM is online also `?confirm=start here`, and `&gone=yes` as below |
+| `POST /host/again` `{ token? }`, `POST /host/cancel`, `POST /host/back`, `POST /host/stay` | Try again, stay here, bring it back, leave it online. A `token` takes the place of one that ran out, also while everything runs |
+| `POST /host/remove` | Takes away what was made at the company. Only while the CRM is here |
+| `POST /host/way-in` | `{ link }` for a new password online |
+| `POST /host/give-up` `{ confirm: 'start here', gone? }` | The online copy is gone for good. 409 `still_there` while it runs and cannot be stopped, 409 `unclear` when nobody answers there. `gone`: the owner looked, and it is deleted |
+| `POST /host/go-on` | Online only, for an owner, when it is stopped and the computer that stopped it was silent for ten minutes |
+
+All of it is for owners. Moving, coming back, downloading a copy and connecting Vercel ask for the password again, like connecting any account, and write one line into the log that only owners see (`moved` or `exported`, `detail.owners`). The line of coming back is written into the database that comes back (`noteReturn`), because the one here is replaced.
+
+What the two sides say to each other goes to the same addresses online, with `Authorization: Bearer <key>`: `GET state` `OnlineState`, `POST take` (`x-part`: `begin`, 1 to n, `end` or `cancel`), `POST open`, `POST pause`, `POST update`, `GET pack?at=`, `POST address`, `POST way-in`. Without the right key they answer 401, and a copy without a key of its own is locked altogether.
+
+## Teams (`server/routes/team.ts`, `server/routes/in.ts`, parts in `server/routes/crm.ts`)
+Types in `shared/team.ts`, what may be sent in `shared/inputs.ts`.
+
+**Alone** means there is no second row in `members` (`alone()`). Then nothing of all this runs: the door lets the first person through before it looks at anything, `by` is null, no filter is on, and `PersonPicker` and the others draw nothing, except on the Team page, where you are the first line, and with `evenAlone`, for a list that is there all the same, with you in it. An invitation that was never used is really deleted when it is taken back, and then it is alone again.
+
+**People.** A row in `members`. Nobody who joined is ever deleted, only `left`. The first person always has the id `owner` (`FIRST_ID`), and no row before there is a team. Their name, email, phone and signature stay in the setting `account`. So names are never read with SQL: `memberOf(id)`, `team()`, `nameOf(id)`.
+
+| Column | Means | Null |
+|---|---|---|
+| `assigned_id` | whose it is | nobody's |
+| `member_id` | who did it, or whose it is when it is personal | the first person, or the CRM itself. Of a list, a template or a dashboard: everybody's. Of a mailbox: the team's |
+| `with_ids` (appointments) | the others of the team in a meeting | |
+| `mention_ids` (messages, notes) | whom it names with @ | |
+| `edited_id`, `edited_at` | who saved the whole of it last | |
+
+### The door (`server/lib/door.ts`)
+In front of every route, so no service has to think of it. Two ports: `home` (4747) is for whoever sits at this computer and never asks. `team` (`CRM_TEAM_PORT`, else two more, 4749) always asks, and is only open while somebody besides the first person is `active` or `invited`. Which one it is comes from the port and never from anything that was sent. With an address on the internet (`teamAddress()`) both ask. In this order:
+1. `403` for a request that somebody passed on to `home`, and for a name that is not this door's.
+2. `401 signed_out` without a session. Sessions, role, rights and status are read anew every time.
+3. `409 looking` for a change while looking at it as somebody else.
+4. `403 no_right` when the line of the route in `server/lib/rights.ts` or `lacks()` says so. A route without a line is refused, and `tests/rights.test.ts` fails.
+5. `404` when any id in the address, the query or the body is one they do not see, however deep.
+6. `403 prove` for a route marked `prove`, where an account is connected or disconnected or the CRM moves, unless they typed their password in the last 15 minutes. `api` in the browser asks for it and sends the same request again, so no screen has to think of it. Closing that window is the code `cancelled`, and `showError` says nothing then.
+7. Then the service. A GET, and a POST marked `look` or `asks`, reads through the filters in `server/db/eyes.ts`. A change sees everything: services that tidy up by what they find would do harm otherwise.
+8. An answer to a change that holds something they do not see becomes `{ ok: true, gone: true }`, or `code: 'hidden'` when it failed. `api` in the browser turns `gone` into an error with that code, so nobody takes it for the record.
+
+`visitorOf(c)` tells a route who it is: `{ person, as, door, sessionId, still() }`.
+
+**A new route** needs a line in `LINES`. A POST that only reads gets the mark `look`, one that connects or disconnects an account `prove`. A POST that shows a person and is not marked gives them away in words the door cannot see. **A new AI tool** needs a line in `TOOL_LINES`. **A new table** needs one in `RULES` and `STAYS` (`server/db/eyes.ts`). `tests/net.test.ts` walks all of them as a teammate who sees only their own.
+
+### Who is behind it (`server/lib/bus.ts`)
+`currentActor()` has `by` (the person, however far it went), `eyes` (what they may see) and `looks` (whether reading is filtered right now).
+- `runAs({ actor, depth }, fn)` keeps all three. `asCrm(fn)` drops `eyes` and `looks` and keeps `by`: for a look that decides something, such as free times, a daily limit or what was spent this month.
+- Event handlers, `changed()` and `onTopics` always run like that. `CrmEvent` has `by`.
+- `asSeen(fn)` is the other way round, for a change that finds its records by a filter, a name or "whoever is next". The door only checks ids, and a change sees everything, so without it a limited person reaches everybody.
+- `seesAll(ids)` (`server/db/index.ts`) is for a service that finds somebody by an address or a name. The door only knows ids.
+- What is made says who made it: `memberId: currentActor().by`.
+
+### Names to use
+| From | Name |
+|---|---|
+| `services/members.ts` | `alone()`, `firstPerson()`, `memberOf(id)`, `team()`, `acting()`, `nameOf(memberId)`, `isHere(p)`, `isAdmin(p)`, `can(p, right)`, `noRight(right)`, `eyesOf(p)`, `lite(p)`, `assertOwn(row)` |
+| | `who(w: Who, ids): string[]`, `sharesOf(people)`, `giveTo(g: Give, listId, ids): string \| null` (takes the turn, so call it in the transaction of the giving), `personForNew(direct?, rule?)` for everybody who comes in by themselves, `newContacts()` |
+| | `isAway(p, now?)`, `inHours(p, now?)`, `wants(p, kind, way)`, `forMe(filters)`, `whoseOnly(column, who)`, `savePerson(id, patch)`, `startTeam({ mainMailbox, mainId, calendars })` |
+| `services/activity.ts` | `notify(title, { to?: Who \| ids, kind?, about?: contactId, group?, who?, link?, body? })`, `markSeen(link, everybody?)`, `readNotices(id?)`, `takeBack(group, link)` |
+| `services/speaker.ts` | `speakerFor({ contactId, channel, as?, picked?, threadId? }): SpeakerAnswer` |
+| `services/turns.ts` | `nextPerson(listId, people, options)` |
+| `services/assign.ts` | `assign(input)`, `checkAssign(input)`, `undoAssign(id)`, `followersOf(contactId)`, `follow(contactId, ids, why)`, `unfollow(contactId, id)`, `letFollowersGo(contactId)` |
+| `services/leave.ts` | `HOLDS`, `has(id)`, `leave(id, how, by)`, `finishLeaving()`, `bringMemberBack(id, by)`, `inPlaceOf(settings, from, people)`: the same settings with somebody else in the place of one person |
+| `services/audit.ts` | `note(what, { about?, detail? })`, `teamLog(q)`, `forgetOld()`. Whatever connects or disconnects an account says so: `note('connected', { detail: { name } })` |
+| `services/phone-numbers.ts` | `numberOf(memberId)`, `ringPlan(number, now?): { groups, address }`, `byHand()`, `numberFor(contactId, by, wanted?, me?)`, `usualNumber(contactId, by, me?)`, `personOf(number)`, `setWhose(number, patch)`, `textsPass(number)`. Without `me` it is the rule from before there was a team |
+| `ai/whose.ts` | `asking()`, `payerOf(agent, by)`, `inTheirName(id, looks, fn)`, `toMaker(memberId)` |
+| `services/mailboxes.ts`, `booking.ts`, `context.ts` | `mailboxOf(memberId): { id, email } \| null`, `bookingLinkOf(memberId)`, `personRecord(p)`, `buildContext(ids, writer?)` |
+| `lib/settings.ts`, `lib/address.ts` | `getPref(name)`, `setPref(name, value)`, `teamAddress()`, `pageFor(path)`, `clientIp(c)`, `isSecure(c)` |
+| `ai/use-as.ts` | `useAs(tool, args, ctx?)`: the only way a tool runs |
+| `web/src/lib/queries.ts` | `useMe()`, `useTeam()`, `useWhose(screen, preset): { value, setValue, who }`, `TEAM_DOOR`, `ME` |
+| `web/src/components/app/person.tsx` | `usePeople(): { team, me, by, nameOf, callIt }`, `PersonAvatar`, `PersonName`, `PersonPicker`, `PeopleSelect`, `PeopleShare`, `sharesAddUp`, `PersonFilter` |
+
+### Yourself, for everybody
+| Route | Returns |
+|---|---|
+| `GET /me` | `MeNow`: who you are, what you may do, everybody else, `lookingAs`, and `hasPassword`. Topic `me` |
+| `PATCH /me` `meInput` | `Me`. A new phone switches `ringPhone` off. 409 `duplicate` for an email somebody has |
+| `POST /me/prove` `{ password? }` | `{ ok }`. The password typed again, for everything that answers 403 `prove`. Without one it only says whether it is needed, for what cannot ask by itself, such as the window of Google |
+| `POST /me/password` `{ old?, password }` | `{ ok }`. `old` is asked for unless it was typed in the last 15 minutes |
+| `DELETE /me/own-phone` | `{ ok }`. Calls do not ring my own phone any more. Only an owner switches that on (`ringPhone` under `PATCH /team/:id`) |
+| `POST /me/code` `{ code? }` | without: `{ secret, link }` for the app on the phone. With: `{ codes }`, eight for a lost phone, shown once |
+| `DELETE /me/code` | `{ ok }`. 400 once the CRM can be opened from other computers: then everybody needs it |
+| `GET /me/devices`, `DELETE /me/devices/:id` | `{ id, device, seenAt, here }[]`. `:id` may be `others` |
+
+### The team, for admins
+| Route | Returns |
+|---|---|
+| `GET /team` | `MemberView[]`, for members `MemberLite[]`. Topic `team` |
+| `POST /team` `addPeopleInput` | `{ added: { id, link }[], known: string[] }`. The person exists at once. `link` is null while nobody else can open the CRM. `mainMailbox` is asked once, when the team begins |
+| `PATCH /team/:id` `personInput` | `MemberView`. Only an owner makes or changes owners and admins, nobody their own role, nobody gives a right they do not have, only an owner switches `ringPhone` on. The first person's email and password link are nobody else's, not even another owner's |
+| `POST /team/:id/link`, `DELETE /team/:id/link` | `{ link }`, once. It ends the one before. `DELETE` answers `{ ok, removed }`: `removed` when they never joined and had nothing, 409 `has_things` otherwise |
+| `POST /team/:id/link/email` `{ link }` | `{ ok }`. Emails a link that was just made, from the main mailbox. Only ever on a click |
+| `POST /team/:id/not-them` | `{ link }`. Somebody else used the link: that person is out, and there is a new one |
+| `POST /team/:id/pause`, `POST /team/:id/resume` | `MemberView` |
+| `GET`, `POST` `{ to }`, `DELETE /team/:id/cover` | What waits for somebody who is away, giving it to others, and giving back what is not finished |
+| `POST /team/take-unassigned` | All contacts of nobody are yours |
+| `GET /team/:id/has` | `Has`, counted before somebody is removed |
+| `POST /team/:id/leave` `leavingInput` | `{ clashes }`: how many meetings are at a time when whoever has them now has another one. Password typed lately. Never the first person and never oneself |
+| `POST /team/:id/back` | `{ back, left, link }`. `left`: what somebody changed since and stays. `link`: they need a new one to sign in. After 30 days they come back without their things |
+| `POST /team/:id/look`, `DELETE /team/look` | See it as. A cookie, only towards a smaller role, only reading, and nothing personal of theirs. `by`, `me` and `mine` are theirs meanwhile |
+| `GET /team/settings`, `PATCH /team/settings` `{ newContacts?, asked? }` | `TeamSettings`. `ask` holds what is asked once: who rings on numbers that have nobody, and how many contacts belong to nobody |
+| `GET /team/log?who=&what=&before=` | `TeamLogLine[]`. `what`: one or more of `AuditWhat`, with commas. The screen puts `GET /activities?hand=true&by=&before=&skip=` in between: what somebody did by hand, up to that moment, without the first `skip` of it |
+
+### Getting in (no sign-in needed)
+| Route | Returns |
+|---|---|
+| `POST /in/password` `{ email, password }` | `{ ok }` with a session, or `{ code: true }` with a cookie for half a sign-in. 403 `no_code` online when the six digits are not set up yet: only a new link leads there |
+| `POST /in/code` `{ code }` | `{ ok }` |
+| `POST /in/link` `{ token }` | `{ kind, name, business, email }`, without using it up. 410 `used` when it does not work any more, with `data.by`, whom to ask |
+| `POST /in/accept` `{ token, password, email? }` | `{ ok }` with a session. `email` when `/in/link` had none. Online every route but `GET /me`, `POST /me/code` and `POST /me/prove` answers 403 `no_code` until the six digits are set up |
+| `POST /in/lost` | Only at the computer itself: `{ file }`, a page in the data folder that leads to a new password for the first person |
+| `POST /in/out` | `{ ok }`, and the browser forgets what it kept |
+
+Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in which order.
+
+### Whose things are
+| Route | Returns |
+|---|---|
+| `POST /assign` `assignInput` | `{ given: Record<memberId, number>, undoId \| null, opened, gone }`. Contacts, companies, opportunities, tasks, appointments or conversations, to one person, several in turn, or nobody. `also`: their open deals and tasks that had the same person go along, and for a contact of nobody the first person's tasks. `onlyFree`: 409 `taken` when somebody has it by now. Taking what nobody has needs no right |
+| `POST /assign/check` | `{ given, automations }`. Changes nothing. Giving something away by hand starts no automation unless `automations` is true |
+| `POST /assign/:id/undo` | `{ back, left }`: what nobody changed since goes back |
+| `GET /contacts/:id/followers` | `{ id, why, endsAt }[]`, for everybody who sees the contact |
+| `POST /contacts/:id/followers` `{ ids }`, `DELETE /contacts/:id/followers/:memberId` | `{ ok }` |
+| `GET /calendars/:id/slots?who=<ids with commas>` | Only times when all of these teammates are free. `GET /calendars/rules` has `people`: when each of the team works. `GET /appointments/google` says `memberId`, whose calendar it is in |
+| `GET /calendars/:id/why?at=` | `{ memberId, why }[]`: why a time is not offered, person by person. Somebody's own event is only "Busy" |
+| `GET /speaker?contactId=&channel=sms\|email\|voice&threadId=&picked=` | `Speaker`, or `{ nothing }` when there is nothing to send from |
+
+**Only looking.** The right `write` is on for everybody. Without it `changes()` in `rights.ts` refuses every request that changes something, apart from what is about nobody but themselves: `/me`, `/prefs`, `/notifications`, their chats with AI, what they have read and put aside, their picture. `can()` says no to every other right but `LOOKING_RIGHTS`, and only the AI tools marked `look` in `TOOL_LINES` are there. Calls do not ring for them, and "everybody" in what is shared out leaves them out.
+
+**Pipelines for some.** `people` on `POST` and `PATCH /pipelines/:id`, only from an admin: who sees it, null is everybody. It is kept in the setting `pipeline_people`, which `db/eyes.ts` reads. For the others the pipeline, its stages and deals, and notes, files and lines of the timeline about those deals are not there, whoever has the contact or the deal. A task about one is only there for whoever has it or wrote it.
+
+**Comments.** `PATCH /messages/:id` `{ body, mentionIds?, again? }` by whoever wrote it, `DELETE /messages/:id` also by an admin, both only for a comment. It says "Edited" in `error`, which is the remark next to the time. Whoever is named for the first time hears of it.
+
+**Other hours on one day.** A line of `daysOff` with `hours` is a day with other hours instead of a day off. They count for booking also when the type is closed that day, and for calls and what is shared out. `hoursOn(p, at)` says when somebody works.
+
+**New fields.** `assignedId` on contacts, companies, opportunities, tasks and appointments. `withIds` on appointments. `team`, `googleCalendarId` and `conflictIds` on calendars, only for calendars of one's own accounts unless one is an admin. `mentionIds` on notes and comments. An `assignedId` of somebody who is not in the team is a 404. `POST /lists` takes the `id` of one that was just deleted, for Undo. `seenId` and `again` on `POST /messages`: 409 `answered` when a teammate wrote since. `shared` on lists and templates: true makes it everybody's, and a new one is its maker's. `openedAt` on whatever is saved as a whole: 409 `stale` with `data: Stale`. `memberId` and `othersSend` on `PATCH /mailboxes/:id`, `memberId` and `ring` (`ringInput`) on `PATCH /phone/lines/:sid`, `first` in `GET /phone/caller`, `sendAs` in `WorkflowSettings.email`, in the text step and in `AgentScope`. For other parts of the server: `as` in `SendInput` of `sendMessage`, which hands it on to `speakerFor`, and `askedId` in `ApprovalInput` of `requestApproval`.
+
+**Everybody may, without a right:** make a booking page that is only with themselves (`POST /calendars` with `team.mode` `one`), change it and its reminders, and delete it with the right `delete`. Say who rings on their own number and what callers hear (`PATCH /phone/lines/<the number itself>` with `ring`, `greeting` or `toVoicemail`). **Nobody may, not even an owner:** change somebody else's own mailbox, one by one or several at once. "Always" with a yes needs `automations`, and what AI deletes needs the same right as the button for it.
+
+**What else a team changes.** `POST /messages` answers 409 `answered` `{ by, at }`, 409 `not_seen` `{ ids }` for a name in a comment, 409 `skipped`, and 409 `not_connected` with "You have no mailbox yet.". The `why` of a sign-in at Google can also be `taken`, also when somebody wants an inbox of the team for their own, or `elsewhere`. `GET /google/status` has `teamUri`, the second address Google has to know, and whether it does (`works`). In `conversation_marks` a `read_at` of 0 is marked as unread by hand. `POST /contacts/import` takes `to` and answers `taken`, 409 `taken` when an address belongs to somebody they do not see. `POST /notes` can answer `unseen`. `GET /activities` takes `by`. The rows of `GET /trash` have `memberId` and `assignedId`, those of `GET /contacts/message/going` `memberId`. Without the right `export` a list has 200 rows at most, and `/contacts/pick` only ids after those. `newContacts` on `PATCH /widget` is whose somebody new from the website is, null like all new contacts. `team` on a calendar is its maker's when it was not the first person.
+
+**Somebody leaves** (`services/leave.ts`). In one transaction they are signed out, and contacts, companies, open deals, open tasks and coming meetings go to somebody else, with everything that names them: followers, numbers and who rings, appointment types, automations (draft and live), agents, lists, own fields, questions that wait for a yes, planned messages. `to` is one person, several or nobody, and `split` gives one kind to somebody else. A deal, a task and a meeting go along with their contact. What somebody wrote, won and finished stays in their name, and what only they saw (chats with AI, own lists, templates and dashboards) waits for them in case they come back. No automation starts because of it.
+- `HOLDS` has every place that can name a person. A new column or setting that does goes in there, or on the list of what stays in `tests/net.test.ts`.
+- What was changed stands in the line of `assign_log` with `why: 'leaving'`, each row as it was and as it is now. `bringMemberBack` puts back what is still as it is now.
+- `finishLeaving()` does the rest every minute: 15 seconds later it tells Google and the guests about the meetings, and only once those are out of the old calendar the mailbox passes on (without the old name, signature and calendar) or is disconnected. Until then the status is `leaving`. The password is kept for 10 minutes, for Undo.
+- Whoever gets a contact has as read what the one before had read, so only what still waits is new in their inbox.
+- `assign_log` stays on the computer where it happened. Brought back on another one, somebody comes back without their things.
+
+**Somebody is away.** While whoever would hear of a message is away, `standIns` adds whoever looks after their things, or else the admins. Somebody new who writes to or calls their own number goes where new contacts go, and not to them. What is shared out goes to whoever is there, then to whoever is only outside their hours, and to somebody who is away only when nobody else is left. When the time away is over, whoever gave things to others is told once that they can go back.
+
+**In the inbox.** `GET /conversations` takes `tag=<id>`, and `about=mentions|following`: where I am named with @, or whom I follow, whosever contacts they are. With `view=needs_reply` whoever has waited longest comes first, and `waitingSince` says since when. In filters of contacts there is `contact.follower_ids`.
+
+**Whose a list shows.** `who=me|none|both|<id>` on `POST /contacts/query`, `POST /companies/query`, `/opportunities` with its query and counts, `/tasks`, `/conversations` with its counts, `/appointments` and `GET /reports/today`. Left out is everybody's. In a filter, `contact.assigned_id`, `company.assigned_id`, `opportunity.assigned_id` and `appointment.assigned_id` take ids and `me`.
+
+**Read and put aside.** `conversations.unread` and `snoozed_until` are the first person's, as always. The others have rows in `conversation_marks`: it is new for them when `last_inbound_at` is later than `read_at`, or than the day they joined when there is no row. Closed and starred are for everybody.
+
+**Following.** A row in `contact_followers` with the reason. When a task, a deal or a meeting is over or somebody else's, `ends_at` is 7 days later, and then the row goes. By hand it stays.
+
+**Shared out.** `people: 'everyone'` in `Give`, `CalendarTeam` and `Ring` is whoever is in the team at that moment.
+
+### Who a message goes out from
+| Who sends | Order |
+|---|---|
+| A person, text or call | picked, **their own number**, the one the customer knows if it is everybody's, the default if it is everybody's, another one of everybody's |
+| A person, email | picked, the mailbox of this thread if they may use it, the one the customer knows if it is theirs or the team's, their own, the main one if they may use it |
+| Ask AI, a suggested reply, a yes to either | the person who asked, by the two lines above |
+| Automation, `usual` | as before there was a team |
+| Automation, `assigned` or `member` | that person's, then `otherwise`. The same for texts and emails when they are paused, because they could not read the answer |
+| Agent, a yes to its question | its own choice, not the person who said yes |
+
+Alone nobody owns a number, so all of it is the rule from before.
+
+### Whose AI pays
+Anthropic does not allow other people's requests to go through somebody's Claude plan ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). So a plan (`mode: 'signin'`, of any company) only ever does what the first person asks at the computer itself, and what their own agents and automations do. Whatever a teammate asks or starts by hand, and every agent or automation a teammate made (`member_id`), needs a key. Without one it is off for them, with one plain line why. Nothing of the first person's stops on the day somebody joins.
+
+It goes by the person and not by the door, so the owner's questions use the plan at both doors. A model on this computer works for everybody. An agent runs on the AI of whoever started it by hand, else of whoever made it, and when a teammate's automation starts it, on theirs. `AiStatus` has `why` and `people`, `AgentView` `waits` and `why`, `ApprovalView` `askedId`, `decidedId`, `from` and `may`. `PATCH /ai/agents/:id` takes `handTo` and `scope.sendAs`.
 
 ## Who tells whom
 - `sendMessage({ channel: 'email', mailboxId, origin, practice })` sends from a mailbox and remembers what the email belongs to.

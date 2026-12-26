@@ -9,11 +9,9 @@ export function Outline({ people }: { people: boolean }) {
   const { graph } = useBuilder(), none = !graph.triggers.length
   return (
     <div className="h-full overflow-y-auto bg-muted/30 px-4 pt-6 pb-24">
-      <div className="mx-auto max-w-xl">
-        <div className="space-y-1.5">{(people || none) && <div className="h-10"><PeopleCard /></div>}{graph.triggers.map(t => <div key={t.id} className="h-10"><TriggerCard trigger={t} /></div>)}</div>
-        <div className="mt-1 flex justify-center"><AddTrigger none={none} inList /></div>
-        {graph.steps.length ? <List steps={graph.steps} parent={null} branch={null} /> : <div className="mt-3 h-11"><AddButton id="add" first spot={{ parent: null, branch: null, index: 0 }} /></div>}
-      </div>
+      <div className="space-y-1.5">{(people || none) && <div className="h-10"><PeopleCard /></div>}{graph.triggers.map(t => <div key={t.id} className="h-10"><TriggerCard trigger={t} /></div>)}</div>
+      <div className="mt-1 flex justify-center"><AddTrigger none={none} inList /></div>
+      {graph.steps.length ? <List steps={graph.steps} parent={null} branch={null} /> : <div className="mt-3 h-11"><AddButton id="add" first spot={{ parent: null, branch: null, index: 0 }} /></div>}
     </div>
   )
 }

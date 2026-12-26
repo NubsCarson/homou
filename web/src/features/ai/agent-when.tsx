@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { NeedsLine } from '@/features/needs/line'
+import { useOnline } from '@/features/needs/sleep'
 import { useNeed } from '@/features/needs/use-need'
 import { useFieldSources, usePipelines } from '@/lib/queries'
 import { cn } from '@/lib/utils'
@@ -67,6 +68,7 @@ function OnEvent({ value, sources, onChange }: { value: Extract<AgentTrigger, { 
 
 const EVERY: [Schedule['every'], string][] = [['hour', 'Every hour'], ['day', 'Every day'], ['week', 'Every week'], ['month', 'Every month']]
 function OnSchedule({ value: s, onChange }: { value: Schedule; onChange: (schedule: Schedule) => void }) {
+  const online = useOnline()
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -78,7 +80,7 @@ function OnSchedule({ value: s, onChange }: { value: Schedule; onChange: (schedu
         {s.every !== 'hour' && <><span className="text-muted-foreground">at</span><Input aria-label="Time" type="time" className="w-32" value={s.time ?? '09:00'} onChange={e => { if (e.target.value) onChange({ ...s, time: e.target.value }) }} /></>}
       </div>
       {(s.every === 'hour' || s.every === 'day') && <div className="flex items-center gap-2.5"><Switch id="weekdays" checked={!!s.weekdaysOnly} onCheckedChange={weekdaysOnly => onChange({ ...s, weekdaysOnly: weekdaysOnly || undefined })} /><Label htmlFor="weekdays" className="font-normal">Skip weekends</Label></div>}
-      <p className="text-[13px] text-pretty text-muted-foreground">It runs once each time, not once per person. If this computer is asleep then, it catches up when it wakes.</p>
+      <p className="text-[13px] text-pretty text-muted-foreground">It runs once each time, not once per person.{!online && ' If this computer is asleep then, it catches up when it wakes.'}</p>
     </div>
   )
 }

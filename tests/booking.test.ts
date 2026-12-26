@@ -148,6 +148,14 @@ describe('booking', () => {
     expect(s.d1.sqlite.prepare('select count(*) n from bookings').get()).toEqual({ n: 4 })
     expect(s.events()).toHaveLength(4)
   })
+  it('gives a time to one person also when others take other times in the same moment', async () => {
+    const cal = make(), s = site(), { ticket } = await s.data(`/b/${cal.slug}`)
+    vi.setSystemTime(Date.now() + 5_000)
+    // Whoever looked before two others had booked may not get one of theirs.
+    const all = await Promise.all(['10:00', '11:00', '10:00', '11:00', '10:00', '09:00', '09:00', '10:00'].map(async (h, i) => (await s.visit(`/b/${cal.slug}`, { body: { id: crypto.randomUUID(), startAt: ny(`2027-01-05T${h}`), timezone: 'UTC', name: `P ${i}`, email: `q${i}@client.test`, answers: {}, ticket } })).status))
+    expect(all.filter(x => x === 200)).toHaveLength(3)
+    expect(new Set(s.events().map(e => e.startAt)).size).toBe(3)
+  })
   it('counts bookings on every type together, with the free time each wants', async () => {
     const strict = make({ bufferAfterMin: 60 }), plain = make(), s = site()
     await s.book(strict.slug, ny('2027-01-05T09:00'))
@@ -210,6 +218,19 @@ describe('keeping junk out', () => {
     const cal = make(), s = site(), got = []
     for (let i = 0; i < 6; i++) got.push((await s.book(cal.slug, ny('2027-01-05T10:00') + i * DAY)).status)
     expect(got).toEqual([200, 200, 200, 200, 200, 429])
+  })
+  it('has one page with every type that is on, only when the owner wants one', async () => {
+    const evil = '<img src=x onerror=alert(1)>', [a, b, off] = [make({ name: `Demo ${evil}`, description: 'Look around' }), make({ durationMin: 45 }), make({ booking: on({ on: false }) })], s = site()
+    expect((await s.visit('/b')).status).toBe(404)
+    saveBookingRules({ listPage: true }); s.push()
+    try {
+      const res = await s.visit('/b'), html = await res.text()
+      expect([res.status, res.headers.get('x-robots-tag')]).toEqual([200, 'noindex'])
+      expect(html).toContain(`href="/b/${a.slug}"`); expect(html).toContain(`href="/b/${b.slug}"`); expect(html).toContain('45 min'); expect(html).toContain('60 min. Look around')
+      expect(html).not.toContain(`/b/${off.slug}"`); expect(html).not.toContain('<img')
+      expect((await s.visit(`/b/${a.slug}`)).status).toBe(200)
+      expect((await s.visit('/b', { method: 'POST', body: {} })).status).toBe(404)
+    } finally { saveBookingRules({ listPage: false }) }
   })
   it('never lets anything typed become part of the page', async () => {
     const evil = '</script><script>alert(1)</script><img src=x onerror=alert(1)>'
@@ -341,7 +362,7 @@ describe('moving and cancelling', () => {
 describe('from the page into the CRM', () => {
   const cloudflare = new FakeCloudflare(), google = new FakeGoogle()
   const events: CrmEvent[] = []
-  const api = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, body: await res.json() as any } }
+  const api = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: res.status, body: await res.json() as any } }
   const visit = (path: string, body?: unknown) => cloudflare.visit(`${cloudUrl()}${path}`, { ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }), ip: `203.0.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` })
   const data = async (path: string) => JSON.parse(/id="data">(.*?)<\/script>/s.exec(await (await visit(path)).text())![1])
   /** What a visitor does. */
@@ -358,7 +379,7 @@ describe('from the page into the CRM', () => {
   const syncGoogle = async () => { await settle(); expect(await checkGoogle()).toBeNull(); await settle() }
   const news = () => db.select().from(notifications).all().map(n => `${n.title} | ${n.body}`)
   const mails = (contactId: string) => db.select().from(messages).where(eq(messages.contactId, contactId)).all().filter(m => m.channel === 'email')
-  const callback = (link: string, who?: FakeGoogle) => app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(google.approve(link, who))}`, { headers: { host: 'localhost:4747', 'sec-fetch-site': 'cross-site' } })
+  const callback = (link: string, who?: FakeGoogle) => app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(google.approve(link, who))}`, { headers: { host: 'localhost:4747', 'sec-fetch-site': 'cross-site' } }, { door: 'home' })
   async function signIn() {
     expect(await google.connect(app)).toMatchObject({ state: 'connected' })
     await syncGoogle()
@@ -476,7 +497,7 @@ describe('from the page into the CRM', () => {
     expect(() => tool('get_booking_link', { calendarId: off.id })).toThrow(/cannot be booked online/)
     const a = bookAppointment({ calendarId: cal.id, contactId: c.id, startAt: ny('2027-01-05T10:00') })
     expect(render('{{appointment.manage_link}}', buildContext({ appointmentId: a.id }))).toBe(`${cloudUrl()}/m/${a.manageToken}`)
-    const preview = await app.request(`http://localhost:4747/api/calendars/${off.id}/preview`, { headers: { host: 'localhost:4747' } })
+    const preview = await app.request(`http://localhost:4747/api/calendars/${off.id}/preview`, { headers: { host: 'localhost:4747' } }, { door: 'home' })
     expect(preview.headers.get('content-security-policy')).toMatch(/^sandbox allow-scripts/)
     expect(await preview.text()).toContain('"mode":"preview"')
   })
@@ -574,7 +595,7 @@ describe('from the page into the CRM', () => {
       await sync(); await syncGoogle()
       google.noMeet = false
       expect(google.events.get(`crm${r.id.replaceAll('-', '')}`)).toMatchObject({ attendees: [{ email: 'nomeet@client.test' }] })
-      expect(getAppointment(r.id)).toMatchObject({ syncError: null, location: null })
+      expect(getAppointment(r.id)).toMatchObject({ syncError: null, location: '' })
       expect(news().filter(n => /^No Google Meet link for/.test(n))).toHaveLength(1)
     })
     it('says so when someone books who gets no emails, because then no invitation goes out', async () => {
@@ -670,7 +691,7 @@ describe('from the page into the CRM', () => {
         const cal = make(); google.putEvent(event('told', '2027-01-27T09:00', '2027-01-27T10:00')); await syncGoogle(); await sync()
         google.trouble(/.*/, 'drop', 50)
         const r = await book(cal.slug, ny('2027-01-27T10:00'), { email: 'dark@client.test', name: 'Da Rk' })
-        expect(r.booking).toMatchObject({ state: 'on', place: '' })
+        expect(r.booking).toMatchObject({ state: 'on', place: 'Google Meet' })
         expect(wall((await data(`/b/${cal.slug}`)).times.slots, '2027-01-27', 'America/New_York')).toEqual(['11:00'])
         google.calm(); await sync(); await syncGoogle()
         expect(google.events.get(`crm${r.id.replaceAll('-', '')}`)).toMatchObject({ attendees: [{ email: 'dark@client.test' }] })

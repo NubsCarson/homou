@@ -72,7 +72,7 @@ export function Conversation({ threadId, onThread, path, onNavigate, page, start
   const hasFiles = (e: DragEvent) => connected !== false && e.dataTransfer.types.includes('Files')
   const leave = () => { depth.current = 0; setOver(false) }
 
-  const column = cn('mx-auto w-full', page && 'max-w-3xl')
+  const column = cn('w-full', page && empty && 'mx-auto max-w-3xl')
   const turns = [
     ...runs.map(r => ({ key: keyOf(r), id: r.id, prompt: r.prompt, files: r.files ?? [], steps: r.steps, text: r.status === 'running' ? '' : r.output ?? '', working: r.status === 'running', live: false, note: [answeredBy(view, r.model), dateTime(r.createdAt)].filter(Boolean).join(', '), problem: r.status === 'failed' ? { code: r.error === 'Stopped' ? 'stopped' : 'failed', message: r.error ?? '', data: brokenAt(view, r.model) } : undefined })),
     ...(live ? [{ key: live.key, id: live.runId, prompt: live.prompt, files: live.files, steps: live.steps, text: live.text, working: !live.problem, live: true, note: undefined, problem: live.problem }] : []),
@@ -83,13 +83,13 @@ export function Conversation({ threadId, onThread, path, onNavigate, page, start
       {gone ? <EmptyState icon={MessageCircleX} title="This chat is not here any more" description="It was deleted, or the link is not complete."><Button variant="outline" onClick={() => onThread(null)}>Start a new chat</Button></EmptyState>
         : error && !live ? <EmptyState icon={MessageCircleX} title="This chat did not load" description={error.message}><Button variant="outline" onClick={() => void refetch()}>Try again</Button></EmptyState>
         : empty ? <div className={cn('flex min-h-0 flex-1 flex-col justify-end overflow-y-auto p-4', page && 'pb-6')}><div className={column}>{start}{!page && connected && <Ideas ideas={ideas} onPick={pick} className="mt-3 flex-col items-start" />}</div></div>
-        : !turns.length ? <div className="min-h-0 flex-1 overflow-hidden p-4 md:py-6"><div className={cn(column, 'animate-in space-y-6 delay-200 duration-200 fill-mode-both fade-in')}><Skeleton className="ml-auto h-9 w-2/5 rounded-xl" /><div className="space-y-2.5"><Skeleton className="h-4 w-11/12" /><Skeleton className="h-4 w-4/5" /><Skeleton className="h-4 w-3/5" /></div></div></div>
+        : !turns.length ? <div className="min-h-0 flex-1 overflow-hidden p-4 md:py-6"><div className={cn(column, 'animate-in space-y-6 delay-200 duration-200 fill-mode-both fade-in')}><Skeleton className="ml-auto h-9 w-2/5 max-w-[38rem] rounded-xl" /><div className="max-w-3xl space-y-2.5"><Skeleton className="h-4 w-11/12" /><Skeleton className="h-4 w-4/5" /><Skeleton className="h-4 w-3/5" /></div></div></div>
         : (
           <MessageScrollerProvider key={threadId} autoScroll defaultScrollPosition="last-anchor" scrollPreviousItemPeek={24}>
             <MessageScroller className="flex-1">
               {/* It hides itself until it has scrolled, which would show as an empty frame. By then it has scrolled already. */}
               <MessageScrollerViewport aria-label="Chat" className="overflow-x-hidden data-pending-scroll:visible">
-                <MessageScrollerContent aria-busy={!!running} className={cn('gap-1 p-4', page && 'mx-auto max-w-[calc(var(--container-3xl)+2rem)] md:pt-6')}>
+                <MessageScrollerContent aria-busy={!!running} className={cn('gap-1 p-4', page && 'md:pt-6')}>
                   {turns.flatMap((t, i) => {
                     const lastOne = i === turns.length - 1
                     return [

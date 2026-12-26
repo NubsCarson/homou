@@ -1,6 +1,6 @@
 import { and, eq, gt, inArray, isNotNull, like, sql } from 'drizzle-orm'
 import type { GoogleStatus } from '../../shared/views.ts'
-import { activities, conversations, db, emailSends, files, mailboxes, messages, notifications } from '../db/index.ts'
+import { activities, conversations, db, emailSends, files, mailboxes, messages, notifications, withDeleted } from '../db/index.ts'
 import { changed, onEvent, tabsOpen } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
@@ -9,7 +9,7 @@ import { every } from '../lib/ticker.ts'
 import { deleteFile } from '../services/files.ts'
 import { mailRules } from '../services/mailboxes.ts'
 import { forgetLeftOut, isAPerson } from '../services/strangers.ts'
-import { accountIds, appView, calendarAccounts, calendarAllowed, call, currentAccount, describeProblem, GoogleError, inAccount, isConnected, MAIN, mainAccount, patchState, signOut, state, urls, usesCalendar, type ProblemCode } from './google-auth.ts'
+import { accountIds, appView, calendarAccounts, calendarAllowed, call, currentAccount, describeProblem, GoogleError, inAccount, isConnected, MAIN, mainAccount, patchState, signOut, state, teamUri, urls, usesCalendar, type Began, type ProblemCode } from './google-auth.ts'
 import { calendarIdle, calendarShared, forgetCalendar, syncCalendar, watchAppointments } from './google-calendar.ts'
 import { bringInHistory, bringInPerson, historyPending, sendWaiting, syncMail } from './google-mail.ts'
 import { inThisMailbox } from './google.ts'
@@ -28,7 +28,7 @@ const canSync = () => isConnected() && !STUCK.includes(state().problem!)
 const troubleNow = () => state().problem ?? (live().failures === 1 ? null : live().trouble)
 /** What the screens show about one account. */
 export const accountHealth = (id: string) => inAccount(id, () => {
-  const s = state(), { everyone } = mailRules(id), uses = { syncMail: s.syncMail, newContactsFromMail: everyone, knownOnly: !everyone, syncCalendar: usesCalendar(), calendarAllowed: calendarAllowed(), addresses: s.ownAddresses }
+  const s = state(), { everyone } = mailRules(id), uses = { syncMail: s.syncMail, newContactsFromMail: everyone, knownOnly: !everyone, asksWhose: s.asksWhose, shared: s.shared, syncCalendar: usesCalendar(), calendarAllowed: calendarAllowed(), addresses: s.ownAddresses }
   // Another computer reads and sends its mail, so that one knows.
   const reach = duty.mine() ? null : duty.reach()
   if (reach) return { ...uses, connected: reach.mail[id] != null, lastSyncAt: null, problem: null, endsAt: null, importing: false }
@@ -36,11 +36,12 @@ export const accountHealth = (id: string) => inAccount(id, () => {
   return { ...uses, connected, lastSyncAt: live().lastSyncAt ?? (s.mailCheckedAt || null), problem: problem && describeProblem(problem), endsAt: connected ? s.endsAt : null, importing: connected && historyPending() }
 })
 /** How many emails here came from an account, which disconnecting it can delete. */
-export const mailCount = (id: string) => inAccount(id, () => db.select({ n: sql<number>`count(*)` }).from(messages).where(fromGmail()).get()!.n)
+export const mailCount = (id: string) => inAccount(id, () => withDeleted(() => db.select({ n: sql<number>`count(*)` }).from(messages).where(fromGmail()).get()!.n))
 
-export function googleStatus(): GoogleStatus {
+/** `door`: where whoever asks came in, because Google sends them back there. */
+export function googleStatus(door?: Began['door']): GoogleStatus {
   const { signatureFromCrm, inviteGuests } = inAccount(MAIN, state), connected = accountIds().length > 0
-  return { connected, email: connected ? inAccount(mainAccount(), state).email : null, app: appView(), syncCalendar: calendarAccounts().length > 0, signatureFromCrm, inviteGuests }
+  return { connected, email: connected ? inAccount(mainAccount(), state).email : null, app: appView(door), teamUri: teamUri(), syncCalendar: calendarAccounts().length > 0, signatureFromCrm, inviteGuests }
 }
 
 /** Answers count for a mailbox that automations wrote from or that gets the answers of another one, even when its owner does not want the rest of its email here. */
@@ -72,7 +73,7 @@ async function check() {
     if (state().problem) patchState({ problem: null })
   }
   l.trouble = trouble
-  if (troubleNow() !== before) changed('mailboxes')
+  if (troubleNow() !== before) changed('google', 'mailboxes')
 }
 /** Sends and fetches everything that is new for the current account, and returns what went wrong, if anything. A second call joins the one already running. */
 export async function checkGoogle(): Promise<ProblemCode | null> {
@@ -149,7 +150,7 @@ export function useAccountFor(patch: { syncMail?: boolean; newContactsFromMail?:
   // Mail from while this was off comes in quietly as older mail, so it does not set off automations days late.
   const back = patch.syncMail && !before.syncMail
   if (patch.newContactsFromMail !== undefined) db.update(mailboxes).set({ knownOnly: !patch.newContactsFromMail }).where(eq(mailboxes.id, id)).run()
-  patchState({ ...patch, ...(back && { connectedAt: Date.now(), historyDoneTo: [0, ''], historyId: null, mailCheckedAt: Date.now() }) })
+  patchState({ ...patch, ...(patch.newContactsFromMail !== undefined && { asksWhose: false }), ...(patch.newContactsFromMail && before.asksWhose && { answeredAt: Date.now() }), ...(back && { connectedAt: Date.now(), historyDoneTo: [0, ''], historyId: null, mailCheckedAt: Date.now() }) })
   if (had && !usesCalendar()) void calendarIdle(id).then(() => inAccount(id, () => { if (!usesCalendar()) forgetCalendar(id) }))
   if (!had && usesCalendar()) calendarShared()
   if (isConnected() && (back || (!had && usesCalendar()))) checkSoon()
@@ -171,8 +172,8 @@ export const disconnectAccount = (id: string, deleteMail: boolean) => inAccount(
   removeSetting(`google_left:${id}`)
   if (deleteMail) deleteMailOf()
 })
-/** Takes out the emails that came from the current account. They stay in Gmail. */
-function deleteMailOf() {
+/** Takes out the emails that came from the current account, also those of people who were deleted. They stay in Gmail. */
+const deleteMailOf = () => withDeleted(() => {
   const mail = db.select({ id: messages.id, conversationId: messages.conversationId }).from(messages).where(fromGmail()).all()
   for (const f of db.select({ id: files.id }).from(files).innerJoin(messages, eq(messages.id, files.messageId)).where(fromGmail()).all()) deleteFile(f.id)
   db.transaction(() => {
@@ -188,4 +189,4 @@ function deleteMailOf() {
     }
   })
   changed('messages', 'conversations', 'activities', 'notifications', 'files', 'mailboxes')
-}
+})

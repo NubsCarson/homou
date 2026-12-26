@@ -26,14 +26,17 @@ import { getRun, logsOf } from '../server/workflows/runs.ts'
 import { createWorkflow, publish, testWorkflow } from '../server/workflows/store.ts'
 import { SID, TOKEN, startFakeTwilio } from './fake-twilio.ts'
 
+/** These are about other things, so they send whatever the time is. */
+const ANY_HOUR = { window: null }
+
 const [ONE, TWO, THREE] = ['+14155550101', '+14155550102', '+14155550103']
 const USD = (amount: number) => ({ amount, currency: 'USD' })
 let fake: Awaited<ReturnType<typeof startFakeTwilio>>
 let n = 0
 /** Somebody who agreed to get texts. */
 const person = (more = {}) => { const c = createContact({ name: 'Maya Chen', phone: `+1628555${String(3000 + ++n)}`, ...more }); noteConsent(c.id, { how: 'you', phone: c.phone!, info: true, marketing: true }); return c }
-const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, ...(await res.json() as any) } }
-const list = async (path: string) => (await (await app.request(`http://localhost:4747/api/phone${path}`, { headers: { host: 'localhost:4747' } })).json()) as any
+const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: res.status, ...(await res.json() as any) } }
+const list = async (path: string) => (await (await app.request(`http://localhost:4747/api/phone${path}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })).json()) as any
 const status = () => req('GET', '/status') as Promise<PhoneStatus & { status: number }>
 const asked = (re: RegExp) => fake.requests.filter(r => re.test(`${r.method} ${r.path}`))
 const lineOf = (number: string) => getState()!.lines.find(l => l.number === number)!
@@ -104,11 +107,12 @@ describe('a data folder from when there was one number', () => {
     expect(await req('POST', '/use', { sid: second.sid })).toMatchObject({ status: 200, number: ONE, lines: [{ number: ONE, isDefault: true }, { number: TWO, isDefault: false }] })
     expect([row.voice_url, second.voice_url, fake.services.size, fake.apps.size]).toEqual([address, address, 1, 1])
     const [service] = fake.services.values()
-    expect(service.files).toHaveLength(1)
+    // The one that answers, and the one Twilio asks when it does not.
+    expect(service.files).toHaveLength(2)
     expect(service.files[0]).toContain('event.CallFrom')
     // Once is enough.
     await req('POST', '/use', { sid: fake.addNumber(THREE).sid })
-    expect(service.files).toHaveLength(1)
+    expect(service.files).toHaveLength(2)
   })
   it('finishes putting a number back that an older setup left halfway', async () => {
     const row = await older(), { lines, ...rest } = getState()!
@@ -203,7 +207,7 @@ describe('buying and giving back', () => {
     await online(ONE, TWO)
     const [caller, writer] = [person(), person()], { people } = await req('GET', `/lines/${lineOf(ONE).sid}/uses`)
     fake.call(caller.phone!, ONE, 20); fake.text(writer.phone!, ONE, 'Hi'); await syncNow()
-    const w = createWorkflow({ name: 'Welcome', graph: { triggers: [], steps: [{ id: 'send_sms_1', type: 'send_sms', config: { body: 'Hi', fromNumbers: [ONE] } }] } })
+    const w = createWorkflow({ name: 'Welcome', settings: ANY_HOUR, graph: { triggers: [], steps: [{ id: 'send_sms_1', type: 'send_sms', config: { body: 'Hi', fromNumbers: [ONE] } }] } })
     const a = saveAgent(null, { name: 'Bot', scope: { fromNumbers: [TWO, ONE] } })
     const later = await text(writer.id, 'Later', { scheduledAt: Date.now() + 5 })
     expect(await req('GET', `/lines/${lineOf(ONE).sid}/uses`)).toMatchObject({ planned: 1, people: people + 2, nextDefault: TWO, usedBy: [{ kind: 'automation', name: 'Welcome', link: `/workflows/${w.id}` }, { kind: 'agent', name: 'Bot', link: `/agents/${a.id}` }] })
@@ -423,7 +427,7 @@ describe('which number it goes out from', () => {
 })
 
 describe('automations and agents', () => {
-  const flow = (config: object) => { const w = createWorkflow({ name: 'Texts', graph: { triggers: [{ id: 't1', type: 'manual', config: {} }], steps: [{ id: 'send_sms_1', type: 'send_sms', config: { body: 'Hi there', ...config } }] } }); publish(w.id); return w }
+  const flow = (config: object) => { const w = createWorkflow({ name: 'Texts', settings: ANY_HOUR, graph: { triggers: [{ id: 't1', type: 'manual', config: {} }], steps: [{ id: 'send_sms_1', type: 'send_sms', config: { body: 'Hi there', ...config } }] } }); publish(w.id); return w }
   const through = async (w: { id: string }, contactId: string) => { const r = enroll(w.id, { contactId })!; await workflowsSettled(); return getRun(r.id) }
   it('send from the number that was picked in the step', async () => {
     await online(ONE, TWO, THREE)

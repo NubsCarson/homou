@@ -1,16 +1,17 @@
 import fs from 'node:fs'
-import { sqlite } from '../db/index.ts'
+import { sqlite, withDeleted } from '../db/index.ts'
 import { between, changesRecords, DATA, noRoom } from '../db/update.ts'
 import { backupNow } from '../lib/backup.ts'
 import { changed, onTopics } from '../lib/bus.ts'
-import { getSetting } from '../lib/settings.ts'
+import { duty } from '../lib/duty.ts'
 import { every } from '../lib/ticker.ts'
 import { readHere } from '../services/knowledge.ts'
+import { deletedElsewhere } from '../services/trash.ts'
 import { DOWNLOAD_FILE, Inbox, Redo, replaceAll, takeIn, takeOne, type PageRow } from './apply.ts'
 import { convert, finish, forgetAttempt, versionWith } from './convert.ts'
 import { confirm, hear, isWaitedFor, mine, say, setAhead, thisComputer, type Beat } from './duty.ts'
 import { syncFiles, tidyUp } from './files.ts'
-import { access, link, RENEW, rereadLink, saveLink } from './state.ts'
+import { access, inPlaceOf, link, renewKey, rereadLink, saveLink, type Lent } from './state.ts'
 import { isOnline, rpc, setupSql, SupabaseError, VERSION, type About, type Trouble } from './supabase.ts'
 import { byKey, keyOf, logEverything, orderOf, partsOf, shareSetting, TABLES, tableOf, topicsOf, toWire, watchChanges, type Table, type Wire } from './tables.ts'
 
@@ -53,7 +54,7 @@ function collect(): Item[] {
     if (items.has(id)) return
     const { seq, at } = latest.get(t.name, key) as { seq: number | null; at: number }
     if (seq == null) return
-    const raw = sqlite.prepare(`select * from "${t.name}" where ${byKey(t)}`).get(partsOf(t, key)) as Wire | undefined
+    const raw = withDeleted(() => sqlite.prepare(`select * from "${t.name}" where ${byKey(t)}`).get(partsOf(t, key))) as Wire | undefined
     let row = raw ? toWire(t, raw) : null
     if (row && t.name === 'settings') row = shareSetting(row)
     items.set(id, { t, key, seq, at, row })
@@ -135,8 +136,7 @@ async function page(after: number): Promise<(PullReply & { asked: number }) | nu
   }
   limit = Math.min(pace.rows, limit * 2)
   if (stopped(reply)) return null
-  // Supabase was set back to an earlier day, or this copy was, so neither knows what the other has.
-  if (reply.next < after || reply.beat.pushNo > link()!.pushNo) { drifted('rewound'); return null }
+  if (reply.next < after || setBack(reply.beat)) { drifted('rewound'); return null }
   if (reply.version < VERSION || (l.mine && reply.tables! < TABLES.length)) live.look = true
   const offset = Math.round(reply.now - (asked + Date.now()) / 2)
   // A second more or less says nothing. The line itself takes that long.
@@ -144,13 +144,15 @@ async function page(after: number): Promise<(PullReply & { asked: number }) | nu
   hear(reply.beat)
   return { ...reply, asked }
 }
+/** Supabase was set back to an earlier day, or this copy was, so neither knows what the other has. */
+const setBack = (beat: Beat) => beat.pushNo > link()!.pushNo
 function drifted(apart: 'replaced' | 'rewound') { saveLink({ apart, mine: false }); changed('supabase') }
 
 /** Brings in everything others changed. False when something here has to go up first. */
 async function pull(): Promise<boolean> {
   const whole = !!link()!.whole
   let after = whole ? 0 : link()!.after, inbox: Inbox | null = whole ? new Inbox() : null, asked = 0
-  const topics = new Set<string>(), sources: string[] = []
+  const topics = new Set<string>(), sources: string[] = [], deleted: string[] = [], isHere = sqlite.prepare('select 1 from trash where id = ?')
   try {
     for (;;) {
       const p = await page(after)
@@ -159,7 +161,7 @@ async function pull(): Promise<boolean> {
       if (p.rows.length) {
         inbox ??= new Inbox()
         inbox.add(p.rows, p.next, link()!.epoch)
-        for (const r of p.rows) { for (const topic of topicsOf(r.t)) topics.add(topic); if (r.t === 'knowledge' && r.row) sources.push(String(r.row.id)) }
+        for (const r of p.rows) { for (const topic of topicsOf(r.t)) topics.add(topic); if (r.t === 'knowledge' && r.row) sources.push(String(r.row.id)); if (r.t === 'trash' && r.row && !isHere.get(r.row.id)) deleted.push(String(r.row.id)) }
       }
       after = p.next
       if (!p.more) break
@@ -173,6 +175,7 @@ async function pull(): Promise<boolean> {
       }
       changed(...topics)
       if (sources.length) readHere(sources)
+      if (deleted.length && link()?.mine) deletedElsewhere(deleted)
     } else if (after !== link()!.after) saveLink({ after, whole: false })
     // Something that was changed here since is on its way up, but nothing from others is missing any more.
     confirm(asked)
@@ -222,7 +225,7 @@ function outdated() {
   if (link()!.mine) saveLink({ mine: false })
 }
 async function renewFunctions(): Promise<boolean> {
-  const secret = getSetting<string>(RENEW)
+  const secret = renewKey()
   if (!secret) return false
   try { await rpc(access()!, 'sync_renew', { secret, sql: setupSql() }); return true } catch (err) {
     if (!(err instanceof SupabaseError) || !['key', 'data', 'tables', 'failed'].includes(err.kind)) throw err
@@ -234,6 +237,7 @@ async function renewFunctions(): Promise<boolean> {
 async function beat(word: ReturnType<typeof say>): Promise<boolean> {
   const l = link()!, reply = await rpc<Gate & { beat?: Beat }>(access()!, 'sync_pull', { device: l.device, epoch: l.epoch, after: l.after, limit: 1, name: thisComputer(), alone: l.alone, reach: mine.reach(), say: word })
   if (!reply.beat) { stopped(reply); return false }
+  if (setBack(reply.beat)) { drifted('rewound'); return false }
   hear(reply.beat)
   return true
 }
@@ -247,6 +251,20 @@ async function takeWork(): Promise<boolean> {
   }
   return false
 }
+/**
+ * For the copy that runs online, by the computer it belongs to, while that copy stands still. At Cloudflare there is no room for a second database, and without one the
+ * records in Supabase cannot be brought to a new version (convert.ts). The online copy then finds it done and takes over what came out.
+ */
+export const bringAlong = (other: Lent) => inPlaceOf(other, async () => {
+  const look = () => rpc<About>(access()!, 'sync_about', undefined)
+  let about = await look()
+  if (about.epoch !== other.link.epoch) return
+  if (about.version < VERSION) { if (!await renewFunctions()) throw new Error('Supabase did not take the new functions'); about = await look() }
+  while (about.updating || (about.data ?? 0) < DATA) {
+    if (!await (about.updating ? finish(() => {}) : convert(() => {}, false))) return
+    about = await look()
+  }
+})
 const share = (n: number) => { live.update = { ...live.update!, share: n }; tell() }
 /** Before a single record moves: Supabase has the functions this version needs, and both sides are at the same version of the data. */
 async function ready(): Promise<boolean> {
@@ -303,7 +321,7 @@ const logTable = (t: Table, at: number) => `insert into sync_log (tbl, pk, at) s
 /** After everything was read once more: what is here and not there was made here from something that has not gone up yet. */
 function logAbsent(inbox: Inbox) {
   const note = sqlite.prepare('insert into sync_log (tbl, pk, at) values (?, ?, ?)')
-  for (const t of TABLES) for (const row of sqlite.prepare(`select ${t.pk.map(c => `"${c}"`).join(', ')}${t.name === 'settings' ? ', value, secret' : ''} from "${t.name}"`).all() as Wire[]) {
+  for (const t of TABLES) for (const row of withDeleted(() => sqlite.prepare(`select ${t.pk.map(c => `"${c}"`).join(', ')}${t.name === 'settings' ? ', value, secret' : ''} from "${t.name}"`).all()) as Wire[]) {
     const key = keyOf(t, row), goesUp = t.name !== 'settings' || shareSetting(toWire(t, row))
     if (goesUp && !inbox.has(t, key) && (latest.get(t.name, key) as { seq: number | null }).seq === null) note.run(t.name, key, Date.now())
   }
@@ -320,6 +338,8 @@ function tell() {
   const l = link(), now = JSON.stringify([live.trouble, live.update && Math.floor((live.update.share ?? 0) * 20), !live.update, isWaitedFor(), live.misses > 2, l?.phase, l?.apart, l?.phase === 'live' ? waiting() : 0])
   if (now !== told) { told = now; changed('supabase') }
 }
+/** Since this start. Going back to a backup is a new start, and one round up would be enough to make the two look alike again. */
+let compared = false
 async function cycle() {
   live.triedAt = Date.now()
   if (!LASTS.includes(live.trouble)) live.trouble = null
@@ -327,6 +347,8 @@ async function cycle() {
     if (!await ready()) return
     live.trouble = null
     if (link()!.phase === 'down') await bringDown()
+    if (!compared && !await beat(say(!anyWaiting()))) return
+    compared = true
     // Taking turns, so a long list going up never keeps out what comes in.
     for (let more = true, asked = 0; more && link() && !link()!.apart && !live.look && !live.trouble;) {
       more = await push()
@@ -355,7 +377,7 @@ async function cycle() {
 let running: Promise<void> | null = null, next: Promise<void> | null = null
 /** Always a round that starts after the call. One that is running may already be past what changed. */
 export function syncNow(): Promise<void> {
-  if (!link() || !access() || link()!.apart) return running ?? Promise.resolve()
+  if (duty.asleep() || !link() || !access() || link()!.apart) return running ?? Promise.resolve()
   if (!running) return (running = cycle().finally(() => { running = null }))
   return (next ??= running.catch(() => {}).then(() => { next = null; return syncNow() }))
 }
@@ -368,7 +390,7 @@ function poke() { soon ??= setTimeout(() => { soon = undefined; if (link() && !l
 
 export function startEngine(tabsOpen: () => boolean) {
   if (link()) watchChanges()
-  onTopics(topics => { if (link() && topics.some(t => t !== 'supabase' && t !== 'dashboard' && t !== 'reports')) poke() })
+  onTopics(topics => { if (link() && topics.some(t => !['supabase', 'connections', 'dashboard', 'reports'].includes(t))) poke() })
   void every(pace.tick, 'supabase', () => {
     if (!link() || running) return
     const wait = live.trouble && STOPS.includes(live.trouble) ? 60_000 : live.misses ? Math.min(pace.tick * 2 ** (live.misses - 1), 60_000) : tabsOpen() ? 0 : pace.idle

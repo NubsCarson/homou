@@ -5,7 +5,6 @@ import type { AgentView } from '@shared/ai'
 import { useConfirm } from '@/components/app/confirm'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { useNeed } from '@/features/needs/use-need'
 import { agentWrites } from '@/features/workflows/data'
 import { api } from '@/lib/api'
 import { ago } from '@/lib/format'
@@ -24,8 +23,8 @@ const STATES = {
   manual: { label: 'When you ask', title: 'It works when you start it', look: 'text-muted-foreground' },
 }
 export function StateWord({ agent, className }: { agent: AgentView; className?: string }) {
-  const { missing } = useNeed('ai'), state = stateOf(agent), { label, title, look } = STATES[agent.working ? 'working' : state === 'on' && missing ? 'waits' : state ?? 'manual']
-  return <span title={title} className={cn('shrink-0 text-[13px] font-medium', look, className)}>{label}</span>
+  const state = stateOf(agent), { label, title, look } = STATES[agent.working ? 'working' : state === 'on' && agent.waits ? 'waits' : state ?? 'manual']
+  return <span title={(state === 'on' && agent.why) || title} className={cn('shrink-0 text-[13px] font-medium', look, className)}>{label}</span>
 }
 /** What there is to count: messages for an agent that writes to people, else how often it worked. */
 const countsReplies = (a: AgentView) => agentWrites(a) || a.last30.replies > 0
@@ -74,7 +73,7 @@ const OPENS = 'truncate font-semibold outline-none after:absolute after:inset-0 
 
 /** The robot and what it has to say about the last thing it did. */
 export function AgentCard({ agent: a }: { agent: AgentView }) {
-  const { missing } = useNeed('ai'), said = lastWords(a, missing), job = jobText(a)
+  const said = lastWords(a), job = jobText(a)
   return (
     <li className="@container relative flex min-w-0 flex-col rounded-xl border bg-card p-4 transition-colors hover:border-foreground/25">
       <div className="flex min-h-23 items-center gap-4">
@@ -108,4 +107,4 @@ export function AgentRow({ agent: a }: { agent: AgentView }) {
     </li>
   )
 }
-export const CARDS = 'grid gap-4 @lg:grid-cols-2 @4xl:grid-cols-3 @7xl:grid-cols-4'
+export const CARDS = 'cols-72 gap-4'

@@ -7,6 +7,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { OpportunityView, PipelineView } from '@shared/types'
 import { useConfirm } from '@/components/app/confirm'
+import { PeopleSelect } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -15,28 +16,35 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { StageView } from '@/features/opportunities/deals'
-import { api, qs, showError } from '@/lib/api'
+import { api, qs, showError, type ApiError } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { queryClient, usePipelines } from '@/lib/queries'
+import { queryClient, useMe, usePipelines } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { stillUsed, type UsedBy } from './values'
 
 const COLORS = [['#64748B', 'Gray'], ['#2563EB', 'Blue'], ['#0891B2', 'Teal'], ['#059669', 'Green'], ['#CA8A04', 'Yellow'], ['#EA580C', 'Orange'], ['#DC2626', 'Red'], ['#DB2777', 'Pink'], ['#7C3AED', 'Purple']]
 const STARTER = [['New', 10], ['Talking', 30], ['Proposal sent', 60], ['Agreed', 90]] as const
 // On a phone the two numbers go under the name.
-const COLUMNS = 'grid grid-cols-[1.25rem_1.5rem_minmax(0,1fr)_2rem] items-center gap-2 sm:grid-cols-[1.25rem_1.5rem_minmax(0,1fr)_6.5rem_7.5rem_2rem]'
+const COLUMNS = 'grid grid-cols-[1.25rem_1.5rem_minmax(0,1fr)_2rem] items-center gap-2 @lg:grid-cols-[1.25rem_1.5rem_minmax(0,1fr)_6.5rem_7.5rem_2rem]'
 
 type Draft = Pick<StageView, 'name' | 'color' | 'probability' | 'staleDays'> & { id?: string }
-type Patch = { name?: string; stages?: Draft[]; moveTo?: Record<string, string> }
+type Patch = { name?: string; stages?: Draft[]; moveTo?: Record<string, string>; people?: string[] | null }
 
 const show = (change: (all: PipelineView[]) => PipelineView[]) => queryClient.setQueryData<PipelineView[]>(['pipelines'], all => all && change(all))
 // One save after the other, so a slow one never overwrites a newer one.
 let saving: Promise<unknown> = Promise.resolve()
-function save(p: PipelineView, patch: Patch) {
+function save(p: PipelineView, patch: Patch, openedAt = latest(p).editedAt ?? 1): Promise<PipelineView | null> {
   if (patch.stages?.every(s => s.id)) show(all => all.map(x => (x.id === p.id ? { ...x, stages: patch.stages!.map((s, position) => ({ ...x.stages.find(b => b.id === s.id), ...s, position, pipelineId: p.id }) as StageView) } : x)))
+  if (patch.people !== undefined) show(all => all.map(x => (x.id === p.id ? { ...x, people: patch.people ?? undefined } : x)))
   if (patch.name) show(all => all.map(x => (x.id === p.id ? { ...x, name: patch.name! } : x)))
   const stages = patch.stages?.map(({ id, name, color, probability, staleDays }) => ({ id, name, color, probability, staleDays }))
-  const run = saving.then(() => api.patch<PipelineView>(`/pipelines/${p.id}`, { ...patch, stages })).catch(e => { showError(e); void queryClient.invalidateQueries({ queryKey: ['pipelines'] }); return null })
+  const run = saving.then(() => api.patch<PipelineView>(`/pipelines/${p.id}`, { ...patch, stages, openedAt })).catch((e: ApiError) => {
+    // Theirs is on screen again in a moment. Yours is one click away.
+    if (e.code === 'stale') toast(`${e.data.by} changed ${p.name} at the same time`, { description: 'What you just did is not saved.', duration: 20_000, action: { label: 'Use mine', onClick: () => void save(p, patch, Date.now()) } })
+    else showError(e)
+     void queryClient.invalidateQueries({ queryKey: ['pipelines'] })
+    return null
+  })
   saving = run
   return run
 }
@@ -104,7 +112,7 @@ function NumberInput({ value, label, prefix, unit, placeholder, max, min = 0, on
   const shown = draft ?? value ?? ''
   return (
     <InputGroup className="h-8">
-      <InputGroupAddon className="sm:hidden"><InputGroupText className="font-normal">{prefix}</InputGroupText></InputGroupAddon>
+      <InputGroupAddon className="@lg:hidden"><InputGroupText className="font-normal">{prefix}</InputGroupText></InputGroupAddon>
       <InputGroupInput aria-label={label} inputMode="numeric" placeholder={placeholder} value={shown} onChange={e => setDraft(e.target.value.replace(/\D/g, ''))} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setDraft(null) }} className="pr-0 tabular-nums" />
       {shown !== '' && <InputGroupAddon align="inline-end"><InputGroupText className="font-normal">{unit}</InputGroupText></InputGroupAddon>}
     </InputGroup>
@@ -112,7 +120,7 @@ function NumberInput({ value, label, prefix, unit, placeholder, max, min = 0, on
 }
 
 function PipelineEditor({ pipeline: p, fresh, movable, onDelete }: { pipeline: PipelineView; fresh: boolean; movable: boolean; onDelete: (d: Deleting) => void }) {
-  const { ref, style, isDragging, handle } = useRow(p.id)
+  const { ref, style, isDragging, handle } = useRow(p.id), me = useMe(), admin = !!me && !me.alone && me.role !== 'member'
   const [adding, setAdding] = useState('')
   const change = (id: string, patch: Partial<Draft>) => void save(p, { stages: latest(p).stages.map(s => (s.id === id ? { ...s, ...patch } : s)) })
   const add = async () => {
@@ -141,7 +149,7 @@ function PipelineEditor({ pipeline: p, fresh, movable, onDelete }: { pipeline: P
         {movable && <Button variant="ghost" size="sm" className="font-normal text-muted-foreground" onClick={() => void removePipeline()}><Trash2 />Delete<span className="sr-only"> {p.name}</span></Button>}
       </div>
       <div className="rounded-lg border">
-        <div className={cn(COLUMNS, 'border-b px-2 py-2 text-xs text-muted-foreground max-sm:hidden')}><span /><span /><span className="px-2">Stage</span><span title="Used for the forecast in Reports">Chance to win</span><span title="An open opportunity that sits here this long gets marked">Stale after</span><span /></div>
+        <div className={cn(COLUMNS, 'border-b px-2 py-2 text-xs text-muted-foreground @max-lg:hidden')}><span /><span /><span className="px-2">Stage</span><span title="Used for the forecast in Reports">Chance to win</span><span title="An open opportunity that sits here this long gets marked">Stale after</span><span /></div>
         <Sorted ids={p.stages.map(s => s.id)} onMove={(from, to) => { const now = latest(p).stages; void save(p, { stages: arrayMove(now, now.findIndex(s => s.id === from), now.findIndex(s => s.id === to)) }) }}>
           <ul>{p.stages.map(s => <StageRow key={s.id} stage={s} only={p.stages.length === 1} onChange={patch => change(s.id, patch)} onRemove={() => void removeStage(s)} />)}</ul>
         </Sorted>
@@ -151,6 +159,12 @@ function PipelineEditor({ pipeline: p, fresh, movable, onDelete }: { pipeline: P
           {adding.trim() && <Button type="submit" size="sm" variant="secondary">Add</Button>}
         </form>
       </div>
+      {admin && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-2 text-[13px] text-muted-foreground">
+          <span>Who sees it</span><PeopleSelect aria-label={`Who sees ${p.name}`} placeholder="Only admins" value={p.people ?? 'everyone'} onChange={people => void save(p, { people: people === 'everyone' ? null : people })} className="h-8 w-60" />
+          {p.people && <span>Admins always do.</span>}
+        </div>
+      )}
     </section>
   )
 }
@@ -158,7 +172,7 @@ function StageRow({ stage: s, only, onChange, onRemove }: { stage: StageView; on
   const { ref, style, isDragging, handle } = useRow(s.id)
   const [picking, setPicking] = useState(false)
   return (
-    <li ref={ref} style={style} className={cn(COLUMNS, 'relative border-b bg-background px-2 py-1.5 max-sm:first:rounded-t-lg', isDragging && 'z-10 rounded-lg border shadow-lg')}>
+    <li ref={ref} style={style} className={cn(COLUMNS, 'relative border-b bg-background px-2 py-1.5 @max-lg:first:rounded-t-lg', isDragging && 'z-10 rounded-lg border shadow-lg')}>
       <Handle label={`Move ${s.name}`} {...handle} />
       <Popover open={picking} onOpenChange={setPicking}>
         <PopoverTrigger asChild><button type="button" aria-label={`Color of ${s.name}`} className="grid size-6 place-items-center rounded-md outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"><span className="size-3 rounded-full" style={{ background: s.color }} /></button></PopoverTrigger>
@@ -167,11 +181,11 @@ function StageRow({ stage: s, only, onChange, onRemove }: { stage: StageView; on
         </PopoverContent>
       </Popover>
       <NameInput label="Stage name" value={s.name} onSave={name => onChange({ name })} />
-      <div className="col-start-3 row-start-2 flex gap-2 sm:contents">
+      <div className="col-start-3 row-start-2 flex gap-2 @max-xs:flex-col @lg:contents">
         <NumberInput prefix="Win" label={`Chance to win in ${s.name}`} unit="%" value={s.probability} max={100} onSave={n => onChange({ probability: n ?? 0 })} />
         <NumberInput prefix="Stale" label={`Days before an opportunity in ${s.name} is stale`} unit={s.staleDays === 1 ? 'day' : 'days'} placeholder="Never" min={1} max={365} value={s.staleDays ?? null} onSave={staleDays => onChange({ staleDays })} />
       </div>
-      <Button variant="ghost" size="icon-sm" aria-label={`Delete ${s.name}`} title={only ? 'A pipeline needs at least one stage' : 'Delete'} disabled={only} onClick={onRemove} className="text-muted-foreground max-sm:col-start-4 max-sm:row-start-1"><Trash2 /></Button>
+      <Button variant="ghost" size="icon-sm" aria-label={`Delete ${s.name}`} title={only ? 'A pipeline needs at least one stage' : 'Delete'} disabled={only} onClick={onRemove} className="text-muted-foreground @max-lg:col-start-4 @max-lg:row-start-1"><Trash2 /></Button>
     </li>
   )
 }
@@ -199,7 +213,7 @@ function DeleteForm({ target: { pipeline, stage, deals }, pipelines, onClose }: 
   })
   const confirm = useConfirm()
   const count = plural(deals, 'opportunity', 'opportunities')
-  const deleteAll = async () => { if (await confirm({ title: `Delete ${pipeline.name} and ${count}?`, description: 'Their tasks, notes and files are deleted too, except those of a person or company. This cannot be undone.', action: 'Delete all', destructive: true })) run.mutate(undefined) }
+  const deleteAll = async () => { if (await confirm({ title: `Delete ${pipeline.name} and ${count}?`, description: `The pipeline is gone for good. ${deals === 1 ? 'The opportunity' : 'The opportunities'} can be brought back for 30 days with ${deals === 1 ? 'its' : 'their'} tasks, notes and files, under Settings, Data, and then ${deals === 1 ? 'is' : 'are'} in the first stage of another pipeline. What is also about a person or company stays with them.`, action: 'Delete all', destructive: true })) run.mutate(undefined) }
   return (
     <>
       <DialogHeader><DialogTitle>Delete the {stage ? 'stage' : 'pipeline'} "{name}"?</DialogTitle><DialogDescription>{deals ? `${count} ${deals === 1 ? 'is' : 'are'} in it, counting closed ones. Where should ${deals === 1 ? 'it' : 'they'} go?` : 'It has no opportunities. This cannot be undone.'}</DialogDescription></DialogHeader>

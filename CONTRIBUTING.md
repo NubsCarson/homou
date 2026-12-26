@@ -21,12 +21,23 @@ A new copy starts in practice mode, so nothing is sent. "Look around with sample
 ## Before you open a pull request
 ```
 npm run typecheck
+npm run build
 npm test
 npm run check:private
-npm run build
 ```
 
 The same four run on every pull request. They need no accounts and no keys: `tests/` has stand-ins for Google, Twilio, Cloudflare and Supabase. No test may reach the internet.
+
+Three test files and a script run the CRM in Cloudflare's own runtime on your computer. It is large, so it is not a part of this project. `npm install miniflare` in any other folder, then:
+
+```
+export CRM_MINIFLARE=/that/folder/node_modules/miniflare
+npx vitest run tests/host-cloudflare-runtime.test.ts tests/host-cloudflare-move.test.ts tests/host-whole.test.ts
+node host/cloudflare/tests/suite/run.mjs tests/contacts.test.ts     # any test of the server, inside the runtime
+node host/cloudflare/tests/kill.mjs 50                              # ends it 50 times while it sends
+```
+
+Run them after a change to the database, to `host/` or to what the CRM does by itself.
 
 ## Where things are
 Read `CLAUDE.md` first. It is short and holds the structure, the code rules and the design rules, for people and for AI alike. Then:
@@ -65,6 +76,10 @@ That is all. `tests/updates.test.ts` takes a full database and a full Supabase o
 - Records you make from others need a foreign key to them. Otherwise they come back from a computer that had not heard yet that the others were deleted.
 - Changed `server/sync/setup.sql`? Raise `VERSION` in `server/sync/supabase.ts`, and connected projects get it by themselves.
 - A table or column that should stay on the computer goes on the lists at the top of `server/sync/tables.ts`.
+- A new table goes into `RULES` and `STAYS` in `server/db/eyes.ts`: who may see it, and with whom it is deleted. The tests fail until it does.
+
+## Adding a route or an AI tool
+A route needs a line in `LINES` in `server/lib/rights.ts`: who may use it. A POST that only reads gets the mark `look`. An AI tool needs its name in `TOOL_LINES` there. The tests fail until it has one, and then `tests/net.test.ts` walks it as a teammate who only sees their own, so give it something to ask with in `QUERIES`, `BODIES` or `ARGS`. How it all works is in `docs/api.md`, "Teams".
 
 ## Nothing private
 Use made-up people everywhere, also in tests and screenshots: `name@example.com`, `(415) 555-0123`, keys with "example" in them. `npm run check:private` looks for real-looking addresses, numbers, keys and folder names, and for your own name.

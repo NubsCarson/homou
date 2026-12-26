@@ -8,6 +8,7 @@ import { eachStep, outputsBefore, unfinished, type ConfigField, type Duration, t
 import { FieldSelect, FilterBuilder } from '@/components/app/filter-builder'
 import { MergeField } from '@/components/app/merge-field'
 import { MultiSelect } from '@/components/app/multi-select'
+import { PeopleSelect } from '@/components/app/person'
 import { TagSelect } from '@/components/app/tags'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -24,11 +25,12 @@ import { ModelPicker } from '@/features/models/picker'
 import { SendFrom, useCanPick } from '@/features/phone/numbers'
 import { useResults } from '@/features/phone/results'
 import { PICTURE, useFiles } from '@/features/files/files'
-import { useCalendars, usePipelines, useValues } from '@/lib/queries'
+import { useCalendars, usePipelines, useTeam, useValues } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { useBuilder } from './context'
 import { useAgents, useConditionFields, useSmartLists, useWorkflows } from './data'
 import { DAY_NAMES, DAYS, stepTitle } from './describe'
+import { GiveInput, TextFrom, WhoInput } from './team-inputs'
 
 type Config = Record<string, any>
 type Where = { triggerId?: string; stepId?: string }
@@ -40,8 +42,9 @@ const NONE = '__none'
 export function ConfigInput(props: InputProps) {
   const { field: f, config, set, at } = props, { problems } = useBuilder(), id = `cfg-${f.key}`, value = config[f.key]
   const { data: pipelines } = usePipelines()
-  const canPick = useCanPick(f.input === 'phone_numbers' ? value : undefined)
-  if (f.input === 'phone_numbers' && !canPick) return null
+  const canPick = useCanPick(f.input === 'phone_numbers' ? value : undefined), team = useTeam().length > 0
+  // With a team, "From" has the numbers too.
+  if (f.input === 'phone_numbers' && (team || !canPick)) return null
   // With a single pipeline there is nothing to choose, and the stage already says which one it is.
   if (f.input === 'pipeline' && pipelines?.length === 1) return null
   if (f.input === 'toggle') return (
@@ -102,6 +105,10 @@ function Control({ field: f, config, set, at, id }: InputProps & { id: string })
     case 'phone_numbers': return <SendFrom id={id} value={value} onChange={pick} />
     case 'call_results': return <ResultSelect id={id} value={value ?? []} onChange={pick} />
     case 'conditions': return <Conditions value={value} onChange={type} at={at} />
+    case 'give': return <GiveInput id={id} value={value} onChange={type} stepId={at.stepId} />
+    case 'who': case 'person': return <WhoInput id={id} value={value} onChange={type} one={f.input === 'person'} none={f.key === 'names'} stepId={at.stepId} />
+    case 'send_as': return <TextFrom id={id} value={value} numbers={config.fromNumbers} onChange={set} />
+    case 'people': return <PeopleSelect value={value ?? []} onChange={ids => pick(ids.length ? ids : undefined)} everyone={false} placeholder="Any teammate" aria-label={f.label} />
     default: return f.merge ? <MergeField id={id} multiline={false} value={value ?? ''} onChange={type} placeholder={f.placeholder} extra={earlier} /> : <Input id={id} type={f.input === 'url' ? 'url' : 'text'} value={value ?? ''} placeholder={f.placeholder} onChange={e => type(e.target.value)} />
   }
 }
@@ -163,7 +170,7 @@ const ENTITY = {
 }
 function Entity({ kind, id, value, onChange, required, at }: { kind: keyof typeof ENTITY; id: string; value: string | undefined; onChange: (v: string | undefined) => void; required: boolean; at: Where }) {
   const { graph, workflowId, names } = useBuilder(), text = ENTITY[kind]
-  const calendars = useCalendars().data, workflows = useWorkflows().data, agents = useAgents().data, values = useValues().data, lists = useSmartLists().data
+  const calendars = useCalendars().data, workflows = useWorkflows().data, agents = useAgents().data, values = useValues().data, lists = useSmartLists().data, team = useTeam()
   const steps: { value: string; label: string }[] = []
   // Names repeat, so a step is also told apart by its place in the list.
   let n = 0
@@ -171,7 +178,11 @@ function Entity({ kind, id, value, onChange, required, at }: { kind: keyof typeo
   const rows = (list: { id: string; name: string }[] | undefined) => list?.map(r => ({ value: r.id, label: r.name }))
   const options = { calendar: rows(calendars), workflow: rows(workflows?.filter(w => w.id !== workflowId)), agent: agents?.map(a => ({ value: a.id, label: a.name, icon: <AgentMark id={a.id} /> })), smart_list: rows(lists), custom_value: values?.map(v => ({ value: v.key, label: v.name })), step: steps }[kind]
   if (options && !options.length && !value) return <p className="text-[13px] text-muted-foreground">{text.empty}. {text.to && <Link to={text.to} className="text-brand underline-offset-4 hover:underline">Make one</Link>}</p>
-  return <Choose id={id} value={options ? value : undefined} options={options ?? []} onChange={onChange} none={required ? undefined : text.any} placeholder={text.choose} />
+  const chosen = (v: string | undefined) => {
+    if (kind === 'smart_list' && team.length && lists?.find(l => l.id === v)?.memberId) toast('Your team sees this list from now on', { description: 'An automation uses it.' })
+    onChange(v)
+  }
+  return <Choose id={id} value={options ? value : undefined} options={options ?? []} onChange={chosen} none={required ? undefined : text.any} placeholder={text.choose} />
 }
 
 export function DurationInput({ id, value, onChange, zero }: { id?: string; value: Duration | undefined; onChange: (v: Duration) => void; /** Right away is an answer too. */ zero?: boolean }) {

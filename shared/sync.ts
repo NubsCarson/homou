@@ -1,6 +1,8 @@
 /** A project in the owner's Supabase account. */
 export type Project = { ref: string; name: string; region: string; organization: string; createdAt: number; state: 'ready' | 'paused' | 'starting' | 'broken' }
 export type ProjectList = { projects: Project[]; /** Null when the token may not see them. Then no new project can be made. */ organizations: { slug: string; name: string }[] | null }
+/** What the token has to be allowed, by the names on Supabase's page (supabase.com/docs/guides/platform/personal-access-tokens). */
+export const TOKEN_RIGHTS = [['Database', 'Read and write'], ['Data API config', 'Read and write'], ['Data API JWT secret', 'Read only'], ['API keys', 'Read only'], ['API key secrets', 'Read only'], ['Projects (account-wide)', 'Read only']] as const
 /** What is in a project before anything is changed. */
 export type ProjectLook = {
   /** Every table that will be made. */

@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
 import { usePractice } from './data'
 
 export type Args = Record<string, any>
-export type ToolCall = { tool: string; args: Args; title: string; toolLabel?: string; contactId?: string | null }
+export type ToolCall = { tool: string; args: Args; title: string; toolLabel?: string; contactId?: string | null; /** Who a message goes out from, with a team. */ from?: string | null }
 
 export const messageChannel = (tool: string) => (tool === 'send_sms' ? 'sms' : tool === 'send_email' ? 'email' : null)
 
@@ -68,7 +68,7 @@ export function ActionView({ call, className }: { call: ToolCall; className?: st
   const { tool, args } = call
   const { data: contact } = useContact((args.contactId as string | undefined) ?? call.contactId)
   const channel = messageChannel(tool)
-  if (channel) return <MessagePreview channel={channel} args={args} contact={contact} className={className} />
+  if (channel) return <MessagePreview channel={channel} args={args} contact={contact} from={call.from} className={className} />
   const before = tool === 'update_contact' ? contact : undefined
   return LISTED.includes(tool) ? <Details tool={tool} args={args} before={before} className={className} /> : <Texts args={args} className={className} />
 }
@@ -94,10 +94,10 @@ function Emails({ emails, className }: { emails: WrittenEmail[]; className?: str
     </ol>
   )
 }
-function MessagePreview({ channel, args, contact, className }: { channel: 'sms' | 'email'; args: Args; contact: ContactView | undefined; className?: string }) {
+function MessagePreview({ channel, args, contact, from, className }: { channel: 'sms' | 'email'; args: Args; contact: ContactView | undefined; from?: string | null; className?: string }) {
   const practice = usePractice(contact, channel)
   const to = channel === 'sms' ? phoneText(contact?.phone) : contact?.email
-  const facts = [to && `To ${to}`, args.cc && `Cc ${args.cc}`, args.bcc && `Bcc ${args.bcc}`, args.scheduledAt && `Goes out ${sayTime(args.scheduledAt).replace(/^To/, 'to')}`, args.fileIds?.length > 0 && plural(args.fileIds.length, 'file'), practice && 'Practice, nothing really goes out'].filter(Boolean)
+  const facts = [from && `From ${from}`, to && `To ${to}`, args.cc && `Cc ${args.cc}`, args.bcc && `Bcc ${args.bcc}`, args.scheduledAt && `Goes out ${sayTime(args.scheduledAt).replace(/^To/, 'to')}`, args.fileIds?.length > 0 && plural(args.fileIds.length, 'file'), practice && 'Practice, nothing really goes out'].filter(Boolean)
   return (
     <div className={cn('space-y-1.5', className)}>
       {channel === 'sms' ? <p className="w-fit max-w-full rounded-2xl rounded-br-md bg-brand-soft px-3.5 py-2 leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{args.body}</p> : (
@@ -146,7 +146,7 @@ export function shortAction({ tool, args, label }: SuggestedAction, pipelines: P
 // ---- Changing it before saying yes ----
 
 const editable = (args: Args) => Object.keys(args).filter(k => !hidden(k, args[k]) && !['pipelineId', 'calendarId'].includes(k) && ['string', 'number', 'boolean'].includes(typeof args[k]))
-export const canEdit = (call: ToolCall) => !/^(delete|merge|switch)_/.test(call.tool) && (!!messageChannel(call.tool) || editable(call.args).length > 0)
+export const canEdit = (call: ToolCall) => !/^(delete|merge|switch)_|^assign$/.test(call.tool) && (!!messageChannel(call.tool) || editable(call.args).length > 0)
 
 /** `from` is what it started as, so a box stays when you empty it. */
 export function ActionEditor({ call: { tool, args }, from, onChange }: { call: ToolCall; from: Args; onChange: (args: Args) => void }) {

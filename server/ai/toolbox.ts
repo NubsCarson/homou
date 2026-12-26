@@ -14,6 +14,8 @@ briefs.set(conditionGroup, 'Filters')
 export const FILTERS = `Where a tool takes filters, they look like {"match":"all","conditions":[{"field":"contact.city","op":"is","value":"Austin"}]}. match is all or any.
 ops: is, is_not, contains, not_contains, starts_with, is_empty, is_not_empty, gt, gte, lt, lte, includes_any, includes_all, includes_none (value is a list), before, after (a day), in_last_days, not_in_last_days, in_next_days (a number), is_true, is_false.
 Contact fields: contact.type (lead, customer, cold, other), contact.tag_ids (tag names work, with includes_any, includes_all or includes_none), contact.city, contact.state, contact.source, contact.company_name, contact.job_title, contact.created_at, contact.last_activity_at, contact.last_inbound_at, contact.last_outbound_at, contact.open_opportunities (number), contact.dnd_sms, contact.dnd_email, contact.text_consent (all, info, marketing, none; empty when never asked), and custom fields as contact.<key> from list_options. Cold leads are people an email campaign writes to who never answered. They are left out unless you filter on the type.`
+/** With a team, contacts are somebody's. */
+export const WHOSE = 'Contacts also have contact.assigned_id: who in the team has them. It takes ids from list_team, or "me", with includes_any and includes_none. is_empty is nobody.'
 const filtered = new WeakMap<Tool, boolean>()
 export const takesFilters = (t: Tool) => { if (!filtered.has(t)) filtered.set(t, JSON.stringify(leanSchema(t.input)).includes('"Filters"')); return filtered.get(t)! }
 
@@ -45,6 +47,8 @@ export function leanSchema(input: z.ZodType): Json {
 /** Most questions need nothing else. */
 const CORE = [
   'search_crm', 'find_contacts', 'get_contact', 'find_conversations', 'find_opportunities', 'list_tasks', 'list_appointments', 'get_today', 'list_options', 'search_knowledge', 'open_screen',
+  // With a team only.
+  'list_team', 'assign',
   'create_contact', 'update_contact', 'add_tag', 'add_note', 'create_task', 'update_task', 'create_opportunity', 'update_opportunity', 'send_sms', 'send_email',
 ]
 type Topic = { /** For Claude, so it knows when to ask for them. */ about: string; words: RegExp; paths?: RegExp; tools: string[] }

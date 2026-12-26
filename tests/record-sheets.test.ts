@@ -4,12 +4,12 @@ import { matches } from '../shared/conditions.ts'
 import { contactFields, OPERATORS } from '../shared/fields.ts'
 import type { Condition, ContactView } from '../shared/types.ts'
 import { app } from '../server/app.ts'
-import { activities, companies, conversations, customFields, db, tags } from '../server/db/index.ts'
+import { activities, companies, conversations, customFields, db, tags, withDeleted } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { eventsSettled, onEvent, type CrmEvent } from '../server/lib/bus.ts'
 import { createCompany, findExistingCompanies, getCompany, queryCompanies, updateCompany } from '../server/services/companies.ts'
 import { changeType, findDuplicates } from '../server/services/contact-bulk.ts'
-import { allContacts, contactRecord, contactStats, countCold, createContact, deleteContacts, findExisting, getContact, listContacts } from '../server/services/contacts.ts'
+import { eraseContacts, allContacts, contactRecord, contactStats, countCold, createContact, findExisting, getContact, listContacts } from '../server/services/contacts.ts'
 import { createField } from '../server/services/fields.ts'
 import { countOpportunities, createOpportunity, createPipeline, listOpportunities, listPipelines, lostReasons } from '../server/services/opportunities.ts'
 import { fold, hasWords, search } from '../server/services/search.ts'
@@ -24,9 +24,9 @@ const events: CrmEvent[] = []
 let n = 0
 const phone = () => `+1415555${String(4000 + ++n)}`
 const where = (...conditions: Condition[]) => ({ match: 'all' as const, conditions })
-const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: await r.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: r.status, json: await r.json() as any } }
 beforeAll(() => { seed(); onEvent(e => { events.push(e) }) })
-beforeEach(async () => { deleteContacts(allContacts().map(c => c.id)); db.delete(companies).run(); await eventsSettled(); events.length = 0 })
+beforeEach(async () => { eraseContacts(withDeleted(allContacts).map(c => c.id)); db.delete(companies).run(); await eventsSettled(); events.length = 0 })
 
 describe('the contact list, read from the database', () => {
   let s = 11

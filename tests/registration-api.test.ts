@@ -23,7 +23,7 @@ vi.mock('../server/providers/web.ts', async original => {
 
 let fake: Awaited<ReturnType<typeof startFakeTwilio>>
 const PAGE = 'https://chat.northwind.example', SITE = 'https://northwind.example'
-const http = async (path: string, method: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: res.status, ...(await res.json() as RegistrationView & { error?: string; code?: string }) } }
+const http = async (path: string, method: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api/phone${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }); return { status: res.status, ...(await res.json() as RegistrationView & { error?: string; code?: string }) } }
 const call = (method: string, path = '', body?: unknown) => http(`/registration${path}`, method, body)
 const paid = () => fake.charged.map(c => `${c.what} ${c.cents}`)
 const asked = (re: RegExp) => fake.requests.filter(r => re.test(`${r.method} ${r.path}`))

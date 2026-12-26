@@ -6,11 +6,12 @@ import { contactFields } from '@shared/fields'
 import type { ConditionGroup, ContactView, ListSort, SmartListView } from '@shared/types'
 import { EMPTY_FILTERS, FilterMenu } from '@/components/app/filter-builder'
 import { EmptyState, Page } from '@/components/app/page'
+import { PersonFilter, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { BulkBar } from '@/features/contacts/bulk-bar'
 import { ColumnMenu } from '@/features/contacts/column-menu'
-import { contactColumns, DEFAULT_COLUMNS, nameColumn } from '@/features/contacts/columns'
+import { contactColumns, defaultColumns, nameColumn } from '@/features/contacts/columns'
 import { DuplicatesDialog } from '@/features/contacts/merge'
 import { exportContacts } from '@/features/contacts/export'
 import { GoingOutStrip } from '@/features/contacts/going-out'
@@ -21,13 +22,15 @@ import { SearchBox } from '@/features/contacts/search-box'
 import { COLD, SaveListPopover, SmartListTabs, useSmartLists } from '@/features/contacts/smart-lists'
 import { useContactRows } from '@/features/contacts/use-contact-rows'
 import { StartFromContacts } from '@/features/phone/start-calling'
+import { NothingHere, openAssign, useAssignKey, useMay, useWhoseHere } from '@/features/records/assign'
 import { useNewKey, usePageRecords, useSheet } from '@/features/records/sheets'
+import { whoseFilter } from '@/features/records/whose'
 import { AddPeopleDialog } from '@/features/workflows/add-people'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { putBack, queryClient, useFields, useFieldSources, usePref } from '@/lib/queries'
+import { putBack, queryClient, useFields, useFieldSources, useMe, usePref } from '@/lib/queries'
 
 const NEWEST: ListSort = { by: 'createdAt', dir: 'desc' }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -42,7 +45,8 @@ export default function ContactsPage() {
   const { data: lists, isPending: listsPending } = useSmartLists()
   const { data: customFields = [], isPending: fieldsPending } = useFields()
   const sources = useFieldSources()
-  const [allColumns, saveAllColumns, columnsPending] = usePref('contact_columns', DEFAULT_COLUMNS)
+  const me = useMe(), team = usePeople().team.length > 0, usual = defaultColumns(team), may = useMay(), whose = useWhoseHere('contacts', 'all')
+  const [allColumns, saveAllColumns, columnsPending] = usePref('contact_columns', usual)
   const [allSort, saveAllSort, sortPending] = usePref<ListSort>('contact_sort', NEWEST)
 
   // The address bar holds only what differs from the open list, so Back and shared links always work.
@@ -52,7 +56,7 @@ export default function ContactsPage() {
   const [by, dir] = params.get('sort')?.split(':') ?? []
   const sort: ListSort = by ? { by, dir: dir === 'desc' ? 'desc' : 'asc' } : saved.sort
   const search = params.get('q') ?? ''
-  const shown = list ? list.columns ?? DEFAULT_COLUMNS : allColumns
+  const shown = list ? list.columns ?? usual : allColumns
   const active = finished(filters)
   const change = useCallback((next: Record<string, string | null>, push = false) => setParams(old => {
     const out = new URLSearchParams(old)
@@ -66,17 +70,19 @@ export default function ContactsPage() {
     queryClient.setQueryData<SmartListView[]>(['lists', 'contact'], old => old?.map(l => (l.id === list!.id ? { ...l, ...body } : l)))
     return api.patch(`/lists/${list!.id}`, body).then(() => true, putBack('lists'))
   }
+  // What is everybody's is only changed by whoever may set things up. Anybody can save what they see as a list of their own.
+  const ownList = !list || !team || list.memberId === me?.id || (!list.memberId && may('setup'))
   const setColumns = (columns: string[]) => { if (list) void patchList({ columns }); else saveAllColumns(columns) }
 
   const waiting = columnsPending || sortPending || fieldsPending || (listsPending && params.has('list'))
   const cold = params.get('list') === COLD
-  const { ids, total, rowAt, onRange, head } = useContactRows({ search, filters: active, sort, ...(cold && { cold: 'only' }) })
+  const { ids, total, rowAt, onRange, head } = useContactRows({ search, filters: active, sort, ...(cold && { cold: 'only' }), ...(whose.who && { who: whose.who }) })
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const selectedIds = useMemo(() => [...selected], [selected])
   const listId = cold ? COLD : list?.id ?? null
   // Not in an effect: those run again when this screen comes back after setting something up.
-  const [listOf, setListOf] = useState(listId)
-  if (listOf !== listId) { setListOf(listId); setSelected(new Set()) }
+  const [listOf, setListOf] = useState(listId), [of, setOf] = useState(whose.value)
+  if (listOf !== listId || of !== whose.value) { setListOf(listId); setOf(whose.value); setSelected(new Set()) }
   // Someone who was deleted or merged away is no longer picked. Whoever only left the list still is, such as after a tag.
   const asked = JSON.stringify([search, active, listId]), seen = useRef({ asked, ids })
   useEffect(() => {
@@ -93,9 +99,16 @@ export default function ContactsPage() {
   useEffect(() => { if (linked) change({ open: null, contact: linked }) }, [linked, change])
   const openId = sheet.kind === 'contact' ? sheet.id : null, open = useCallback((id: string) => openSheet('contact', id), [openSheet])
   usePageRecords('contact', ids)
-  useNewKey(() => sheet.add('contact'))
-  const choices = useMemo(() => contactColumns(customFields), [customFields])
-  const columns = useMemo(() => (mobile ? [nameColumn(true, !cold)] : [nameColumn(false, !cold), ...shown.map(id => choices.find(c => c.id === id)).filter(c => c !== undefined)]), [mobile, cold, shown, choices])
+  // While it shows Kim's, a new one is Kim's.
+  const add = () => sheet.add('contact', whose.person ? { assignedId: whose.person } : undefined)
+  useNewKey(add)
+  // A link to what somebody has, such as from the team or the search.
+  const wanted = params.get('who'), { setValue: setWhose } = whose
+  useEffect(() => { if (wanted && team) { setWhose(wanted); change({ who: null }) } }, [wanted, team, setWhose, change])
+  useAssignKey(() => (sheet.kind || !selected.size ? null : 'ticked'))
+  const onAssign = useCallback((id: string) => { if (mobile || !shown.includes('assignedId')) { open(id); openAssign(`contact:${id}`) } else openAssign(`row:${id}`) }, [mobile, shown, open])
+  const choices = useMemo(() => contactColumns(customFields, team), [customFields, team])
+  const columns = useMemo(() => (mobile ? [nameColumn(true, !cold)] : [nameColumn(false, !cold, team), ...shown.map(id => choices.find(c => c.id === id)).filter(c => c !== undefined)]), [mobile, cold, shown, choices, team])
 
   const view = new URLSearchParams(params)
   for (const k of ['open', 'contact', 'company', 'deal', 'sheet', 'import']) view.delete(k)
@@ -105,22 +118,22 @@ export default function ContactsPage() {
 
   // Between all contacts and cold leads you go on looking for the same thing. A list of your own brings its own filters.
   const select = (id: string | null) => { if (list || (id && id !== COLD)) setParams(id ? { list: id } : {}); else change({ list: id, contact: null, company: null, deal: null, sheet: null }) }
-  const narrowed = !!search || active.conditions.length > 0
-  const contents = { filters: active, columns: shown, sort }
+  const narrowed = !!search || active.conditions.length > 0, whoseHere = whose.who !== undefined
+  const contents = { filters: { ...active, conditions: active.match === 'all' || !active.conditions.length ? [...active.conditions, ...whoseFilter('contact.assigned_id', whose.who)] : active.conditions }, columns: shown, sort }
   return (
-    <Page title="Contacts" count={head.data?.total} flush actions={
+    <Page title="Contacts" count={head.data?.total} whose={<PersonFilter value={whose.value} onChange={whose.setValue} />} flush actions={
       <>
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="More actions"><Ellipsis /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => setDialog('import')}><Upload />Import a spreadsheet</DropdownMenuItem>
-            <DropdownMenuItem disabled={!total} onSelect={() => void exportContacts(ids)}><Download />Export {narrowed || list || cold ? 'this list' : 'everyone'}</DropdownMenuItem>
-            <DropdownMenuItem disabled={!total} onSelect={() => setDialog('people')}><Zap />Add {narrowed || list || cold ? 'this list' : 'everyone'} to automation</DropdownMenuItem>
-            <DropdownMenuItem disabled={!total} onSelect={() => setDialog('calls')}><Phone />Call {narrowed || list || cold ? 'this list' : 'everyone'} one by one</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setDialog('duplicates')}><Copy />Find duplicates</DropdownMenuItem>
+            {may('import') && <DropdownMenuItem onSelect={() => setDialog('import')}><Upload />Import a spreadsheet</DropdownMenuItem>}
+            {may('export') && <DropdownMenuItem disabled={!total} onSelect={() => void exportContacts(ids)}><Download />Export {narrowed || list || cold || whoseHere ? 'this list' : 'everyone'}</DropdownMenuItem>}
+            {may('bulk') && <DropdownMenuItem disabled={!total} onSelect={() => setDialog('people')}><Zap />Add {narrowed || list || cold || whoseHere ? 'this list' : 'everyone'} to automation</DropdownMenuItem>}
+            {may('calls') && <DropdownMenuItem disabled={!total} onSelect={() => setDialog('calls')}><Phone />Call {narrowed || list || cold || whoseHere ? 'this list' : 'everyone'} one by one</DropdownMenuItem>}
+            {may('delete') && <DropdownMenuItem onSelect={() => setDialog('duplicates')}><Copy />Find duplicates</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button size="sm" title="Add contact (N)" onClick={() => sheet.add('contact')}><Plus />Add contact</Button>
+        {may('write') && <Button size="sm" title="Add contact (N)" onClick={add}><Plus /><span className="@max-[25rem]:sr-only">Add contact</span></Button>}
       </>
     }>
       <div className="relative flex h-full flex-col">
@@ -138,28 +151,30 @@ export default function ContactsPage() {
           {edited && (
             <>
               <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => change({ filters: null, sort: null })}><X />Undo changes</Button>
-              <Button variant="outline" size="sm" onClick={() => void patchList({ filters: active, sort }).then(saved => { if (saved) change({ filters: null, sort: null }) })}>Update "{name}"</Button>
+              {ownList && <Button variant="outline" size="sm" onClick={() => void patchList({ filters: active, sort }).then(saved => { if (saved) change({ filters: null, sort: null }) })}>Update "{name}"</Button>}
             </>
           )}
           {narrowed && !!total && !!head.data?.cold && <Button variant="ghost" size="sm" className="font-normal text-muted-foreground" onClick={() => select(COLD)}>{plural(head.data.cold, 'cold lead')} {head.data.cold === 1 ? 'matches' : 'match'} too</Button>}
-          {!mobile && <div className="ml-auto"><ColumnMenu all={choices} shown={shown} onChange={setColumns} defaults={DEFAULT_COLUMNS} /></div>}
+          {!mobile && ownList && <div className="ml-auto"><ColumnMenu all={choices} shown={shown} onChange={setColumns} defaults={usual} /></div>}
         </div>
         <div className="min-h-0 flex-1">
           {head.isError ? (
             <div className="grid h-full place-items-center"><EmptyState icon={Users} title="Could not load your contacts" description={head.error.message}><Button variant="outline" onClick={() => void head.refetch()}>Try again</Button></EmptyState></div>
           ) : (
             <RecordTable place={url} name="contact" columns={columns} ids={ids} rowAt={rowAt} onRange={onRange} sort={sort} onSort={setSort} rowHeight={mobile ? 60 : 44} loading={waiting || head.isPending}
-              selected={selected} onSelect={setSelected} onOpen={open} onPeek={open} openId={openId}
+              selected={selected} onSelect={setSelected} onOpen={open} onPeek={open} onAssign={team ? onAssign : undefined} openId={openId}
               empty={cold && !narrowed ? (
-                <EmptyState icon={Send} title="No cold leads" description="People you only write to in an automation wait here, so they do not crowd your contacts. Whoever answers becomes a lead by themselves."><Button variant="outline" asChild><Link to="/workflows">Go to automations</Link></Button></EmptyState>
+                <EmptyState icon={Send} title="No cold leads" description="People you only write to in an automation wait here, so they do not crowd your contacts. Whoever answers becomes a lead by themselves.">{may('automations') && <Button variant="outline" asChild><Link to="/workflows">Go to automations</Link></Button>}</EmptyState>
               ) : narrowed && head.data?.cold ? (
                 <EmptyState icon={UserRoundSearch} title={search ? `Only cold leads match "${search}"` : 'Only cold leads match'} description="They are kept apart from your contacts until they answer."><Button variant="outline" onClick={() => select(COLD)}>Show {plural(head.data.cold, 'cold lead')}</Button></EmptyState>
               ) : narrowed || list ? (
                 <EmptyState icon={UserRoundSearch} title={search ? `Nobody matches "${search}"` : 'Nobody matches right now'} description={search ? 'Try part of a name, an email, a phone number or a company.' : list ? 'People join this list by themselves as soon as they fit its filters.' : 'Try removing a filter.'}>
                   {(search || !list) && <Button variant="outline" onClick={() => change(list ? { q: null } : { q: null, filters: null })}>{search ? 'Clear search' : 'Clear filters'}</Button>}
                 </EmptyState>
+              ) : whoseHere ? (
+                <NothingHere icon={Users} what="contacts" whose={whose} />
               ) : (
-                <EmptyState icon={Users} title="No contacts yet" description="Everyone you talk to lives here, with their texts, emails, calls and notes in one place. Already have a list? Bring it in."><div className="flex flex-wrap justify-center gap-2"><Button variant="outline" onClick={() => sheet.add('contact')}><Plus />Add contact</Button><Button variant="outline" onClick={() => setDialog('import')}><Upload />Import a spreadsheet</Button></div></EmptyState>
+                <EmptyState icon={Users} title="No contacts yet" description="Everyone you talk to lives here, with their texts, emails, calls and notes in one place. Already have a list? Bring it in."><div className="flex flex-wrap justify-center gap-2"><Button variant="outline" onClick={add}><Plus />Add contact</Button>{may('import') && <Button variant="outline" onClick={() => setDialog('import')}><Upload />Import a spreadsheet</Button>}</div></EmptyState>
               )} />
           )}
         </div>

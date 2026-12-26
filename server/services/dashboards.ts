@@ -3,11 +3,13 @@ import { isDeepStrictEqual } from 'node:util'
 import { setImmediate as breathe, setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import { conditionGroup } from '../../shared/inputs.ts'
+import type { Stale, Whose } from '../../shared/team.ts'
 import { ALL_TIME, DEFAULT_RANGE, formatValue, isRange, OP_LABELS, rangeLabel, resolveRange, spanText, type Dashboard, type DataColumn, type Query, type Widget, type WidgetData, type WidgetType } from '../../shared/metrics.ts'
 import { dashboards, db } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { changed, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getAccount } from '../lib/settings.ts'
+import { acting, assertOwn, can, nameOf } from './members.ts'
 import { checkQuery, runQuery, todayIn } from './metrics.ts'
 import { overview } from './reports.ts'
 
@@ -31,7 +33,7 @@ export const widgetInput = z.object({
   query: queryInput.optional(), text: z.string().max(5000).optional().describe('For a text widget, in markdown'), sideways: z.boolean().optional().describe('Bars that lie down. Left out, they do for names and stand up for dates'), stacked: z.boolean().optional().describe('Series on top of each other. Left out, they are with splitBy. Only for measures that never overlap, such as answered and missed'),
 })
 export type WidgetInput = z.infer<typeof widgetInput> & { id?: string }
-export const dashboardInput = z.object({ id: z.uuid().optional(), name: z.string().trim().min(1, 'Give it a name').max(120), description: z.string().max(500).nullish(), range: z.string().max(40).optional(), widgets: z.array(widgetInput.extend({ id: z.string().min(1).max(64).optional() })).max(40, 'A page holds 40 widgets at most').optional() })
+export const dashboardInput = z.object({ id: z.uuid().optional(), name: z.string().trim().min(1, 'Give it a name').max(120), description: z.string().max(500).nullish(), range: z.string().max(40).optional(), widgets: z.array(widgetInput.extend({ id: z.string().min(1).max(64).optional() })).max(40, 'A page holds 40 widgets at most').optional(), /** For the whole team. Left out, a new one is for whoever makes it. */ shared: z.boolean().optional(), /** When the page was read that `widgets` were changed on. */ openedAt: z.number().int().optional() })
 
 const SIZE: Record<WidgetType, { w: number; h: number; least: [w: number, h: number] }> = {
   number: { w: 3, h: 2, least: [2, 2] }, line: { w: 6, h: 5, least: [3, 3] }, area: { w: 6, h: 5, least: [3, 3] }, bar: { w: 6, h: 5, least: [3, 3] }, pie: { w: 4, h: 5, least: [3, 3] }, funnel: { w: 6, h: 5, least: [3, 3] }, table: { w: 6, h: 5, least: [3, 3] }, text: { w: 12, h: 1, least: [2, 1] },
@@ -77,7 +79,7 @@ type Input = z.input<typeof dashboardInput>
 /** `widgets` replaces all of them. One that did not change is not checked again, so a page with a field that is gone can still be moved around. */
 function values(input: Partial<Input>, before: Widget[] = []) {
   if (input.range !== undefined && !isRange(input.range)) throw new AppError('Pick dates from the menu', { code: 'invalid' })
-  const { id: _, widgets, ...rest } = input, seen = new Set<string>()
+  const { id: _, widgets, shared, openedAt: _at, ...rest } = input, seen = new Set<string>()
   const checked = widgets?.map(w => {
     const old = before.find(b => b.id === w.id), same = old && old.type === w.type && isDeepStrictEqual(old.query, w.query), size = SIZE[w.type]
     const widget = same ? { ...old, ...w, id: old.id, w: Math.max(size.least[0], w.w ?? old.w), h: Math.max(size.least[1], w.h ?? old.h) } : checkWidget(w)
@@ -85,28 +87,35 @@ function values(input: Partial<Input>, before: Widget[] = []) {
     seen.add(widget.id)
     return widget
   })
-  return { ...rest, ...(checked ? { widgets: checked } : {}) }
+  return { ...rest, ...(checked ? { widgets: checked } : {}), ...(shared === undefined ? {} : { memberId: shared ? null : currentActor().by }) }
 }
 /** An id brings back one that was deleted, through Undo. */
 export function createDashboard(input: Input, position = listDashboards().length): Dashboard {
-  const row = db.insert(dashboards).values({ position, ...values(input), name: input.name, ...(input.id ? { id: input.id } : {}) }).returning().get()
+  const row = db.insert(dashboards).values({ position, memberId: currentActor().by, ...values(input), name: input.name, ...(input.id ? { id: input.id } : {}) }).returning().get()
   changed('dashboards')
   return row
 }
 export function updateDashboard(id: string, input: Partial<Input>): Dashboard {
-  const patch = values(input, getDashboard(id).widgets)
-  if (Object.keys(patch).length) db.update(dashboards).set(patch).where(eq(dashboards.id, id)).run()
+  const old = getDashboard(id), { by } = currentActor()
+  assertOwn(old)
+  // Widgets are saved all together, so what somebody else put on the page since would be gone.
+  if (input.widgets && input.openedAt !== undefined && old.editedAt && old.editedAt > input.openedAt && old.editedId !== by) throw new AppError(`${nameOf(old.editedId)} changed this page since you opened it.`, { status: 409, code: 'stale', data: { by: nameOf(old.editedId), at: old.editedAt } satisfies Stale })
+  const patch = values(input, old.widgets)
+  if (Object.keys(patch).length) db.update(dashboards).set({ ...patch, ...(patch.widgets ? { editedId: by, editedAt: Date.now() } : {}) }).where(eq(dashboards.id, id)).run()
   changed('dashboards')
   return getDashboard(id)
 }
+/** The copy is for whoever makes it, also of a page that is everybody's. */
 export function duplicateDashboard(id: string): Dashboard {
-  const { name, description, range, widgets } = getDashboard(id), row = db.insert(dashboards).values({ name: `${name} copy`, description, range, widgets, position: listDashboards().length }).returning().get()
+  const { name, description, range, widgets } = getDashboard(id), row = db.insert(dashboards).values({ name: `${name} copy`, description, range, widgets, position: listDashboards().length, memberId: currentActor().by }).returning().get()
   orderDashboards(listDashboards().filter(d => d.id !== row.id).flatMap(d => (d.id === id ? [d.id, row.id] : [d.id])))
   return getDashboard(row.id)
 }
-export function deleteDashboard(id: string) { getDashboard(id); db.delete(dashboards).where(eq(dashboards.id, id)).run(); changed('dashboards') }
+export function deleteDashboard(id: string) { assertOwn(getDashboard(id)); db.delete(dashboards).where(eq(dashboards.id, id)).run(); changed('dashboards') }
+/** Everybody puts their own in order. The place of one that is everybody's is the same for all, so that needs the right to set things up. */
 export function orderDashboards(ids: string[]) {
-  db.transaction(tx => ids.forEach((id, position) => tx.update(dashboards).set({ position }).where(eq(dashboards.id, id)).run()))
+  const me = acting(), mine = new Set(listDashboards().filter(d => !me || d.memberId === me.id || (d.memberId === null && can(me, 'setup'))).map(d => d.id))
+  db.transaction(tx => ids.forEach((id, position) => { if (mine.has(id)) tx.update(dashboards).set({ position }).where(eq(dashboards.id, id)).run() }))
   changed('dashboards')
 }
 
@@ -114,21 +123,23 @@ export function orderDashboards(ids: string[]) {
 
 const EMPTY: WidgetData = { columns: [], rows: [], group: null, time: false, split: false, about: '', period: null }
 /** One that can no longer be worked out, because a field is gone, says so in its own place and leaves the rest alone. */
-export function widgetData(w: Pick<Widget, 'type' | 'query'>, range: string): WidgetData {
+export function widgetData(w: Pick<Widget, 'type' | 'query'>, range: string, who?: Whose): WidgetData {
   if (!w.query) return EMPTY
-  try { return runQuery(w.query, { range, type: w.type }) } catch (err) { if (err instanceof AppError) return { ...EMPTY, error: err.message }; throw err }
+  try { return runQuery(w.query, { range, type: w.type, who }) } catch (err) { if (err instanceof AppError) return { ...EMPTY, error: err.message }; throw err }
 }
 /** The numbers for a widget that is still being made, or what is wrong with it. */
-export function previewData(w: Pick<WidgetInput, 'type' | 'query'>, range: string): WidgetData {
-  try { return widgetData(checkWidget({ ...w, title: '' }), range) } catch (err) { if (err instanceof AppError) return { ...EMPTY, error: err.message }; throw err }
+export function previewData(w: Pick<WidgetInput, 'type' | 'query'>, range: string, who?: Whose): WidgetData {
+  try { return widgetData(checkWidget({ ...w, title: '' }), range, who) } catch (err) { if (err instanceof AppError) return { ...EMPTY, error: err.message }; throw err }
 }
 const goodRange = (range: string | undefined, fallback: string) => (range && isRange(range) ? range : fallback)
-export function dashboardData(id: string, range?: string): Promise<Record<string, WidgetData>> {
+export function dashboardData(id: string, range?: string, who?: Whose): Promise<Record<string, WidgetData>> {
   const wanted = goodRange(range, getDashboard(id).range)
-  return calmly(`${id} ${wanted}`, async () => {
+  // Everybody gets the numbers of what they see, so nobody waits for the answer to somebody else.
+  const { eyes, looks } = currentActor()
+  return calmly(`${id} ${wanted} ${looks && eyes ? `${eyes.id} ${eyes.sees}` : ''} ${who ?? ''}`, async () => {
     const out: Record<string, WidgetData> = {}
     // Other requests get a turn between two of them.
-    for (const w of getDashboard(id).widgets) if (w.query) { out[w.id] = widgetData(w, wanted); await breathe() }
+    for (const w of getDashboard(id).widgets) if (w.query) { out[w.id] = widgetData(w, wanted, who); await breathe() }
     return out
   })
 }

@@ -5,10 +5,10 @@ import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
 import type { AiStatus } from '../../shared/ai.ts'
-import type { ModelTier } from '../../shared/models.ts'
+import type { ClaudeSignIn, ModelTier } from '../../shared/models.ts'
 import { AppError } from '../lib/errors.ts'
 import { DATA_DIR } from '../lib/paths.ts'
-import { claudeCode } from './claude-code.ts'
+import { claudeCode, findClaudeCode } from './claude-code.ts'
 import { leanSchema } from './toolbox.ts'
 
 /** The two ways to reach Claude, behind one shape: the Claude Code sign-in on this computer, or an API key. Every other company is behind the same shape in providers/. */
@@ -65,7 +65,7 @@ export class ClaudeProblem extends Error {
 // ---- Claude Code sign-in ----
 
 /** Claude Code reads its own sign-in. Nothing here ever sees it. Anything inherited from the terminal that could change who pays or what it loads is dropped. */
-function childEnv() {
+export function childEnv() {
   const env = { ...process.env }
   for (const key of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE)/.test(key)) delete env[key]
   return {
@@ -74,9 +74,10 @@ function childEnv() {
     CLAUDE_CODE_DISABLE_ATTACHMENTS: '1',
   }
 }
+/** An empty folder for Claude Code to stand in. */
+export function emptyFolder() { const dir = path.join(DATA_DIR, 'claude-empty'); fs.mkdirSync(dir, { recursive: true }); return dir }
 function lockedDown(signal: AbortSignal): Options {
-  const cwd = path.join(DATA_DIR, 'claude-empty')
-  fs.mkdirSync(cwd, { recursive: true })
+  const cwd = emptyFolder()
   const abortController = new AbortController()
   if (signal.aborted) abortController.abort(); else signal.addEventListener('abort', () => abortController.abort(), { once: true })
   // With a title of its own, Claude Code does not ask Claude to make one up, which would double the cost of a short question.
@@ -88,7 +89,7 @@ export const viaSignin: Driver = async req => {
   const content = contentOf(req)
   const asMessage = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null } }
   let result: SDKResultMessage | undefined, limit: SDKRateLimitInfo | undefined, reason: string | undefined
-  const program = await claudeCode().catch(() => { throw signedOut() })
+  const program = await claudeCode().catch(() => { throw notInstalled() })
   try {
     for await (const m of query({
       prompt: typeof content === 'string' ? content : asMessage(),
@@ -126,17 +127,19 @@ function signinProblem(reason: string | undefined, limit: SDKRateLimitInfo | und
   if (reason && ['authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'verification_required'].includes(reason)) return signedOut()
   return null
 }
-const signedOut = () => new ClaudeProblem('signin', 'Your Claude sign-in on this computer has ended. Open Terminal, run "claude", sign in, then connect again in Settings.')
+const signedOut = () => new ClaudeProblem('signin', 'Your Claude sign-in on this computer has ended. Reconnect it in Settings.')
+const notInstalled = () => new ClaudeProblem('signin', 'Claude Code is not on this computer any more. Get it at code.claude.com, then reconnect Claude in Settings.')
 const busy = () => new ClaudeProblem('overloaded', 'Claude is very busy right now. Try again in a minute.')
 
-/** Asks Claude Code who is signed in, without using any tokens. */
-export async function signedIn(): Promise<boolean> {
+/** Asks Claude Code who is signed in, without using any tokens. Null when it did not say. */
+export async function signedIn(): Promise<ClaudeSignIn | null> {
   const program = await claudeCode().catch(() => null)
-  if (program === null) return false
+  if (program === null) return 'missing'
   const stop = AbortSignal.timeout(20_000)
   const idle = async function* () { await new Promise(resolve => stop.addEventListener('abort', resolve, { once: true })) }
   const session = query({ prompt: idle(), options: { ...lockedDown(stop), pathToClaudeCodeExecutable: program } })
-  try { const who: AccountInfo = await session.accountInfo(); return !!who.email } catch { return false } finally { session.close() }
+  // Outside the app it always answers, because it comes with `npm install`. Signing in takes one that a terminal knows.
+  try { const who: AccountInfo = await session.accountInfo(); return who.email ? 'here' : await findClaudeCode() ? 'out' : 'missing' } catch { return null } finally { session.close() }
 }
 
 // ---- API key ----

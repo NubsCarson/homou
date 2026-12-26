@@ -1,18 +1,21 @@
 import { gte, sql, sum } from 'drizzle-orm'
 import { z } from 'zod'
+import { FIRST_ID } from '../../shared/team.ts'
 import { COMPANIES, COMPANY, companyOf, fullName, isModelChoice, isTier, nameAt, TIERS, type AiProblem, type CompanyKey, type CompanyState, type ConnectInput, type Model, type ModelChoice, type ModelErrorData, type ModelId, type ModelsView, type ModelTier } from '../../shared/models.ts'
-import { aiRuns, db } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { aiRuns, db, withDeleted } from '../db/index.ts'
+import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { otherKey } from '../lib/keys.ts'
 import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { getFile } from '../services/files.ts'
+import { alone, firstPerson, memberOf } from '../services/members.ts'
 import { forgetList, keepList, KNOWN, listedAt, pick, readList, specOf, specsOf, tierOf } from './catalog.ts'
 import { ClaudeProblem as Problem, MODELS, type ModelRequest } from './models.ts'
 import { cannotSee, viaCompany, type Access } from './providers/drive.ts'
 import { explain } from './providers/problems.ts'
 import type { Spec } from './providers/talk.ts'
 import { getJson } from './providers/wire.ts'
+import { asking } from './whose.ts'
 
 /**
  * Which AI companies are connected on this computer, and which model does what. Claude keeps its own settings, in client.ts, as it
@@ -25,7 +28,9 @@ type State = { mode: 'signin' | 'key' | 'local'; keyHint: string | null; address
 type Saved = { companies: Partial<Record<Other, State>>; smart: ModelId | null; fast: ModelId | null }
 const SETTING = 'ai_companies'
 const saved = (): Saved => ({ companies: {}, smart: null, fast: null, ...getSetting<Partial<Saved>>(SETTING) })
-const save = (patch: Partial<Saved>) => { setSetting(SETTING, { ...saved(), ...patch }); changed('ai') }
+/** Agents wait for an AI. What is missing is not the same for everybody in a team. */
+export const aiChanged = () => changed('ai', 'agents', ...(alone() ? [] : ['needs']))
+const save = (patch: Partial<Saved>) => { setSetting(SETTING, { ...saved(), ...patch }); aiChanged() }
 export const keyName = (company: Other) => `ai_key_${company}`
 
 export const urls: Record<Other, string> = {
@@ -50,10 +55,26 @@ const accessOf = (company: Other) => {
 // ---- What is connected ----
 
 const claudeMode = () => getSetting<{ mode?: 'signin' | 'key' | null }>('ai')?.mode ?? null
-export const modeOf = (company: CompanyKey): CompanyState['mode'] => (company === 'claude' ? claudeMode() : saved().companies[company]?.mode ?? null)
+const chosenMode = (company: CompanyKey): CompanyState['mode'] => (company === 'claude' ? claudeMode() : saved().companies[company]?.mode ?? null)
+/** The sign-in of Claude Code and models on a computer only exist on that computer. Online they are as good as not connected, and stay saved for when the CRM comes back. */
+export const onlyAtHome = (company: CompanyKey) => (company === 'claude' ? chosenMode(company) === 'signin' : chosenMode(company) === 'local')
+export const modeOf = (company: CompanyKey): CompanyState['mode'] => (process.env.CRM_HOST && onlyAtHome(company) ? null : chosenMode(company))
 export const isConnected = (company: CompanyKey) => !!modeOf(company)
-/** Any of them. The CRM works with one alone, whichever it is. */
-export const anyConnected = () => COMPANIES.some(isConnected)
+
+// ---- For whom ----
+
+/** A plan is for one person alone, and here that is the first one. Everybody else needs a key, or a model on this computer (docs/api.md, "Whose AI pays"). */
+const worksFor = (company: CompanyKey, who: string) => isConnected(company) && (who === FIRST_ID || modeOf(company) !== 'signin')
+/** Any of them. The CRM works with one alone, whichever it is. `who`: for whom, by id. */
+export const anyConnected = (who = asking()) => COMPANIES.some(c => worksFor(c, who))
+/** Why there is no AI for this person. Null: there is, or they can connect one themselves. `you`: they read it themselves. */
+export function whyOff(who = asking(), you = currentActor().actor === 'me' && who === (currentActor().by ?? FIRST_ID)): string | null {
+  if (anyConnected(who)) return null
+  const p = memberOf(who), owner = firstPerson().name.split(' ')[0] || 'the owner', mine = p?.role === 'owner'
+  if (!COMPANIES.some(isConnected)) return mine ? null : you ? `Your team has no AI yet. Ask ${owner} to connect one.` : null
+  const why = `AI is connected with ${owner === 'the owner' ? 'the' : `${owner}'s`} own plan, and that may only work for ${owner}.`
+  return you ? `${why} For you it needs an API key.${mine ? '' : ` Ask ${owner} to add one.`}` : `${why} What ${p?.name || 'a teammate'} asks or makes needs an API key.`
+}
 export const stateOf = (company: Other) => saved().companies[company] ?? null
 export function setProblem(company: Other, problem: AiProblem | null) {
   const { companies } = saved(), state = companies[company]
@@ -71,42 +92,43 @@ export function modelAt(company: CompanyKey, tier: ModelTier): ModelId | null {
   const m = pick(company, tier)
   return m && `${company}/${m.id}`
 }
-const chosen = (what: 'smart' | 'fast') => { const id = saved()[what], company = id && companyOf(id); return company && isConnected(company) ? id : null }
-/** The model a choice stands for right now. Null: nothing is connected, or that company has no model. */
-export function idOf(choice: ModelChoice): ModelId | null {
+const chosen = (what: 'smart' | 'fast', who: string) => { const id = saved()[what], company = id && companyOf(id); return company && worksFor(company, who) ? id : null }
+/** The model a choice stands for right now, for this person. Null: nothing is connected, or that company has no model. */
+export function idOf(choice: ModelChoice, who = asking()): ModelId | null {
   if (!isTier(choice)) return choice
-  const first = COMPANIES.find(isConnected), smart = chosen('smart') ?? (first ? modelAt(first, 'smart') : null)
+  const first = COMPANIES.find(c => worksFor(c, who)), smart = chosen('smart', who) ?? (first ? modelAt(first, 'smart') : null)
   if (choice === 'smart' || !smart) return smart
-  return (choice === 'fast' && chosen('fast')) || modelAt(companyOf(smart)!, choice)
+  return (choice === 'fast' && chosen('fast', who)) || modelAt(companyOf(smart)!, choice)
 }
 /** What goes in the log. Claude's models keep the name they always had there. */
-export const runName = (choice: ModelChoice): string => { const id = idOf(choice); return !id || companyOf(id) === 'claude' ? MODELS[id ? claudeTier(id) : 'smart'] : id }
+export const runName = (choice: ModelChoice, who = asking()): string => { const id = idOf(choice, who); return !id || companyOf(id) === 'claude' ? MODELS[id ? claudeTier(id) : 'smart'] : id }
 /** The same model for the whole of a run, also when it waits for a yes and the default is another one by then. */
-export const pin = (choice: ModelChoice): ModelChoice => idOf(choice) ?? choice
+export const pin = (choice: ModelChoice, who = asking()): ModelChoice => idOf(choice, who) ?? choice
 /** The strongest one was chosen, so it may think longer. */
 export const isBest = (choice: ModelChoice) => choice === 'best' || (!isTier(choice) && (companyOf(choice) === 'claude' ? claudeTier(choice) : tierOf(companyOf(choice)!, nameAt(choice))) === 'best')
 
 export type Target = { id: ModelId; company: CompanyKey; name: string; /** For Claude, and where only the kind of model counts. */ tier: ModelTier; /** Null for Claude. */ spec: Spec | null }
 const problem = (message: string, code: string, data: ModelErrorData) => new AppError(message, { status: code === 'not_connected' ? 409 : 404, code, data })
-/** Null when nothing at all is connected. Throws when this one model cannot be used, and never takes another one instead. */
-export function target(choice: ModelChoice = 'smart'): Target | null {
+/** Null when nothing at all is connected for them. Throws when this one model cannot be used, and never takes another one instead. */
+export function target(choice: ModelChoice = 'smart', who = asking()): Target | null {
   if (!isModelChoice(choice)) throw new AppError('That is not a model', { code: 'invalid' })
-  const id = idOf(choice), company = id && companyOf(id)
+  const id = idOf(choice, who), company = id && companyOf(id)
   if (!id || !company) {
-    if (!anyConnected()) return null
+    if (!anyConnected(who)) return null
     throw problem('There is no model in Ollama yet. Download one there, then look again in Settings.', 'model_gone', { company: 'ollama', model: null })
   }
   const { name } = COMPANY[company]
   if (!isConnected(company)) throw problem(`Connect ${name} in Settings first, or choose another model`, 'not_connected', { company, model: id })
+  if (!worksFor(company, who)) throw problem(whyOff(who) ?? `${name} is connected with a plan of its own here, which only works for ${firstPerson().name || 'the owner'}. Choose another model.`, 'not_connected', { company, model: id })
   if (company === 'claude') { const tier = claudeTier(id); return { id: claudeId(tier), company, name, tier, spec: null } }
   const spec = specOf(company, nameAt(id))
   if (!spec) throw problem(`${name} does not offer ${fullName(id)} any more. Choose another model.`, 'model_gone', { company, model: id })
   return { id, company, name, tier: isTier(choice) ? choice : tierOf(company, spec.id) ?? 'smart', spec }
 }
-/** Why this model cannot be used right now, when another one could. Null when it can, and when there is no AI at all. */
-export function whyNot(choice?: ModelChoice): string | null {
-  if (!anyConnected()) return null
-  try { target(choice); return null } catch (err) { if (err instanceof AppError) return err.message; throw err }
+/** Why this model cannot be used right now, when another one could. Null when it can, and when there is no AI at all. `who`: whose automation or agent it is for. */
+export function whyNot(choice?: ModelChoice, who: string | null = FIRST_ID): string | null {
+  if (!anyConnected(who ?? FIRST_ID)) return null
+  try { target(choice, who ?? FIRST_ID); return null } catch (err) { if (err instanceof AppError) return err.message; throw err }
 }
 export const cannotUseTools = (name: string) => new AppError(`${name} cannot look things up or change anything here, so it only works for writing. Choose another model for chats and agents.`, { code: 'model_closed' })
 /** Said before the question is asked: what this model cannot do for a chat with these files. */
@@ -123,19 +145,19 @@ export const driverFor = ({ company, spec }: Target) => viaCompany(spec!, access
 /** `null` goes back to choosing by itself. */
 export function choose(patch: { smart?: ModelId | null; fast?: ModelId | null }) {
   for (const [what, id] of Object.entries(patch)) if (id) {
-    const { spec, name } = target(id)!
+    const { spec, name } = target(id, FIRST_ID)!
     if (what === 'smart' && spec && !spec.can.tools) throw new AppError(`${spec.name} by ${name} cannot look things up or change anything here, so it cannot be the default for everything. It can do the small quick jobs.`, { code: 'invalid' })
   }
   save(patch)
 }
 /** Connecting one company never changes which model works, and disconnecting one only does when it was that one. */
 export function keeping(change: () => void) {
-  const before = idOf('smart')
+  const before = idOf('smart', FIRST_ID)
   change()
   const patch: Partial<Saved> = {}, now = saved()
   for (const what of ['smart', 'fast'] as const) if (now[what] && !isConnected(companyOf(now[what])!)) patch[what] = null
   if (Object.keys(patch).length) save(patch)
-  if (before && idOf('smart') !== before && isConnected(companyOf(before)!)) save({ smart: before })
+  if (before && idOf('smart', FIRST_ID) !== before && isConnected(companyOf(before)!)) save({ smart: before })
 }
 
 // ---- Connecting ----
@@ -245,22 +267,24 @@ function modelsAt(company: CompanyKey): Model[] {
 /** What was billed this month, for each company. */
 export function spentBy(since: number): Partial<Record<CompanyKey, number>> {
   const out: Partial<Record<CompanyKey, number>> = {}
-  for (const r of db.select({ model: aiRuns.model, usd: sum(aiRuns.costUsd) }).from(aiRuns).where(gte(aiRuns.createdAt, since)).groupBy(sql`${aiRuns.model}`).all()) { const company = companyOf(r.model ?? '') ?? 'claude'; out[company] = (out[company] ?? 0) + Number(r.usd ?? 0) }
+  for (const r of asCrm(() => withDeleted(() => db.select({ model: aiRuns.model, usd: sum(aiRuns.costUsd) }).from(aiRuns).where(gte(aiRuns.createdAt, since)).groupBy(sql`${aiRuns.model}`).all()))) { const company = companyOf(r.model ?? '') ?? 'claude'; out[company] = (out[company] ?? 0) + Number(r.usd ?? 0) }
   return out
 }
 export const stillOn = (p: AiProblem | null) => (p && (!p.until || p.until > Date.now()) ? p : null)
-export function modelsView(claude: Pick<CompanyState, 'keyHint' | 'signin' | 'problem'>, since: number): ModelsView {
-  const spent = spentBy(since), { companies } = saved()
+/** Whoever may not connect anything only gets to know which ones work for them. */
+export function modelsView(claude: Pick<CompanyState, 'keyHint' | 'signin' | 'login' | 'problem'>, since: number): ModelsView {
+  const who = asking(), owner = memberOf(who)?.role === 'owner', spent = owner ? spentBy(since) : {}, { companies } = saved()
   return {
-    companies: COMPANIES.map(key => {
+    companies: COMPANIES.map((key): CompanyState => {
       const s = key === 'claude' ? null : companies[key]
+      if (!owner) { const works = worksFor(key, who); return { key, connected: works, mode: works ? modeOf(key) : null, keyHint: null, signin: null, address: null, problem: works ? stillOn(key === 'claude' ? claude.problem : s?.problem ?? null) : null, listedAt: listedAt(key), spentThisMonthUsd: 0 } }
       return {
         key, connected: isConnected(key), mode: modeOf(key), keyHint: s?.keyHint ?? null, signin: key !== 'claude' && signIns.includes(key) ? 'browser' : null, address: key === 'ollama' ? s?.address ?? urls.ollama : null,
         problem: stillOn(s?.problem ?? null), listedAt: listedAt(key), spentThisMonthUsd: spent[key] ?? 0, ...(key === 'claude' && claude),
       }
     }),
-    models: COMPANIES.filter(isConnected).flatMap(modelsAt).sort((a, b) => Number(b.top) - Number(a.top)),
-    uses: Object.fromEntries(TIERS.map(t => [t, idOf(t)])) as ModelsView['uses'], chosen: { smart: chosen('smart'), fast: chosen('fast') },
+    models: COMPANIES.filter(c => worksFor(c, who)).flatMap(modelsAt).sort((a, b) => Number(b.top) - Number(a.top)),
+    uses: Object.fromEntries(TIERS.map(t => [t, idOf(t, who)])) as ModelsView['uses'], chosen: { smart: chosen('smart', who), fast: chosen('fast', who) },
   }
 }
 /** The ones with a page of their own to sign in on. signin.ts adds itself. */

@@ -11,17 +11,18 @@ import { eventsSettled, onEvent, runAs, type CrmEvent } from '../server/lib/bus.
 import { render } from '../server/lib/merge.ts'
 import { undoWindow } from '../server/lib/undo.ts'
 import { createCompany } from '../server/services/companies.ts'
-import { createContact, deleteContacts } from '../server/services/contacts.ts'
+import { createContact } from '../server/services/contacts.ts'
 import { buildContext } from '../server/services/context.ts'
 import { createField } from '../server/services/fields.ts'
 import { attachFile, deleteFile, filePath, getFile, listFiles, saveFile } from '../server/services/files.ts'
 import { listMessages } from '../server/services/conversations.ts'
 import { sendMessage } from '../server/services/messages.ts'
-import { createOpportunity, createPipeline, deleteOpportunity, deletePipeline, getOpportunity, getPipeline, listOpportunities, listPipelines, releaseMoves, savePipeline, updateOpportunity } from '../server/services/opportunities.ts'
+import { createOpportunity, createPipeline, deletePipeline, getOpportunity, getPipeline, listOpportunities, listPipelines, releaseMoves, savePipeline, updateOpportunity } from '../server/services/opportunities.ts'
 import { createTask, deleteTask, listTasks, nextDue, updateTask } from '../server/services/tasks.ts'
 import { workflowsSettled } from '../server/workflows/engine.ts'
 import { enroll } from './enroll.ts'
 import { createWorkflow, publish, unpublish } from '../server/workflows/store.ts'
+import { bringBack, deleteContacts, deleteOpportunity, eraseDeleted } from '../server/services/trash.ts'
 
 const events: CrmEvent[] = []
 beforeAll(() => { seed(); onEvent(e => { events.push(e) }) })
@@ -104,6 +105,14 @@ describe('workflows of a deleted deal', () => {
     expect(mine()).toBe(1)
     if (what === 'deal') { deleteOpportunity(o.id); deleteOpportunity(alone.id) } else deletePipeline(p.id)
     await workflowsSettled()
+    // What was about the deal is out of sight along with it, and nobody is asked about it any more. It still knows who has been through it.
+    expect([done, waits, asks, other].map(w => runsOf(w).map(r => r.status))).toEqual([[], [], [], ['waiting']])
+    expect(mine()).toBe(0)
+    expect(enroll(done.id, { contactId: c.id })).toBeNull()
+    bringBack([o.id, alone.id])
+    expect([done, waits, asks, other].map(w => runsOf(w).map(r => r.status))).toEqual([['completed'], ['waiting', 'waiting'], ['waiting'], ['waiting']])
+    expect(mine()).toBe(1)
+    deleteOpportunity(o.id); deleteOpportunity(alone.id); await eraseDeleted([o.id, alone.id])
     const gone = { status: 'removed', reason: 'The opportunity was deleted', opportunityId: null }
     expect([done, waits, asks, other].map(runsOf)).toMatchObject([[{ status: 'completed', opportunityId: null }], [gone, gone], [gone], [{ status: 'waiting', opportunityId: null }]])
     expect(mine()).toBe(0)
@@ -119,6 +128,8 @@ describe('workflows of a deleted deal', () => {
     await workflowsSettled()
     updateOpportunity(o.id, { contactId: now.id })
     deleteContacts([now.id])
+    expect([done, waits].map(runsOf)).toEqual([[], []])
+    await eraseDeleted([now.id])
     expect([done, waits].map(runsOf)).toMatchObject([[{ contactId: first.id, status: 'completed' }], [{ contactId: first.id, status: 'removed', reason: 'The opportunity was deleted' }]])
     for (const w of [done, waits]) unpublish(w.id, true)
   })
@@ -131,7 +142,7 @@ describe('the timeline of a company', () => {
     const deal = createOpportunity({ name: 'Rollout', companyId: company.id, pipelineId: pipeline.id })
     updateOpportunity(deal.id, { stageId: pipeline.stages[1].id })
     updateOpportunity(deal.id, { status: 'won' })
-    const res = await app.request(`http://localhost:4747/api/activities?companyId=${company.id}`, { headers: { host: 'localhost:4747', 'x-crm': '1' } })
+    const res = await app.request(`http://localhost:4747/api/activities?companyId=${company.id}`, { headers: { host: 'localhost:4747', 'x-crm': '1' } }, { door: 'home' })
     expect((await res.json() as { type: string }[]).map(a => a.type)).toEqual(expect.arrayContaining(['opportunity_created', 'stage_changed', 'status_changed']))
   })
 })
@@ -212,7 +223,7 @@ describe('files on messages', () => {
   })
   it('lets the CRM show a PDF inside its own page only', async () => {
     const f = saveFile({ name: 'a.pdf', mime: 'application/pdf', data: Buffer.from('x') })
-    const res = await app.request(`http://localhost:4747/api/files/${f.id}/content`, { headers: { host: 'localhost:4747' } })
+    const res = await app.request(`http://localhost:4747/api/files/${f.id}/content`, { headers: { host: 'localhost:4747' } }, { door: 'home' })
     expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'self'")
   })
 })

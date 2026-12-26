@@ -9,7 +9,10 @@ import { BookDialog } from '@/features/calendar/book-dialog'
 import { focusComposer } from '@/features/conversations/composer'
 import { patchDraft } from '@/features/conversations/drafts'
 import { Thread } from '@/features/conversations/thread'
+import { bringBack } from '@/features/deleted/data'
+import { WasDeleted, wasDeleted } from '@/features/deleted/was-deleted'
 import { usePhone } from '@/features/phone/phone-provider'
+import { NOT_SAID, useAssignKey, useGoneWords, useMay } from '@/features/records/assign'
 import { useDraft } from '@/features/records/draft'
 import { AddFoot, SheetFoot, SheetHead, useAdd } from '@/features/records/sheet'
 import { useSheet } from '@/features/records/sheets'
@@ -25,7 +28,7 @@ import { whyNot, type ContactPatch } from './data'
 
 const EMPTY: ContactView = {
   id: '', name: '', firstName: '', lastName: '', email: null, phone: null, additionalEmails: [], additionalPhones: [], companyId: null, companyName: null, jobTitle: null, emailStatus: null, type: 'lead', source: null, website: null, address1: null, city: null, state: null, postalCode: null,
-  country: null, timezone: null, dateOfBirth: null, dnd: {}, aiMode: 'suggest', brief: null, custom: {}, sample: false, lastActivityAt: null, createdAt: 0, updatedAt: 0, tags: [],
+  country: null, timezone: null, dateOfBirth: null, dnd: {}, aiMode: 'suggest', brief: null, custom: {}, sample: false, lastActivityAt: null, assignedId: NOT_SAID, createdAt: 0, updatedAt: 0, tags: [],
 }
 /** What was typed so far, as if they were saved. A tag that does not exist yet is only a name. */
 const preview = ({ tags = [], ...values }: ContactPatch, known: Tag[]): ContactView => ({ ...EMPTY, ...values, custom: values.custom ?? {}, tags: tags.map(t => known.find(k => k.id === t) ?? { id: t, name: t, color: '#64748B', description: null, createdAt: 0 }) })
@@ -36,14 +39,15 @@ export default function ContactSheet({ id }: { id: string }) {
   const { data, isError, error } = useContact(isNew ? null : id)
   const { data: tags = [] } = useTags()
   const draft = useDraft<ContactPatch>('contact')
-  const [booking, setBooking] = useState(false)
+  const [booking, setBooking] = useState(false), may = useMay(), gone = useGoneWords()('contact')
+  useAssignKey(() => (isNew || tab !== 'details' ? null : `contact:${id}`))
   const c = useMemo(() => (isNew ? preview(draft.values, tags) : data), [isNew, draft.values, tags, data])
   const { matches, taken } = useExisting(isNew ? draft.values : {})
   const add = useAdd<ContactView>('contact', 'contacts', draft, () => {
     const { companyName, companyId, ...values } = draft.read()
-    return { ...Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '' && v != null)), ...(companyId ? { companyId } : companyName ? { companyName } : {}) }
+    return { ...Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '' && v != null)), ...(companyId ? { companyId } : companyName ? { companyName } : {}), ...(values.assignedId === null && { assignedId: null }) }
   }, !taken && !!(draft.values.name?.trim() || draft.values.phone?.trim() || draft.values.email?.trim()))
-  if (isError && !c) return <><SheetHead kind="contact" id={id} title="Contact" /><EmptyState icon={UserRoundX} className="m-auto" title={(error as { code?: string }).code === 'not_found' ? 'This contact no longer exists' : 'Could not load this contact'} description={(error as { code?: string }).code === 'not_found' ? 'They may have been deleted, or merged into someone else.' : error.message}><Button variant="outline" onClick={close}>Close</Button></EmptyState></>
+  if (isError && !c) return <><SheetHead kind="contact" id={id} title="Contact" />{wasDeleted(error) ? <WasDeleted id={id} what="contact" className="m-auto" /> : <EmptyState icon={UserRoundX} className="m-auto" title={(error as { code?: string }).code === 'not_found' ? gone.title : 'Could not load this contact'} description={(error as { code?: string }).code === 'not_found' ? gone.description : error.message}><Button variant="outline" onClick={close}>Close</Button></EmptyState>}</>
   const write = (channel: 'sms' | 'email') => { patchDraft(id, { channel }); setTab('messages'); focusComposer(id) }
   return (
     <>
@@ -65,12 +69,12 @@ export default function ContactSheet({ id }: { id: string }) {
       {isNew ? (
         <AddFoot kind="contact" label="Add contact" add={add} kept={draft.kept} notice={!!matches.length && (
           <div role="status" className="space-y-1 border-b bg-muted/40 px-4 py-2.5">
-            <p className="text-[13px] text-muted-foreground">{taken ? 'Already in your contacts' : 'Someone here has the same name'}</p>
-            {matches.slice(0, 3).map(({ contact: p }) => (
+            <p className="text-[13px] text-muted-foreground">{matches[0].deleted ? 'You deleted them. They can come back, with everything there was' : taken ? 'Already in your contacts' : 'Someone here has the same name'}</p>
+            {matches.slice(0, 3).map(({ contact: p, deleted }) => (
               <div key={p.id} className="flex items-center gap-2.5 py-1">
                 <ContactAvatar name={p.name} />
-                <span className="min-w-0 flex-1"><span className="block truncate font-medium">{p.name}</span><span className="block truncate text-xs text-muted-foreground">{[p.type === 'cold' && 'Cold lead', phoneText(p.phone), p.email, p.companyName].filter(Boolean).join(' · ')}</span></span>
-                <Button size="sm" variant="outline" onClick={() => open('contact', p.id)}>Open</Button>
+                <span className="min-w-0 flex-1"><span className="block truncate font-medium">{p.name}</span><span className="block truncate text-xs text-muted-foreground">{[deleted && 'Deleted', p.type === 'cold' && 'Cold lead', phoneText(p.phone), p.email, p.companyName].filter(Boolean).join(' · ')}</span></span>
+                {deleted ? <Button size="sm" variant="outline" onClick={() => void bringBack([p.id]).then(ok => { if (ok) open('contact', p.id) })}>Bring back</Button> : <Button size="sm" variant="outline" onClick={() => open('contact', p.id)}>Open</Button>}
               </div>
             ))}
           </div>
@@ -79,7 +83,7 @@ export default function ContactSheet({ id }: { id: string }) {
         <SheetFoot>
           <Button variant="outline" size="sm" disabled={!!whyNot(c, 'sms')} title={whyNot(c, 'sms')} onClick={() => write('sms')}><MessageSquare />Text</Button>
           <Button variant="outline" size="sm" disabled={!!whyNot(c, 'email')} title={whyNot(c, 'email')} onClick={() => write('email')}><Mail />Email</Button>
-          <Button variant="outline" size="sm" disabled={!!whyNot(c, 'call')} title={whyNot(c, 'call')} onClick={() => call({ phone: c.phone!, contactId: c.id, name: c.name })}><Phone />Call</Button>
+          {may('calls') && <Button variant="outline" size="sm" disabled={!!whyNot(c, 'call')} title={whyNot(c, 'call')} onClick={() => call({ phone: c.phone!, contactId: c.id, name: c.name })}><Phone />Call</Button>}
           <Button variant="outline" size="sm" onClick={() => setBooking(true)}><CalendarPlus />Book</Button>
         </SheetFoot>
       )}
@@ -88,7 +92,7 @@ export default function ContactSheet({ id }: { id: string }) {
   )
 }
 
-type Existing = { contact: ContactView; match: 'email' | 'phone' | 'name' }
+type Existing = { contact: ContactView; match: 'email' | 'phone' | 'name'; deleted?: true }
 /** People who are here already. The same email or phone number is them, the same name only may be. */
 function useExisting(typed: ContactPatch) {
   const name = useDeferredValue(typed.name?.trim() ?? ''), phone = useDeferredValue(typed.phone?.trim() ?? ''), email = useDeferredValue(typed.email?.trim() ?? '')

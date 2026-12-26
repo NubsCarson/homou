@@ -4,7 +4,7 @@ import { duty, type Reach } from '../lib/duty.ts'
 import { needs, notConnected } from '../lib/errors.ts'
 import { claudeStatus } from '../ai/client.ts'
 import type { Outgoing } from '../services/email-dress.ts'
-import { calendarAccounts, MAIN, mainAccount } from './google-auth.ts'
+import { accountIds, calendarAccounts, MAIN, mainAccount } from './google-auth.ts'
 import { google, mailbox } from './google.ts'
 import { choiceOf, inOrder } from './twilio-setup.ts'
 import { phone } from './twilio.ts'
@@ -63,7 +63,8 @@ export function providerFor(message: Pick<Message, 'channel' | 'provider' | 'mai
 
 /** What the UI needs to know about each connection. Never includes a secret. */
 export function connectionStatus() {
-  const phone = phoneSender(), email = mailSender(everyday())
+  // In a team the main one can be missing while somebody has their own.
+  const phone = phoneSender(), email = [everyday(), ...accountIds()].map(mailSender).find(m => m.connected()) ?? mailSender(everyday())
   return {
     phone: { connected: phone.connected(), number: phone.connected() ? phone.from() : null, numbers: myNumbers() },
     google: { connected: email.connected(), email: email.connected() ? email.from() : null, calendar: calendarAccounts().length > 0 },

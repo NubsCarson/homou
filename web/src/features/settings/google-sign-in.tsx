@@ -2,31 +2,39 @@ import { useQuery } from '@tanstack/react-query'
 import { Check, ChevronRight, CircleAlert, Copy, ExternalLink, X } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { FIRST_ID } from '@shared/team'
 import type { GoogleStatus, SignInView } from '@shared/views'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
-import { api, qs } from '@/lib/api'
+import { api, qs, showError } from '@/lib/api'
+import { TEAM_DOOR, useMe, usePref } from '@/lib/queries'
 import { cn } from '@/lib/utils'
+import { consoleUrl, LINKS } from './google-steps'
 
 export const useGoogle = () => useQuery({ queryKey: ['google', 'status'], queryFn: () => api.get<GoogleStatus>('/google/status') })
-/** A page of the Google console, for the project of the app once there is one. A client ID starts with the number of its project. */
-export const consoleUrl = (path: string, clientId?: string | null) => `https://console.cloud.google.com/${path}${clientId ? `${path.includes('?') ? '&' : '?'}project=${clientId.split('-')[0]}` : ''}`
+/** Opens a page at Google for the app that is here, with the account it was made in. Google would take the first one that signed in. */
+export function useConsole() { const { data: google } = useGoogle(), [{ email }] = usePref<{ email?: string }>('google_steps', {}); return (path: string) => consoleUrl(path, google?.app.clientId, email) }
+/** Who looks after the Google app. `owner`: that is you. */
+export function useOwner() { const me = useMe(), { nameOf } = usePeople(); return { owner: !me || me.alone || me.role === 'owner', boss: nameOf(FIRST_ID) || 'the owner' } }
 export const domainOf = (email: string) => email.split('@')[1] ?? ''
 /** Addresses that belong to a person and not to a Workspace. */
 export const isPersonal = (domain: string) => /^(gmail|googlemail)\.com$/.test(domain)
 
 // ---- The Google window ----
 
-/** `account` signs in again, `email` is picked at Google already, and `calendar` asks for the calendar too. */
-type Asked = { account?: string; email?: string; calendar?: boolean }
+/** `account` signs in again, `email` is picked at Google already, `calendar` asks for the calendar too, and `mine` is for yourself and not for the team. */
+type Asked = { account?: string; email?: string; calendar?: boolean; mine?: boolean }
 let asked: (Asked & { tag: string }) | null = null
 const listeners = new Set<() => void>()
 const setAsked = (next: typeof asked) => { asked = next; for (const fn of listeners) fn() }
 /** Opens Google in a window of its own, so this page stays as it is. */
-export function openGoogle(input: Asked = {}) {
+export async function openGoogle(input: Asked = {}) {
+  // That window cannot ask for the password, so it is asked for here.
+  if (TEAM_DOOR) try { await api.post('/me/prove') } catch (err) { return showError(err) }
   const tag = crypto.randomUUID(), [w, h] = [520, 700]
-  const win = window.open(`/api/google/open${qs({ tag, account: input.account, email: input.email, calendar: input.calendar || null })}`, 'google-sign-in', `popup,width=${w},height=${h},left=${Math.round(screenX + (outerWidth - w) / 2)},top=${Math.round(screenY + (outerHeight - h) / 2)}`)
+  const win = window.open(`/api/google/open${qs({ tag, account: input.account, email: input.email, calendar: input.calendar || null, mine: input.mine || null })}`, 'google-sign-in', `popup,width=${w},height=${h},left=${Math.round(screenX + (outerWidth - w) / 2)},top=${Math.round(screenY + (outerHeight - h) / 2)}`)
   // The desktop app hands it to the browser and has no window to give back.
   if (!win && !navigator.userAgent.includes('Electron')) return void toast.error('Your browser blocked the Google window. Allow pop-ups for this page, then try again.')
   win?.focus()
@@ -57,8 +65,9 @@ export function SignInStatus({ next, className }: { next?: ReactNode; className?
   const over = useRef(false)
   useEffect(() => { over.current = !!now && !waiting })
   useEffect(() => () => { if (over.current) closeSignIn() }, [])
+  const { owner, boss } = useOwner()
   if (!now) return null
-  const { view } = now, again = () => openGoogle(now), email = view.email ?? now.email
+  const { view } = now, why = WHY[view.why ?? '']?.(view.email ?? now.email) ?? 'Google did not finish connecting. Try again in a minute.', again = () => openGoogle(now), email = view.email ?? now.email
   return (
     <div role="status" className={cn('rounded-lg border bg-muted/40', view.state === 'failed' && 'border-destructive/30 bg-destructive/5', className)}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pr-2 pl-3.5">
@@ -66,7 +75,7 @@ export function SignInStatus({ next, className }: { next?: ReactNode; className?
         <p className="min-w-44 flex-1 text-pretty">
           {view.state === 'waiting' ? (now.email ? <>Sign in as <b className="font-medium">{now.email}</b> in the Google window.</> : 'Sign in with the account you want in the Google window.')
             : view.state === 'connected' ? <><b className="font-medium">{view.email}</b> is connected.{now.email && now.email !== view.email && ` You picked it at Google instead of ${now.email}.`}</>
-            : <>{WHY[view.why ?? '']?.(email) ?? 'Google did not finish connecting. Try again in a minute.'}</>}
+            : owner ? why : why.replace(/\byour (Google )?(app|project)\b/gi, (_, google, what) => `the ${google || what === 'project' ? 'Google ' : ''}${what} of this CRM`).replace(/^./, c => c.toUpperCase())}
         </p>
         <div className="flex items-center gap-1.5">
           {view.state === 'waiting' && <Button size="sm" variant="ghost" onClick={again}>Open it again</Button>}
@@ -98,29 +107,34 @@ const WHY: Record<string, (email?: string | null) => string> = {
   wrong_account: email => `That was another account. Sign in as ${email}. Nothing has changed.`,
   gmail_off: () => 'Gmail is still turned off in your Google project. Turn it on, wait a minute, then try again.',
   calendar_off: () => 'Google Calendar is still turned off in your Google project. Turn it on, wait a minute, then try again.',
+  taken: email => `${email ?? 'That mailbox'} is connected here already, for the team or for somebody else in it. Pick another account.`,
+  elsewhere: () => 'This sign-in was started in another browser. Start it again in this one.',
   offline: () => 'Could not reach Google. Check your internet, then try again.',
   busy: () => 'Google is busy. Try again in a minute.',
 }
 
 /** What fixes it, for everything that is fixed on a page at Google. */
 function WhatNext({ code, email, className }: { code: string; email?: string; className?: string }) {
-  const { data: google } = useGoogle(), id = google?.app.clientId, domain = domainOf(email ?? '')
+  const { data: google } = useGoogle(), id = google?.app.clientId, at = useConsole(), domain = domainOf(email ?? ''), { owner, boss } = useOwner()
   const body = (() => {
+    // The app belongs to the owner, so a teammate cannot open its pages at Google.
+    if (!owner && code === 'address') return <><p>Google does not know the address of this CRM yet. Send it to {boss}, who adds it to the Google app once, for the whole team.</p>{google && <CopyLine text={google.app.redirectUri} label="Copy the address" />}</>
+    if (!owner && ['testing', 'internal', 'personal', 'full', 'gone', 'gmail_off', 'calendar_off'].includes(code)) return <p>Only {boss} can change that, at Google. Show them what it says.</p>
     switch (code) {
       case 'admin': return isPersonal(domain) ? null : <WorkspaceSteps domain={domain} />
       case 'unverified': return <p>That is normal, because it is your own app. Choose <b className={strong}>Advanced</b>, then <b className={strong}>Go to</b> and the name of your app.{!isPersonal(domain) && ' Allowing the app in the Workspace can take this page away.'}</p>
-      case 'testing': return <><p>Your app is not published yet. On the Audience page choose <b className={strong}>Publish app</b>, then try again.</p><Away href={consoleUrl('auth/audience', id)}>Open Audience</Away></>
+      case 'testing': return <><p>Your app is not published yet. On the Audience page choose <b className={strong}>Publish app</b>, then try again. Is it grey? The Branding page there first needs a home page, a privacy policy and their domain. You can use {LINKS.home}, {LINKS.privacy} and {LINKS.domain}.</p><Away href={at('auth/audience')}>Open Audience</Away></>
       case 'blocked': return <>
         <p>{isPersonal(domain) ? 'Accounts with Advanced Protection block most apps from outside. Turn that off for this account, or use another one.' : <>Most often the Workspace does not allow the app yet. Its administrator can change that. A personal Gmail address with Advanced Protection blocks most apps too.</>}</p>
         {!isPersonal(domain) && <WorkspaceSteps domain={domain} />}
       </>
-      case 'internal': return <><p>On the Audience page choose <b className={strong}>Make external</b>, then <b className={strong}>Publish app</b>, and try again.</p><Away href={consoleUrl('auth/audience', id)}>Open Audience</Away></>
-      case 'address': return <><p>Open your client, add this under <b className={strong}>Authorized redirect URIs</b> and save. Google can take a few minutes to notice.</p>{google && <CopyLine text={google.app.redirectUri} label="Copy the address" />}<Away href={consoleUrl(`auth/clients/${id ?? ''}`, id)}>Open client</Away></>
+      case 'internal': return <><p>On the Audience page choose <b className={strong}>Make external</b>, then <b className={strong}>Publish app</b>, and try again.</p><Away href={at('auth/audience')}>Open Audience</Away></>
+      case 'address': return <><p>Open your client, add this under <b className={strong}>Authorized redirect URIs</b> and save. Google can take a few minutes to notice.</p>{google && <CopyLine text={google.app.redirectUri} label="Copy the address" />}<Away href={at(`auth/clients/${id ?? ''}`)}>Open client</Away></>
       case 'personal': return <p>It was made in Personal mode, which cannot be changed later. Make another app that is open to everyone. Settings, Connections, Google shows how.</p>
       case 'browser': return <><p>Open the CRM in Chrome, Safari or another browser, and sign in from there.</p><CopyLine text={location.origin} label="Copy the address of the CRM" /></>
       case 'full': return <p>An app that Google has not checked itself takes 100 accounts in total, and that number never goes back down. Make a second app in a new project and paste it under Settings, Connections, Google.</p>
-      case 'gone': return <><p>Google does not know your app any more. Restore it within 30 days, or make a new one and paste it under Settings, Connections, Google.</p><Away href={consoleUrl('auth/clients', id)}>Open clients</Away></>
-      case 'gmail_off': case 'calendar_off': return <Away href={consoleUrl(`apis/library/${code === 'gmail_off' ? 'gmail' : 'calendar-json'}.googleapis.com`, id)}>{code === 'gmail_off' ? 'Turn on Gmail' : 'Turn on Calendar'}</Away>
+      case 'gone': return <><p>Google does not know your app any more. Restore it within 30 days, or make a new one and paste it under Settings, Connections, Google.</p><Away href={at('auth/clients')}>Open clients</Away></>
+      case 'gmail_off': case 'calendar_off': return <Away href={at(`apis/library/${code === 'gmail_off' ? 'gmail' : 'calendar-json'}.googleapis.com`)}>{code === 'gmail_off' ? 'Turn on Gmail' : 'Turn on Calendar'}</Away>
       default: return null
     }
   })()

@@ -31,7 +31,9 @@ describe('what goes into the download', () => {
   const config = async (env: Record<string, string>) => { vi.resetModules(); vi.unstubAllEnvs(); for (const name of ['CSC_LINK', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_KEYCHAIN_PROFILE', 'GITHUB_REPOSITORY']) vi.stubEnv(name, env[name]); return ((await import(DOWNLOAD)) as { default: unknown }).default }
   it('leaves out everybody\'s data and Claude Code, and nothing from this folder slips in', async () => {
     const { files } = await config({}) as { files: string[] }
-    expect(files.filter(f => !f.startsWith('!') && !f.includes('node_modules')).map(f => f.split('/')[0]).sort()).toEqual(['cloud', 'desktop', 'dist', 'package.json', 'server', 'shared'])
+    expect(files.filter(f => !f.startsWith('!') && !f.includes('node_modules')).sort()).toEqual(['cloud/**', 'desktop/**', 'dist/**', 'host/cloudflare/out/**', 'host/vercel/**', 'package.json', 'server/**', 'shared/**'])
+    // The CRM that goes online at Vercel is this same program, on Linux.
+    expect(files).toContain('node_modules/better-sqlite3/prebuilds/linux-x64.node')
     expect(files).toContain('!node_modules/@anthropic-ai/claude-agent-sdk-*/**')
   })
   it('has the database of the system it is for, wherever it is built', async () => {

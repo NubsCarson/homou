@@ -70,8 +70,9 @@ export const useConnect = (company: CompanyKey, onDone?: () => void) => useMutat
   mutationFn: (way: ConnectInput) => api.post<ModelsView>(`/ai/companies/${company}/connect`, way), onError: () => {},
   onSuccess: view => { put(view); toast.success(`${COMPANY[company].name} is connected`, { id: 'connected' }); onDone?.() },
 })
-/** Opens the company's own page. What happens there comes back by itself. */
-export const useSignin = (company: CompanyKey) => useMutation({ mutationFn: () => api.post<{ url: string }>(`/ai/companies/${company}/signin`), onError: () => {}, onSuccess: ({ url }) => { window.open(url, '_blank', 'noopener') } })
+/** Opens the company's own page. For Claude it is Claude Code that opens it. What happens there comes back by itself. */
+export const useSignin = (company: CompanyKey) => useMutation({ mutationFn: () => api.post<{ url: string | null }>(`/ai/companies/${company}/signin`), onError: () => {}, onSuccess: ({ url }) => { if (url) window.open(url, '_blank', 'noopener') } })
+export const useStopSignin = () => useMutation({ mutationFn: () => api.del<ModelsView>('/ai/companies/claude/signin'), onSuccess: put })
 export const disconnect = (company: CompanyKey) => api.del<ModelsView>(`/ai/companies/${company}`).then(view => { put(view); toast(`${COMPANY[company].name} is disconnected`) }, showError)
 export const useRefresh = (company: CompanyKey) => useMutation({ mutationFn: () => api.post<ModelsView>(`/ai/companies/${company}/refresh`), onSuccess: put })
 

@@ -5,7 +5,7 @@ import type { Calendar } from '@shared/types'
 import { Label } from '@/components/ui/label'
 import { api, showError } from '@/lib/api'
 
-export type Rules = Pick<BookingRules, 'daysOff' | 'dailyLimits'>
+export type Rules = Pick<BookingRules, 'daysOff' | 'dailyLimits' | 'listPage'>
 
 /** Saves straight away and shows it at once. Puts the old values back if the server says no. */
 export function useSave() {
@@ -23,7 +23,6 @@ export function useSave() {
   }
 }
 
-export const Heading = ({ title, text, action }: { title: string; text: string; action?: ReactNode }) => <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2"><div className="min-w-0"><h2 className="font-medium">{title}</h2><p className="text-[13px] text-pretty text-muted-foreground">{text}</p></div>{action}</div>
 export const blurOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') e.currentTarget.blur() }
 /** Runs when focus leaves the whole group, not when it moves between its parts. */
 export const leaving = (fn: () => void) => (e: React.FocusEvent<HTMLElement>) => { if (!e.currentTarget.contains(e.relatedTarget)) fn() }

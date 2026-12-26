@@ -3,18 +3,21 @@ import { useId, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { COMPANIES, COMPANY, companyOf, priceWords, unfit, type CompanyKey, type CompanyState, type ModelsView } from '@shared/models'
+import { CLAUDE_LOGIN, COMPANIES, COMPANY, companyOf, priceWords, unfit, type CompanyKey, type CompanyState, type ModelsView } from '@shared/models'
 import { useConfirm } from '@/components/app/confirm'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { closest, connected, disconnect, shortName, switchTo, useConnect, useModels, useRefresh, useSignin } from '@/features/models/data'
+import { useOnline } from '@/features/needs/sleep'
+import { closest, connected, disconnect, shortName, switchTo, useConnect, useModels, useRefresh, useSignin, useStopSignin } from '@/features/models/data'
 import { lineOf } from '@/features/models/picker'
-import { api } from '@/lib/api'
+import { api, showError } from '@/lib/api'
 import { dateTime, plural } from '@/lib/format'
+import { IN_TERMINAL } from '@/lib/keys'
 import { cn } from '@/lib/utils'
+import { CopyLine } from './google-sign-in'
 
 /** The inside of the card of one AI company: connect it, or see what it brings and how it is paid. */
 export function AiCompany({ company }: { company: CompanyKey }) {
@@ -41,15 +44,16 @@ export const AI_INSIDE = Object.fromEntries(COMPANIES.map(company => [company, (
 
 const Why = ({ children }: { children: ReactNode }) => <p role="alert" className="flex items-start gap-1.5 text-[13px] text-pretty text-destructive"><CircleAlert className="mt-0.5 size-3.5 shrink-0" />{children}</p>
 function Setup({ state, onDone }: { state: CompanyState; onDone?: () => void }) {
-  const { note } = COMPANY[state.key]
-  if (state.key === 'ollama') return <WithOllama state={state} onDone={onDone} />
-  const two = state.key === 'claude' || !!state.signin
+  const { note } = COMPANY[state.key], online = useOnline(), quiet = 'text-[13px] text-pretty text-muted-foreground'
+  if (state.key === 'ollama') return online ? <p className={quiet}>Models on your computer only work while the CRM runs there too.</p> : <WithOllama state={state} onDone={onDone} />
+  const two = !online && (state.key === 'claude' || !!state.signin)
   return (
     <div className="@container space-y-4">
+      {online && (state.key === 'claude' || !!state.signin) && <p className={quiet}>Signing in with your account there only works while the CRM runs on your own computer. Online it takes an API key.</p>}
       {note && <p className="flex items-start gap-2 text-[13px] text-pretty"><Info className="mt-0.5 size-3.5 shrink-0 text-warning" />{note}</p>}
       <div className={cn(two && 'grid gap-4 @lg:grid-cols-2 @lg:gap-6')}>
         {two && <WithSignin state={state} onDone={onDone} />}
-        <WithKey company={state.key} primary={!state.signin} beside={two} onDone={onDone} />
+        <WithKey company={state.key} primary={!ready(state) && state.signin !== 'out'} beside={two} onDone={onDone} />
       </div>
     </div>
   )
@@ -59,19 +63,48 @@ const SIGNIN: Partial<Record<CompanyKey, { title: string; text: string; button: 
   openai: { title: 'Your ChatGPT plan', text: "Uses the ChatGPT plan you already pay for, so there is nothing extra to pay. Shares that plan's limits. A page of OpenAI opens, where you say yes. OpenAI does not say whether it learns from this. To be safe, switch off 'Improve the model for everyone' in ChatGPT first, under Data controls.", button: 'Continue with ChatGPT' },
   openrouter: { title: 'Your OpenRouter account', text: 'A page of OpenRouter opens, where you say yes. The key is made for you, so there is nothing to copy.', button: 'Sign in with OpenRouter' },
 }
+/** One click is enough. */
+const ready = ({ signin }: CompanyState) => signin === 'here' || signin === 'browser'
+/** Looks again who is signed in on this computer, and says so when it is still nobody. */
+function CheckAgain({ company, busy }: { company: CompanyKey; busy?: boolean }) {
+  const look = useRefresh(company), looking = busy || look.isPending
+  return (
+    <Button variant="outline" size="sm" disabled={looking} onClick={() => look.mutate(undefined, { onError: showError, onSuccess: v => {
+      const { signin } = v.companies.find(c => c.key === company)!
+      if (signin !== 'here') toast(signin === 'out' ? 'Still nobody is signed in to Claude Code on this computer' : signin === 'missing' ? 'Claude Code is still not on this computer' : 'Claude Code did not answer. Try again in a minute.')
+    } })}>{looking && <Spinner />}Check again</Button>
+  )
+}
+/** Nobody is signed in to the Claude Code of this computer. One click has it open its page, and what comes of that arrives by itself. */
+function ClaudeLogin({ state: { login }, again }: { state: CompanyState; /** It was connected before. */ again?: boolean }) {
+  const open = useSignin('claude'), stop = useStopSignin(), link = 'font-medium text-foreground underline-offset-4 hover:underline', waiting = login?.state === 'open', failed = open.isError ? open.error.message : login?.state === 'failed' && login.message
+  return (
+    <div className={cn('flex flex-col items-start gap-2.5', (waiting || failed) && 'w-full', (waiting || failed) && again && 'pl-7')}>
+      {waiting ? <p role="status" className="text-[13px] text-pretty">A page has opened. Say yes there, then come back. This changes by itself. <button type="button" className={link} disabled={open.isPending} onClick={() => open.mutate()}>Open it again</button> <span className="text-muted-foreground">or</span> <button type="button" className={link} onClick={() => stop.mutate()}>cancel</button></p> : (
+        <>
+          {!again && !failed && <p className="text-[13px] text-pretty">Nobody is signed in to Claude Code on this computer.</p>}
+          {failed && <Why>{failed}</Why>}
+          <Button size={again ? 'sm' : undefined} disabled={open.isPending || login?.state === 'trying'} onClick={() => open.mutate()}>{(open.isPending || login?.state === 'trying') && <Spinner />}{login?.state === 'trying' ? 'Trying it out' : open.isPending ? 'Opening the page' : again ? 'Reconnect' : 'Sign in to Claude'}</Button>
+        </>
+      )}
+      {(waiting || failed) && <><div className="text-[13px] text-pretty text-muted-foreground">{waiting ? 'No page, or it shows a code?' : 'It also works by hand.'} {IN_TERMINAL}, then check again.<CopyLine text={CLAUDE_LOGIN} label="Copy the line" /></div><CheckAgain company="claude" /></>}
+    </div>
+  )
+}
 function WithSignin({ state, onDone }: { state: CompanyState; onDone?: () => void }) {
-  const connect = useConnect(state.key, onDone), open = useSignin(state.key), look = useRefresh(state.key), words = SIGNIN[state.key]!
+  const connect = useConnect(state.key, onDone), open = useSignin(state.key), words = SIGNIN[state.key]!, looking = state.signin === 'looking'
   const go = state.signin === 'here' ? connect : open, using = state.mode === 'signin' && !state.problem
   return (
     <section className="flex flex-col items-start gap-2.5">
       <h5 className="flex items-center gap-2 font-medium"><Terminal className="size-4 text-muted-foreground" />{words.title}</h5>
       <p className="text-[13px] text-pretty text-muted-foreground">{words.text}</p>
-      {using ? <p className="text-[13px]">In use now.</p> : state.signin ? (
+      {using ? <p className="text-[13px]">In use now.</p> : state.login || state.signin === 'out' ? <ClaudeLogin state={state} /> : ready(state) ? (
         <Button disabled={go.isPending} onClick={() => (state.signin === 'here' ? connect.mutate({ mode: 'signin' }) : open.mutate())}>{go.isPending && <Spinner />}{connect.isPending ? 'Trying it out' : words.button}{state.signin === 'browser' && <ExternalLink />}</Button>
       ) : (
         <>
-          <p className="text-[13px] text-pretty">Not found on this computer yet. It comes with Claude Code, a program from Anthropic. <a href="https://code.claude.com" target="_blank" rel="noreferrer" className="font-medium underline underline-offset-4">Get Claude Code</a>, open a terminal, type <code className="rounded bg-muted px-1 py-0.5">claude</code>, sign in, then check again.</p>
-          <Button variant="outline" size="sm" disabled={look.isPending} onClick={() => look.mutate(undefined, { onSuccess: v => { if (!v.companies.find(c => c.key === state.key)?.signin) toast('Still no sign-in found on this computer') } })}>{look.isPending && <Spinner />}Check again</Button>
+          {state.signin === 'missing' ? <p className="text-[13px] text-pretty">The Claude app or claude.ai alone is not enough. This needs Claude Code, a free program from Anthropic. <a href="https://code.claude.com" target="_blank" rel="noreferrer" className="font-medium underline underline-offset-4">Get Claude Code</a>, then check again.</p>
+            : <p className="text-[13px] text-pretty">{looking ? 'Looking for it on this computer.' : 'Claude Code did not say whether you are signed in.'}</p>}
+          <CheckAgain company={state.key} busy={looking} />
         </>
       )}
       {open.isSuccess && !using && <p role="status" className="text-[13px] text-pretty text-muted-foreground">A page has opened. Say yes there, then come back. This changes by itself. <button type="button" className="font-medium text-foreground underline-offset-4 hover:underline" onClick={() => open.mutate()}>Open it again</button></p>}
@@ -91,7 +124,7 @@ function WithKey({ company, primary, beside, onDone }: { company: CompanyKey; pr
         <Input id={id} type="password" autoComplete="off" spellCheck={false} data-1p-ignore placeholder={keyLooks} value={key} onChange={e => { setKey(e.target.value); connect.reset() }} className="min-w-0 flex-1" />
         <Button type="submit" variant={primary && key.trim() ? 'default' : 'outline'} disabled={key.trim().length < 10 || connect.isPending}>{connect.isPending && <Spinner />}{connect.isPending ? 'Trying it out' : 'Connect'}</Button>
       </div>
-      {connect.isError ? <Why>{connect.error.message}</Why> : <p className="text-xs text-pretty text-muted-foreground">It is tried once with a tiny question and kept on this computer.</p>}
+      {connect.isError ? <Why>{connect.error.message}</Why> : <p className="text-xs text-pretty text-muted-foreground">It is tried once with a tiny question and then kept encrypted.</p>}
     </form>
   )
 }
@@ -127,14 +160,14 @@ const USAGE: Partial<Record<CompanyKey, string>> = { claude: 'https://claude.ai/
 /** The same as "Test it" at the end of the card, which shows how it goes. An answer is what takes the problem away. */
 const useTest = (company: CompanyKey) => useMutation({ mutationFn: () => api.post(`/connections/${company}/test`) })
 /** What is wrong, in words, with the one thing that solves it. */
-function Problem({ state: { key, problem, mode }, onChange }: { state: CompanyState; onChange: () => void }) {
-  const connect = useConnect(key), again = useTest(key), { code, message, until } = problem!, credits = mode === 'key' ? COMPANY[key].billingUrl : USAGE[key]
+function Problem({ state, onChange }: { state: CompanyState; onChange: () => void }) {
+  const { key, problem, mode } = state, again = useTest(key), { code, message, until } = problem!, credits = mode === 'key' ? COMPANY[key].billingUrl : USAGE[key]
   return (
     <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md bg-destructive/10 px-3 py-2.5">
       <CircleAlert className="size-4 shrink-0 text-destructive" />
-      <p className="min-w-48 flex-1 text-pretty">{message}{until ? ` It works again ${dateTime(until).replace(/^To/, 'to')}.` : ''}{connect.isError && connect.error.message !== message ? ` ${connect.error.message}` : ''}</p>
+      <p className="min-w-48 flex-1 text-pretty">{message}{until ? ` It works again ${dateTime(until).replace(/^To/, 'to')}.` : ''}</p>
       {code === 'credits' && credits ? <Button asChild size="sm" variant="outline"><a href={credits} target="_blank" rel="noreferrer">Add credit<ExternalLink /></a></Button>
-        : code === 'signin' && key === 'claude' ? <Button size="sm" disabled={connect.isPending} onClick={() => connect.mutate({ mode: 'signin' })}>{connect.isPending && <Spinner />}Connect again</Button>
+        : code === 'signin' && key === 'claude' ? <ClaudeLogin state={state} again />
         : code === 'key' || code === 'signin' ? <Button size="sm" variant="outline" onClick={onChange}>{code === 'key' ? 'Paste a new key' : 'Sign in again'}</Button>
         : <Button size="sm" variant="outline" disabled={again.isPending} onClick={() => again.mutate()}>{again.isPending && <Spinner />}Try now</Button>}
     </div>

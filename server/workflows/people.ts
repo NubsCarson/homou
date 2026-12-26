@@ -1,19 +1,20 @@
 import { and, desc, eq, inArray, isNotNull, ne, sql, type SQL } from 'drizzle-orm'
-import { DEFAULT_EMAIL, DEFAULT_SENDING, ONLY_INTERESTED, POSITIVE, SPREAD_ONLY, type Activity, type EmailStatus, type Interest, type PeopleImport, type PeopleInput, type PeopleList, type PeopleQuery, type PersonAction, type PersonStatus, type PersonView, type WorkflowPerson } from '../../shared/campaigns.ts'
+import { DEFAULT_EMAIL, DEFAULT_SENDING, ONLY_INTERESTED, openTo, POSITIVE, sendsAs, SPREAD_ONLY, type Activity, type EmailStatus, type Interest, type PeopleImport, type PeopleInput, type PeopleList, type PeopleQuery, type PersonAction, type PersonStatus, type PersonView, type WorkflowPerson } from '../../shared/campaigns.ts'
 import type { Contact, ContactView, Sending, Workflow, WorkflowGraph, WorkflowRun, WorkflowSettings, WorkflowStep } from '../../shared/types.ts'
 import { eachStep, emailSteps, wordingLetter, wordingsOf } from '../../shared/workflows.ts'
-import { activities, companies, contacts, conversations, db, messages, workflowLogs, workflowPeople, workflowRuns, workflows } from '../db/index.ts'
+import { activities, companies, contacts, conversations, db, messages, seesAll, workflowLogs, workflowPeople, workflowRuns, workflows, trash, withDeleted } from '../db/index.ts'
 import { changed, currentActor, runAs } from '../lib/bus.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { getAccount } from '../lib/settings.ts'
 import { FREE_MAIL } from '../providers/mail-kind.ts'
 import { pickContacts } from '../services/contact-bulk.ts'
-import { clean, findContact, getContact, insertContact } from '../services/contacts.ts'
+import { askedBefore, clean, findContact, getContact, insertContact } from '../services/contacts.ts'
 import { getConversation } from '../services/conversations.ts'
 import { lookUp } from '../services/mail-domains.ts'
 import { listMailboxes } from '../services/mailboxes.ts'
 import { blockedAs, BLOCKED, domainOf } from '../services/never-email.ts'
 import { protection } from '../services/protection.ts'
+import { bringBack } from '../services/trash.ts'
 import { labelPeople } from './answers.ts'
 import { listSenders } from './boxes.ts'
 import { endRun, enrollAs, goingRuns, retry, revive, skipFailed } from './engine.ts'
@@ -21,6 +22,7 @@ import { locate } from './graph.ts'
 import { DAY, HOUR, isOpen, MINUTE, opening, startOfDay } from './plan.ts'
 import { getRun, getVersion, getWorkflow, liveGraph, setPerson, setWorkflow, stepTitle, varsOf } from './runs.ts'
 import { PERSON_STATUS } from './status.ts'
+import { doer, makerOf, yesOf } from './team.ts'
 import { sayWhen, shift } from './time.ts'
 
 // ---- Where someone is ----
@@ -76,8 +78,8 @@ const once = <T>(fn: () => T) => { let known: { is: T } | undefined; return () =
 /** Whom a list may not write to, whatever their address is like. `only` when it is about one person. In what it returns, `first` means they did not get an email in this pass yet. */
 export function gate(w: Workflow, only?: string) {
   const s = w.settings.sending
-  const busy = once(() => new Map(db.all<{ id: string; name: string }>(sql`select p.contact_id id, k.name from workflow_people p join workflow_runs r on r.id = p.run_id join workflows k on k.id = p.workflow_id
-    where p.workflow_id <> ${w.id} ${only ? sql`and p.contact_id = ${only}` : sql``} and k.status = 'published' and k.practice = ${Number(w.practice)} and json_type(k.settings, '$.sending') = 'object' and r.status in ('active', 'waiting') and p.last_email_at >= r.created_at`).map(r => [r.id, r.name])))
+  const busy = once(() => new Map(withDeleted(() => db.all<{ id: string; name: string }>(sql`select p.contact_id id, k.name from workflow_people p join workflow_runs r on r.id = p.run_id join workflows k on k.id = p.workflow_id
+    where p.workflow_id <> ${w.id} ${only ? sql`and p.contact_id = ${only}` : sql``} and k.status = 'published' and k.practice = ${Number(w.practice)} and json_type(k.settings, '$.sending') = 'object' and r.status in ('active', 'waiting') and p.last_email_at >= r.created_at`)).map(r => [r.id, r.name])))
   const answered = once(() => new Set(db.select({ companyId: contacts.companyId, email: contacts.email }).from(workflowPeople).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).where(and(eq(workflowPeople.workflowId, w.id), sql`${workflowPeople.firstAnswerAt} is not null`, sql`${workflowPeople.contactId} <> ${only ?? ''}`)).all().flatMap(companyKeys)))
   // Hardly anyone on a list ever wrote, so those are found in one go and only they are looked at closely.
   const wrote = once(() => new Set(db.select({ id: conversations.contactId }).from(conversations).where(and(eq(conversations.status, 'open'), isNotNull(conversations.lastInboundAt), only ? eq(conversations.contactId, only) : undefined)).all().map(c => c.id)))
@@ -124,22 +126,25 @@ export function resumeHoles(which: SQL | undefined) {
 /** It only spreads the emails out. Nobody is refused, held up or stopped because of it. */
 function spreadOut(w: Workflow): WorkflowSettings {
   const { windows, dailyLimit, newPerDay } = protection().defaults, all = listMailboxes().filter(m => m.connected && !m.paused), main = all.find(m => m.main), { email } = w.settings
-  const boxes = email?.mailboxes?.length || email?.mailboxTags?.length ? {} : { mailboxes: main ? [main.id] : all.map(m => m.id) }
+  const boxes = email?.mailboxes?.length || email?.mailboxTags?.length || sendsAs(email) ? {} : { mailboxes: main ? [main.id] : all.filter(m => openTo(m, makerOf(w))).map(m => m.id) }
   return { ...w.settings, sending: { ...DEFAULT_SENDING, timezone: getAccount().timezone, ...(windows && { windows }), ...(dailyLimit && { dailyLimit }), ...(newPerDay && { newPerDay }), ...SPREAD_ONLY }, email: { ...DEFAULT_EMAIL, ...email, ...boxes } }
 }
 
 /** Adds people by id or from a file, whether it is on, off or paused. Says who was left out and why. */
 export function addPeople(workflowId: string, input: PeopleInput): PeopleImport {
   const w = getWorkflow(workflowId), ways = waysOf(liveGraph(w)), refuse = admission(w), why = new Map<string, number>(), skip = (reason: string) => { why.set(reason, (why.get(reason) ?? 0) + 1) }
-  const here = new Map(db.all<{ contactId: string; id: string; open: number }>(sql`select p.contact_id contactId, p.id, (p.run_id is null and p.left_out is null) or coalesce(r.status in ('active', 'waiting'), 0) open from workflow_people p left join workflow_runs r on r.id = p.run_id where p.workflow_id = ${w.id}`).map(p => [p.contactId, p]))
-  const been = new Set(w.settings.allowReentry ? [] : db.select({ id: workflowRuns.contactId }).from(workflowRuns).where(and(eq(workflowRuns.workflowId, w.id), eq(workflowRuns.test, false))).all().map(r => r.id))
+  // Also those who were deleted. Added again they come back, but nobody gets anything a second time because of it.
+  const here = new Map(withDeleted(() => db.all<{ contactId: string; id: string; open: number }>(sql`select p.contact_id contactId, p.id, (p.run_id is null and p.left_out is null) or coalesce(r.status in ('active', 'waiting'), 0) open from workflow_people p left join workflow_runs r on r.id = p.run_id where p.workflow_id = ${w.id}`)).map(p => [p.contactId, p]))
+  const been = new Set(w.settings.allowReentry ? [] : withDeleted(() => db.select({ id: workflowRuns.contactId }).from(workflowRuns).where(and(eq(workflowRuns.workflowId, w.id), eq(workflowRuns.test, false))).all()).map(r => r.id))
 
+  const { by, eyes } = currentActor(), limited = !!eyes && eyes.sees !== 'all'
   // First only looked at, because the owner may have to be asked about some of them before anything is saved.
   type New = { vars: Record<string, string>; /** Writes down what is new about them, and returns who they are. */ save: () => string }
-  const add: New[] = [], news: (() => void)[] = [], unsure = new Map<EmailStatus, number>()
+  const add: New[] = [], news: (() => void)[] = [], unsure = new Map<EmailStatus, number>(), away = new Set(db.select({ id: trash.id }).from(trash).all().map(t => t.id)), back: string[] = []
   const look = (p: Known, vars: Record<string, string>, save: () => string) => {
     const known = here.get(p.id)
     if (known?.open) {
+      if (away.has(p.id)) back.push(p.id)
       // The same list again, maybe with better columns.
       if (Object.keys(vars).length) news.push(() => { db.update(workflowPeople).set({ vars: sql`json_patch(${workflowPeople.vars}, ${JSON.stringify(vars)})` }).where(eq(workflowPeople.id, known.id)).run(); resumeHoles(eq(workflowPeople.id, known.id)) })
       return skip('Already in it')
@@ -150,13 +155,15 @@ export function addPeople(workflowId: string, input: PeopleInput): PeopleImport 
     const doubt = ways.email && p.email && p.emailStatus ? UNSURE[p.emailStatus] : undefined
     if (doubt && input.unsure === 'leave_out') return skip(doubt)
     if (doubt) unsure.set(p.emailStatus!, (unsure.get(p.emailStatus!) ?? 0) + 1)
+    if (away.has(p.id)) back.push(p.id)
     if (p.id) here.set(p.id, { contactId: p.id, id: known?.id ?? '', open: 1 })
     add.push({ vars, save })
   }
   if (input.contactIds) { const people = pickContacts([...new Set(input.contactIds)]); for (const p of people) look(p, {}, () => p.id); for (let n = new Set(input.contactIds).size - people.length; n > 0; n--) skip('Deleted since') }
   if (input.rows?.length) {
-    const byEmail = new Map<string, string>(), byPhone = new Map<string, string>(), names = new Map(db.select({ id: companies.id, name: companies.name }).from(companies).all().map(x => [x.name.trim().toLowerCase(), x.id])), listed = new Set<string>(), taken = new Set<string>()
-    for (const p of db.select({ id: contacts.id, email: contacts.email, more: contacts.additionalEmails, phone: contacts.phone, phones: contacts.additionalPhones }).from(contacts).all()) { for (const e of [p.email, ...p.more]) if (e && !byEmail.has(e)) byEmail.set(e, p.id); for (const x of [p.phone, ...p.phones]) if (x && !byPhone.has(x)) byPhone.set(x, p.id) }
+    const byEmail = new Map<string, string>(), byPhone = new Map<string, string>(), firms = withDeleted(() => db.select({ id: companies.id, name: companies.name }).from(companies).all()), names = new Map(firms.toSorted((a, b) => Number(away.has(b.id)) - Number(away.has(a.id))).map(x => [x.name.trim().toLowerCase(), x.id])), listed = new Set<string>(), taken = new Set<string>()
+    const everybody = withDeleted(() => db.select({ id: contacts.id, email: contacts.email, more: contacts.additionalEmails, phone: contacts.phone, phones: contacts.additionalPhones }).from(contacts).all())
+    for (const p of away.size ? everybody.toSorted((a, b) => Number(away.has(a.id)) - Number(away.has(b.id))) : everybody) { for (const e of [p.email, ...p.more]) if (e && !byEmail.has(e)) byEmail.set(e, p.id); for (const x of [p.phone, ...p.phones]) if (x && !byPhone.has(x)) byPhone.set(x, p.id) }
     for (const { vars: given, ...raw } of input.rows) {
       const { type: _type, tags, email: typed, additionalEmails: _e, additionalPhones: _p, phone, companyName, emailStatus = null, ...row } = raw as Partial<Contact> & { name?: string; companyName?: string; tags?: string[] }
       const email = normalizeEmail(typed), vars = Object.fromEntries(Object.entries(given ?? {}).map(([k, v]) => [k.trim(), v.trim()]).filter(([k, v]) => k && v))
@@ -164,11 +171,15 @@ export function addPeople(workflowId: string, input: PeopleInput): PeopleImport 
       if (email && !isAddress(email) && !(ways.phone && number)) { skip('Not a working email address'); continue }
       const values = clean({ ...row, dnd: undefined }), good = email && isAddress(email) ? email : null, free = number && !byPhone.has(number) && !taken.has(number) ? number : null
       if (free) taken.add(free)
-      const companyId = () => { if (!company) return values.companyId ?? null; const key = company.toLowerCase(); if (!names.has(key)) names.set(key, db.insert(companies).values({ name: company }).returning({ id: companies.id }).get().id); return names.get(key)! }
+      // The name of a company somebody does not see makes no link to it, or they would see it from then on.
+      const theirs = company ? names.get(company.toLowerCase()) : undefined, notOurs = !!theirs && !seesAll([theirs])
+      const companyId = () => { if (!company || notOurs) return values.companyId ?? null; const key = company.toLowerCase(); if (!names.has(key)) names.set(key, db.insert(companies).values({ name: company }).returning({ id: companies.id }).get().id); const id = names.get(key)!; if (away.delete(id)) bringBack([id]); return id }
+      if (known && !seesAll([known])) { skip('Belongs to somebody else in your team'); continue }
       if (known) {
-        const p = getContact(known), found: Partial<Contact> = { ...values, phone: free ?? undefined, email: good && !byEmail.has(good) ? good : undefined, emailStatus: good === p.email || !p.email ? emailStatus : undefined }
-        const patch = Object.fromEntries(BLANKS.filter(k => !p[k] && found[k]).map(k => [k, found[k]]))
-        news.push(() => { const all = { ...patch, ...(!p.companyId && company && { companyId: companyId() }) }; if (Object.keys(all).length) db.update(contacts).set(all).where(eq(contacts.id, known)).run() })
+        const p = withDeleted(() => getContact(known)), found: Partial<Contact> = { ...values, phone: free ?? undefined, email: good && !byEmail.has(good) ? good : undefined, emailStatus: good === p.email || !p.email ? emailStatus : undefined }
+        const patch: Partial<Contact> = Object.fromEntries(BLANKS.filter(k => !p[k] && found[k]).map(k => [k, found[k]])), asked = patch.email || patch.phone ? askedBefore([patch.email, patch.phone]) : null
+        if (asked) patch.dnd = { ...p.dnd, ...asked }
+        news.push(() => { const all = { ...patch, ...(!p.companyId && company && !notOurs && { companyId: companyId() }) }; if (Object.keys(all).length) db.update(contacts).set(all).where(eq(contacts.id, known)).run() })
         look({ ...p, ...patch }, vars, () => known)
         continue
       }
@@ -176,7 +187,7 @@ export function addPeople(workflowId: string, input: PeopleInput): PeopleImport 
       const key = good ?? number
       if (key && listed.has(key)) { skip('Already in it'); continue }
       const before = add.length
-      look({ id: '', email: good, phone: free, dnd: {}, type: 'cold', sample: false, companyId: (company && names.get(company.toLowerCase())) || null, emailStatus }, vars, () => insertContact({ ...values, companyId: companyId(), email: good, emailStatus, phone: free, type: 'cold', source: input.source ?? values.source ?? 'Automation' }, tags))
+      look({ id: '', email: good, phone: free, dnd: askedBefore([good, free]) ?? {}, type: 'cold', sample: false, companyId: (!notOurs && theirs) || null, emailStatus }, vars, () => insertContact({ ...values, ...(limited && { assignedId: by }), companyId: companyId(), email: good, emailStatus, phone: free, type: 'cold', source: input.source ?? values.source ?? 'Automation' }, tags))
       if (add.length > before) for (const k of [good, number]) if (k) listed.add(k)
     }
   }
@@ -187,16 +198,17 @@ export function addPeople(workflowId: string, input: PeopleInput): PeopleImport 
   const spread = ways.email && !w.settings.sending && (input.spread ?? add.length >= MANY), added: string[] = []
   // Automations stay quiet, as with any other import.
   runAs({ ...currentActor(), depth: 99 }, () => db.transaction(() => {
+    if (back.length) bringBack(back)
     for (const write of news) write()
     for (const { vars, save } of add) {
       const contactId = save(), start = { source: input.source ?? 'your contacts', startAt: at ?? null, batch, runId: null, leftOut: null, pausedAt: null, pausedReason: null, awayUntil: null }
-      db.insert(workflowPeople).values({ workflowId: w.id, contactId, vars, ...start }).onConflictDoUpdate({ target: [workflowPeople.workflowId, workflowPeople.contactId], set: { ...start, vars: sql`json_patch(${workflowPeople.vars}, ${JSON.stringify(vars)})` } }).run()
+      db.insert(workflowPeople).values({ workflowId: w.id, contactId, vars, memberId: by, ...start }).onConflictDoUpdate({ target: [workflowPeople.workflowId, workflowPeople.contactId], set: { ...start, vars: sql`json_patch(${workflowPeople.vars}, ${JSON.stringify(vars)})` } }).run()
       added.push(contactId)
     }
     if (added.length) db.update(workflows).set({ finishedAt: null, ...(spread && { settings: spreadOut(w) }) }).where(eq(workflows.id, w.id)).run()
   }))
   if (added.length) { changed('workflows', 'contacts', 'companies', 'mailboxes'); void checkDomains(w.id) }
-  return { added: added.length, contactIds: added, skipped: skipped(), spread: spread || (ways.email && !!w.settings.sending) }
+  return { added: added.length, back: back.length, contactIds: added, skipped: skipped(), spread: spread || (ways.email && !!w.settings.sending) }
 }
 /** Looks up everyone's domain in the background, a few at a time, so that it is known before anyone is written to. Costs nothing. */
 export async function checkDomains(workflowId: string) {
@@ -275,8 +287,8 @@ export function updatePeople(workflowId: string, { ids, action, interest }: { id
       if (action === 'pause') { if (!open || (p.pausedAt && !p.pausedReason)) continue; setPerson(p.id, { pausedAt: Date.now(), pausedReason: null }) }
       else if (action === 'stop') {
         if (!open) continue
-        setPerson(p.id, { pausedAt: null, pausedReason: null, ...(!going && { leftOut: 'You stopped it' }) })
-        if (going) endAll(p, 'stopped', 'You stopped it')
+        setPerson(p.id, { pausedAt: null, pausedReason: null, ...(!going && { leftOut: `${doer()} stopped it` }) })
+        if (going) endAll(p, 'stopped', `${doer()} stopped it`)
       } else if (action === 'skip') { if (run?.status !== 'failed') continue; skipFailed(run.id) }
       else if (p.pausedAt && open) setPerson(p.id, { pausedAt: null, pausedReason: null })
       else if (p.leftOut) setPerson(p.id, { leftOut: null, startAt: null })
@@ -295,7 +307,7 @@ export function removePeople(workflowId: string, ids: string[]): number {
   getWorkflow(workflowId)
   const people = peopleOf(workflowId, ids)
   db.transaction(() => {
-    for (const p of people) endAll(p, 'stopped', 'You took them out')
+    for (const p of people) endAll(p, 'stopped', `${doer()} took them out`)
     db.delete(workflowPeople).where(and(eq(workflowPeople.workflowId, workflowId), sql`${workflowPeople.id} in ${listOf(ids)}`)).run()
   })
   changed('workflows', 'workflow-runs')
@@ -340,7 +352,7 @@ export function listPeople(workflowId: string, q: PeopleQuery = {}): PeopleList 
   }
 }
 /** What a tag is called in a sentence: "contact.first_name" and "firstName" are "first name". */
-export const tagInWords = (tag: string) => tag.split('.').at(-1)!.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ').toLowerCase()
+export const tagInWords = (tag: string) => `${/^assigned\./.test(tag) ? 'assigned person: ' : ''}${tag.split('.').at(-1)!.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ').toLowerCase()}`
 const skippedBy = db.select({ detail: workflowLogs.detail }).from(workflowLogs).where(and(eq(workflowLogs.runId, sql.placeholder('runId')), eq(workflowLogs.status, 'skipped'), inArray(workflowLogs.type, ['send_sms', 'send_email']))).orderBy(desc(workflowLogs.createdAt)).limit(1).prepare()
 /** For somebody who is through without ever getting a message: what kept it from them. */
 const whyNothing = (runId: string) => skippedBy.get({ runId })?.detail?.replace(/^Skipped: (.)/, (_, x: string) => x.toUpperCase()) ?? null
@@ -369,7 +381,7 @@ function teller(w: Workflow) {
     const note = stuck ?? (away ? (w.practice ? 'Away for now' : `Away until ${new Date(p.awayUntil! - DAY / 2).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: s?.timezone ?? getAccount().timezone })}`) : state?.note ?? null)
     // They go on as soon as it is there, so the time of the next look means nothing.
     if (!stuck && state?.label) return { ...at, note, where: state.label }
-    return { ...at, note, nextAt: next ? (inLine || away ? hours(next) : next) : null, where: stuck ?? (state?.approvalId ? `Waits for your yes to ${name}` : inLine ? `In line for ${name}` : name) }
+    return { ...at, note, nextAt: next ? (inLine || away ? hours(next) : next) : null, where: stuck ?? (state?.approvalId ? `Waits for ${yesOf(state.askedId)} to ${name}` : inLine ? `In line for ${name}` : name) }
   }
 }
 

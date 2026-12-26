@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { boxesOf, type MailboxView } from '../../shared/campaigns.ts'
+import { boxesOf, sendsAs, type MailboxView } from '../../shared/campaigns.ts'
 import type { Workflow, WorkflowGraph } from '../../shared/types.ts'
 import type { HoldUp } from '../../shared/views.ts'
 import { emailsAList } from '../../shared/workflows.ts'
@@ -51,7 +51,7 @@ export function outlook(w: Workflow, a: Ahead | undefined, { paused, total }: { 
   const waits = [...a.boxes].flatMap(([id, { n }]) => { const box = senders.get(id); return box && !box.why ? [] : [{ n, id, box }] }), shares = !!w.settings.email?.shares
   if (!able.length && !waits.length) {
     const [box] = picked
-    return !box ? say(!all.length ? 'No mailbox is connected' : boxesOf(w.settings.email, all).length ? 'Its mailboxes were removed' : 'No mailbox is picked', null, { action: 'settings' }) : picked.length === 1 ? say(`${box.email} ${box.why}`, null, { mailboxId: box.id, ...(all.find(m => m.id === box.id)?.fix === 'sign_in' && { action: 'sign_in' }) }) : say('None of its mailboxes can send right now', null, { action: 'settings' })
+    return !box ? say(!all.length ? 'No mailbox is connected' : boxesOf(w.settings.email, all).length ? 'Its mailboxes were removed' : sendsAs(w.settings.email) ? 'Nobody it sends as has a mailbox' : 'No mailbox is picked', null, { action: 'settings' }) : picked.length === 1 ? say(`${box.email} ${box.why}`, null, { mailboxId: box.id, ...(all.find(m => m.id === box.id)?.fix === 'sign_in' && { action: 'sign_in' }) }) : say('None of its mailboxes can send right now', null, { action: 'settings' })
   }
   const tomorrow = startOfDay(now, s.timezone, 1), mailTomorrow = startOfDay(now, getAccount().timezone, 1), today = sentToday(w, now), full = able.filter(m => !m.left), allFull = able.length > 0 && full.length === able.length
   const over = today.all >= s.dailyLimit, enough = !over && a.fresh > 0 && s.newPerDay != null && today.first >= s.newPerDay

@@ -3,16 +3,22 @@ import { ChartNoAxesColumn, Download } from 'lucide-react'
 import Papa from 'papaparse'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
+import { TEAMMATES } from '@shared/dashboard-templates'
 import type { ConditionGroup, PipelineView } from '@shared/types'
 import type { OverviewReport } from '@shared/views'
 import { EmptyState } from '@/components/app/page'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { usePreview } from '@/features/dashboards/data'
+import { saveWidget } from '@/features/dashboards/sheets'
+import { WidgetBody } from '@/features/dashboards/widget-body'
+import { useMay } from '@/features/records/assign'
 import { api, qs } from '@/lib/api'
 import { money, moneyShort, plural } from '@/lib/format'
-import { useAccount, usePipelines } from '@/lib/queries'
+import { useAccount, useMe, usePipelines } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { PracticeNote, RankedBars, ReportCard, Stat, Stats, TimeBars, type Change, type Column, type Sheet } from './parts'
 import { addDay, buckets, perBucket, rangeText, startOfDayIn, type ReportRange as Range } from './range'
@@ -21,27 +27,27 @@ type Totals = OverviewReport['totals']
 const ALL = 'all'
 
 /** Sales, contacts, conversations and automation at a glance. The same for everyone, so there is always something to look at. */
-export function Overview({ range }: { range: Range }) {
-  const { pipelineId } = range
+export function Overview({ range, who }: { range: Range; /** Only what counts for this teammate. */ who?: string }) {
+  const { pipelineId } = range, me = useMe()
   const { data: pipelines } = usePipelines()
   const { data, error, isPlaceholderData, refetch } = useQuery({
-    queryKey: ['reports', 'overview', { range: range.range, today: range.today, pipelineId }], enabled: range.ready, placeholderData: old => old,
-    queryFn: () => api.get<OverviewReport>(`/reports/overview${qs({ range: range.range, pipelineId })}`),
+    queryKey: ['reports', 'overview', { range: range.range, today: range.today, pipelineId, who }], enabled: range.ready, placeholderData: old => old,
+    queryFn: () => api.get<OverviewReport>(`/reports/overview${qs({ range: range.range, pipelineId, who })}`),
   })
   return (
-    <div className={cn('mx-auto max-w-7xl space-y-6 transition-opacity', isPlaceholderData && 'opacity-60')} aria-busy={isPlaceholderData}>
+    <div className={cn('space-y-6 transition-opacity', isPlaceholderData && 'opacity-60')} aria-busy={isPlaceholderData}>
       <div className="flex min-h-8 flex-wrap items-center gap-2">
-        <p className="mr-auto text-[13px] text-muted-foreground">{range.ready ? rangeText(range) : <Skeleton className="h-4 w-72" />}</p>
+        <p className="mr-auto text-[13px] text-muted-foreground">{range.ready ? `${rangeText(range)}${me && me.sees !== 'all' ? '. Only people you see are counted' : ''}` : <Skeleton className="h-4 w-72" />}</p>
         {(pipelines?.length ?? 0) > 1 && (
           <Select value={pipelineId ?? ALL} onValueChange={v => range.setPipeline(v === ALL ? null : v)}>
             <SelectTrigger size="sm" aria-label="Pipeline" title="Only changes the sales numbers" className="w-44"><SelectValue /></SelectTrigger>
             <SelectContent><SelectItem value={ALL}>All pipelines</SelectItem>{pipelines?.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
           </Select>
         )}
-        {data && <ExportMenu data={data} range={range} pipelines={pipelines ?? []} />}
+        {data && me?.rights.export && <ExportMenu data={data} range={range} pipelines={pipelines ?? []} />}
       </div>
       {error && !data ? <EmptyState icon={ChartNoAxesColumn} title="The report could not be loaded" description={error.message}><Button variant="outline" onClick={() => refetch()}>Try again</Button></EmptyState>
-        : !data || !pipelines ? <ReportSkeleton /> : <Report data={data} range={range} pipelines={pipelines} />}
+        : !data || !pipelines ? <ReportSkeleton /> : <Report data={data} range={range} pipelines={pipelines} who={who} />}
     </div>
   )
 }
@@ -69,15 +75,17 @@ function gap(now: number | null, before: number | null, text: (n: number) => str
 
 type Rules = ConditionGroup['conditions']
 const filtered = (path: string, conditions: Rules, more: Record<string, string> = {}) => `${path}${qs({ ...more, filters: JSON.stringify({ match: 'all', conditions } satisfies ConditionGroup) })}`
-function useLinks({ from, to, timezone, pipelineId }: Range, pipelines: PipelineView[]) {
+function useLinks({ from, to, timezone, pipelineId }: Range, pipelines: PipelineView[], who?: string) {
+  // No list can show "mine and nobody's" together with these conditions, so then there is nothing to open.
+  const whose = (field: string): Rules => (!who ? [] : [who === 'none' ? { field, op: 'is_empty' } : { field, op: 'includes_any', value: [who] }]), listed = (path: string, conditions: Rules, more?: Record<string, string>) => (who === 'both' ? undefined : filtered(path, conditions, more))
   const inside = (field: string): Rules => [{ field, op: 'after', value: startOfDayIn(from, timezone) - 1 }, { field, op: 'before', value: startOfDayIn(addDay(to, 1), timezone) }]
   // The deals screen shows one pipeline at a time, so a number that covers several has nothing to open.
   const pipeline = pipelineId ?? (pipelines.length === 1 ? pipelines[0].id : undefined)
   return {
-    contacts: (source?: string) => filtered('/contacts', [...inside('contact.created_at'), ...(source === undefined ? [] : [source === NO_SOURCE ? { field: 'contact.source', op: 'is_empty' as const } : { field: 'contact.source', op: 'is' as const, value: source }])]),
-    closed: (status: 'won' | 'lost', reason?: string) => (pipeline ? filtered('/opportunities', [...inside('opportunity.closed_at'), ...(reason === undefined ? [] : [reason === NO_REASON ? { field: 'opportunity.lost_reason', op: 'is_empty' as const } : { field: 'opportunity.lost_reason', op: 'is' as const, value: reason }])], { status, pipeline }) : undefined),
-    open: pipeline ? `/opportunities${qs({ pipeline })}` : undefined,
-    stage: (stageId: string) => { const p = pipelines.find(x => x.stages.some(s => s.id === stageId)); return p && filtered('/opportunities', [{ field: 'opportunity.stage_id', op: 'is', value: stageId }], { pipeline: p.id }) },
+    contacts: (source?: string) => listed('/contacts', [...inside('contact.created_at'), ...whose('contact.assigned_id'), ...(source === undefined ? [] : [source === NO_SOURCE ? { field: 'contact.source', op: 'is_empty' as const } : { field: 'contact.source', op: 'is' as const, value: source }])]),
+    closed: (status: 'won' | 'lost', reason?: string) => (pipeline ? listed('/opportunities', [...inside('opportunity.closed_at'), ...whose('opportunity.assigned_id'), ...(reason === undefined ? [] : [reason === NO_REASON ? { field: 'opportunity.lost_reason', op: 'is_empty' as const } : { field: 'opportunity.lost_reason', op: 'is' as const, value: reason }])], { status, pipeline }) : undefined),
+    open: !pipeline ? undefined : who ? listed('/opportunities', whose('opportunity.assigned_id'), { pipeline }) : `/opportunities${qs({ pipeline })}`,
+    stage: (stageId: string) => { const p = pipelines.find(x => x.stages.some(s => s.id === stageId)); return p && listed('/opportunities', [{ field: 'opportunity.stage_id', op: 'is', value: stageId }, ...whose('opportunity.assigned_id')], { pipeline: p.id }) },
   }
 }
 const NO_SOURCE = 'No source', NO_REASON = 'No reason given'
@@ -137,15 +145,24 @@ function ExportMenu({ data, range, pipelines }: { data: OverviewReport; range: R
 
 // ---- The page ----
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="space-y-4"><h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>{children}</section>
+function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return <section className="space-y-4"><div className="flex items-center justify-between"><h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>{action}</div>{children}</section>
+}
+/** Who did what and won what. Not while only one of them is looked at: then the whole page is about that one. */
+function Teammates({ range, currency }: { range: Range; currency: string }) {
+  const { data } = usePreview({ type: 'table', query: TEAMMATES }, range.range), may = useMay()
+  return (
+    <Section title="Teammates" action={data && may('export') && <Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Save as a spreadsheet" title="Save as a spreadsheet" onClick={() => saveWidget('Teammates', data, currency, rangeText(range, false))}><Download /></Button>}>
+      <div className={cn('rounded-lg border px-4 py-2', !data && 'h-32')}><WidgetBody widget={{ type: 'table', title: 'Teammates', query: TEAMMATES }} data={data} currency={currency} /></div>
+    </Section>
+  )
 }
 const nothing = (t: Totals) => !t.newContacts && !t.newDeals && !t.wonDeals && !t.lostDeals && !t.openValueCents
-function Report({ data, range, pipelines }: { data: OverviewReport; range: Range; pipelines: PipelineView[] }) {
+function Report({ data, range, pipelines, who }: { data: OverviewReport; range: Range; pipelines: PipelineView[]; who?: string }) {
   const { data: account } = useAccount()
-  const links = useLinks(range, pipelines)
+  const links = useLinks(range, pipelines, who)
   const currency = account?.currency ?? 'USD'
-  const { totals: t, previous: p, appointments: a, automations: auto } = data
+  const { totals: t, previous: p, appointments: a, automations: auto } = data, may = useMay(), { team } = usePeople()
   const bars = buckets(range.from, range.to)
   const messages = perBucket(bars, data.messagesByDay, ['smsIn', 'smsOut', 'emailIn', 'emailOut'])
   const calls = perBucket(bars, data.callsByDay, ['answered', 'missed'])
@@ -197,9 +214,11 @@ function Report({ data, range, pipelines }: { data: OverviewReport; range: Range
         </div>
       </Section>
 
+      {team.length > 0 && !who && <Teammates range={range} currency={currency} />}
+
       <Section title="Contacts">
         <div className="grid gap-4 lg:grid-cols-2">
-          <ReportCard title="New contacts" explain="People added in these dates, by you, an import, a sync or an automation." total={t.newContacts.toLocaleString()} change={growth(t.newContacts, p.newContacts)} link={{ to: links.contacts(), label: 'See them' }} empty={!t.newContacts && 'No contacts were added in these dates.'} sheet={overTime('New contacts', contacts, [plain('New contacts', 'count')])}>
+          <ReportCard title="New contacts" explain="People added in these dates, by you, an import, a sync or an automation." total={t.newContacts.toLocaleString()} change={growth(t.newContacts, p.newContacts)} link={links.contacts() ? { to: links.contacts()!, label: 'See them' } : undefined} empty={!t.newContacts && 'No contacts were added in these dates.'} sheet={overTime('New contacts', contacts, [plain('New contacts', 'count')])}>
             <TimeBars label="New contacts over time" data={contacts} series={[{ key: 'count', label: 'New contacts', color: 'var(--chart-1)' }]} />
           </ReportCard>
           <ReportCard title="Where they come from" explain="The source saved on each new contact. Won opportunities count toward the opportunity's own source, or its contact's when it has none." empty={!data.sources.length && 'Set a source on your contacts to see which ones bring in people and money.'} sheet={sourceSheet(data, currency, links)}>
@@ -228,9 +247,9 @@ function Report({ data, range, pipelines }: { data: OverviewReport; range: Range
 
       <Section title="Automation and AI">
         <Stats className="grid-cols-2 @xl:grid-cols-4">
-          <Stat label="Automation runs" value={auto.workflowRuns.toLocaleString()} to="/workflows" explain="Times an automation started for someone. Tests and practice are left out." />
+          <Stat label="Automation runs" value={auto.workflowRuns.toLocaleString()} to={may('automations') ? '/workflows' : undefined} explain="Times an automation started for someone. Tests and practice are left out." />
           <Stat label="Sent for you" value={auto.messagesSent.toLocaleString()} note="texts and emails" explain="Texts and emails sent by automations and AI agents rather than by you." />
-          <Stat label="AI runs" value={auto.aiRuns.toLocaleString()} to="/agents" explain="Every time AI wrote, answered or worked something out for you." />
+          <Stat label="AI runs" value={auto.aiRuns.toLocaleString()} to={may('automations') ? '/agents' : undefined} explain="Every time AI wrote, answered or worked something out for you." />
           <Stat label="AI cost" value={auto.aiCostUsd.toLocaleString('en-US', { style: 'currency', currency: 'USD' })} explain="What those runs cost on your API key. What runs on a plan you already pay for is not counted." />
         </Stats>
       </Section>

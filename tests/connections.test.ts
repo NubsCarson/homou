@@ -18,6 +18,7 @@ import { syncNow as syncPhone } from '../server/providers/twilio-sync.ts'
 import { TRY } from '../server/services/booking.ts'
 import { moreChecks, pace } from '../server/services/connection-tests.ts'
 import { createContact, updateContact } from '../server/services/contacts.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { syncIdle } from '../server/sync/engine.ts'
 import { link } from '../server/sync/state.ts'
 import { useFakeSupabase } from '../server/sync/supabase.ts'
@@ -26,7 +27,7 @@ import { SID, startFakeTwilio, TOKEN } from './fake-twilio.ts'
 import { FakeGoogle } from './google-fake.ts'
 import { FakeSupabase } from './supabase-fake.ts'
 
-const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: res.status, body: await res.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }); return { status: res.status, body: await res.json() as any } }
 const card = async (key: ConnectionKey) => ((await req('GET', '/connections/cards')).body as ConnectionCard[]).find(c => c.key === key)!
 /** Clicks "Test it" and waits until it is through. */
 async function tryIt(key: ConnectionKey, input: object = {}): Promise<ConnectionTest & { by: (title: RegExp) => ConnectionTest['steps'][number] }> {
@@ -62,7 +63,7 @@ beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); goog
 describe('the list', () => {
   it('has all of them, in the order of the topics, and says so when nothing is connected', async () => {
     const { body } = await req('GET', '/connections/cards')
-    expect(body.map((c: ConnectionCard) => c.key)).toEqual([...COMPANIES, 'google', 'phone', 'cloud', 'supabase', 'github'])
+    expect(body.map((c: ConnectionCard) => c.key)).toEqual([...COMPANIES, 'google', 'phone', 'cloud', 'vercel', 'supabase', 'github'])
     for (const c of body) expect(c).toMatchObject({ state: 'off', problem: null, test: null })
   })
   it('refuses to test what is not connected, or does not exist', async () => {
@@ -150,7 +151,7 @@ describe('Google', () => {
     expect(ann.sent()).toHaveLength(1)
     ann.signOut()
     expect((await tryIt('google', { account: annId })).steps[0]).toMatchObject({ state: 'failed', text: expect.stringMatching(/sign in again/), fix: { label: 'Sign in again', account: { id: annId, email: 'ann@acme.test' } } })
-    expect((await card('google')).problem).toMatchObject({ text: expect.stringMatching(/^ann@acme.test: Google needs you to sign in again/), fix: { label: 'Sign in again', account: { id: annId, email: 'ann@acme.test' } }, inside: false })
+    expect((await card('google')).problem).toMatchObject({ text: expect.stringMatching(/^ann@acme.test: Google needs you to sign in again/), fix: { label: 'Sign in again', account: { id: annId, email: 'ann@acme.test' } }, inside: true })
     await disconnectAccount(annId, false)
     expect((await card('google')).problem).toBeNull()
   })
@@ -257,7 +258,7 @@ describe('the phone', () => {
   it('takes them the wrong way round too, and waits for a number', async () => {
     number = twilio.addNumber(LINE)
     expect((await req('POST', '/phone/connect', { accountSid: TOKEN, authToken: SID })).status).toBe(200)
-    expect(await card('phone')).toMatchObject({ state: 'started', detail: 'Connected to Robin Studio. Choose a number to finish.' })
+    expect(await card('phone')).toMatchObject({ state: 'started', detail: 'Robin Studio. Now it needs a number.', next: { label: 'Get a number', url: '/settings/phone' } })
     expect((await req('POST', '/phone/use', { sid: number.sid, takeOver: true })).body).toMatchObject({ connected: true })
   })
   beforeEach(() => { twilio.requests.length = 0; twilio.balance = '20.50'; twilio.ends = 'delivered' })
@@ -320,7 +321,9 @@ describe('the phone', () => {
   })
   it('never calls or texts a customer, a number of its own, or somewhere expensive', async () => {
     createContact({ firstName: 'Maya', lastName: 'Chen', phone: '+16285550122' })
-    for (const [phone, says] of [['+16285550122', /belongs to Maya Chen/], [LINE, /number of the CRM itself/], ['+442079460750', /US or Canada/], ['+19005550123', /US or Canada/], ['hello', /Type your own/]] as const)
+    // Somebody you deleted is no less a customer.
+    deleteContacts([createContact({ firstName: 'Theo', lastName: 'Lind', phone: '+16285550124' }).id])
+    for (const [phone, says] of [['+16285550122', /belongs to Maya Chen\. If/], ['+16285550124', /belongs to Theo Lind, whom you deleted\. If/], [LINE, /number of the CRM itself/], ['+442079460750', /US or Canada/], ['+19005550123', /US or Canada/], ['hello', /Type your own/]] as const)
       for (const kind of ['text', 'call']) expect((await req('POST', '/connections/phone/test', { kind, phone })).body.error).toMatch(says)
     expect(spent()).toEqual([])
   })

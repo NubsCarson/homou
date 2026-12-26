@@ -8,6 +8,7 @@ import { CARDS, CONNECTIONS, TOPICS, type ConnectionCard } from '../shared/conne
 import { COMPANIES } from '../shared/models.ts'
 import { ConnectionSettings } from '../web/src/features/settings/connections'
 import { SETTINGS_SECTIONS } from '../web/src/features/settings/sections'
+import { CONNECTION_CARDS } from '../web/src/lib/queries'
 
 // What is inside a card has tests of its own.
 vi.mock('../web/src/features/settings/ai-models', async () => ({ AI_INSIDE: Object.fromEntries((await import('../shared/models.ts')).COMPANIES.map(c => [c, () => `Inside ${c}`])) }))
@@ -24,7 +25,7 @@ let root: Root, box: HTMLElement, go: (to: string) => void
 const Go = () => { const navigate = useNavigate(); go = to => void navigate(to); return null }
 function show(on?: Record<string, object>, at = '/settings/connections') {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
-  client.setQueryData(['connection-cards'], cards(on))
+  client.setQueryData(CONNECTION_CARDS.queryKey, cards(on))
   act(() => root.render(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, { initialEntries: [at] }, createElement(Go), createElement(ConnectionSettings)))))
 }
 const button = (name: string) => [...box.querySelectorAll('button')].find(b => b.textContent === name)
@@ -40,7 +41,7 @@ afterEach(() => { act(() => root.unmount()); box.remove(); history.replaceState(
 describe('the list of connections', () => {
   it('has every connection once, and keeps the addresses that are already out there', () => {
     const keys: string[] = TOPICS.flatMap(t => t.cards.map(c => c.key))
-    expect([...keys].sort()).toEqual([...COMPANIES, 'cloud', 'github', 'google', 'phone', 'supabase'].sort())
+    expect([...keys].sort()).toEqual([...COMPANIES, 'cloud', 'vercel', 'github', 'google', 'phone', 'supabase'].sort())
     // Topics and cards are both places on the same page.
     const ids = [...TOPICS.map(t => t.key), ...keys]
     expect(new Set(ids).size).toBe(ids.length)
@@ -60,13 +61,13 @@ describe('the list of connections', () => {
 describe('the connections page', () => {
   it('shows each one next to what it is for, and folds away the ones few people need', () => {
     show()
-    expect([...box.querySelectorAll('h3')].map(h => h.textContent)).toEqual([...TOPICS.map(t => t.name), 'The whole CRM online'])
-    expect(names()).toEqual(['Claude', 'ChatGPT', 'Gemini', 'Grok', 'Google', 'Twilio', 'Cloudflare', 'Supabase', 'GitHub'])
+    expect([...box.querySelectorAll('h3')].map(h => h.textContent)).toEqual([...TOPICS.map(t => t.name), 'Run it online'])
+    expect(names()).toEqual(['Claude', 'ChatGPT', 'Gemini', 'Grok', 'Google', 'Twilio', 'Cloudflare', 'Vercel', 'Supabase', 'GitHub'])
     const more = button('6 more OpenRouter, Mistral, DeepSeek, Groq, Perplexity, Ollama')!
     act(() => more.click())
     expect(names().slice(0, 10)).toEqual(['Claude', 'ChatGPT', 'Gemini', 'Grok', 'OpenRouter', 'Mistral', 'DeepSeek', 'Groq', 'Perplexity', 'Ollama'])
     click('Show fewer')
-    expect(names()).toHaveLength(9)
+    expect(names()).toHaveLength(10)
   })
   it('says what each one is connected to, and never folds that away', () => {
     show({ google: { detail: 'jordan@example.com and 2 more' }, ollama: { detail: 'This computer', problem: { text: 'Ollama is not running.' } } })
@@ -76,6 +77,15 @@ describe('the connections page', () => {
     // The problem shows on the card and next to what it is for.
     expect(box.querySelector('#ollama')!.textContent).toContain('Ollama is not running.')
     expect([...box.querySelectorAll('section')].filter(s => s.querySelector('h3 [aria-label="Something needs you"]')).map(s => s.id)).toEqual(['ai'])
+  })
+  it('says that Twilio is connected before there is a number, with the number as the button', () => {
+    show({ phone: { state: 'started', detail: 'Connected to Robin Studio.', next: { label: 'Get a number', url: '/settings/phone' } }, google: { state: 'started', detail: 'Sign in to finish.' } })
+    const [phone, google] = ['phone', 'google'].map(id => box.querySelector(`#${id}`)!)
+    expect(phone.textContent).toMatch(/Connected.*Get a number/)
+    expect(phone.textContent).not.toContain('Continue')
+    expect([...phone.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([['Get a number', '/settings/phone']])
+    // Nobody has signed in there yet.
+    expect(google.textContent).toContain('Connect yours')
   })
   it('has one open at a time, and the address says which', () => {
     show()

@@ -69,7 +69,7 @@ export function FilterBuilder({ value, onChange, fields, addLabel = 'Add conditi
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               <Select value={c.op} onValueChange={op => setAt(i, { field: c.field, op: op as Operator, value: NO_VALUE_OPERATORS.includes(op as Operator) ? undefined : DAY_OPS.includes(op as Operator) === DAY_OPS.includes(c.op) ? c.value ?? startWith(op as Operator) : startWith(op as Operator) })}>
                 <SelectTrigger size="sm" className="min-w-32 flex-1"><SelectValue /></SelectTrigger>
-                <SelectContent>{ops.map(op => <SelectItem key={op} value={op}>{(field?.kind === 'select' && ONE_OF[op]) || OPERATOR_LABELS[op]}</SelectItem>)}</SelectContent>
+                <SelectContent>{ops.map(op => <SelectItem key={op} value={op}>{((field?.kind === 'select' || field?.kind === 'member') && ONE_OF[op]) || OPERATOR_LABELS[op]}</SelectItem>)}</SelectContent>
               </Select>
               {!NO_VALUE_OPERATORS.includes(c.op) && field && <div className={field.kind === 'time' ? 'w-full' : 'min-w-32 flex-1'}><ValueInput field={field} condition={c} onChange={v => setAt(i, { ...c, value: v })} /></div>}
             </div>
@@ -83,7 +83,7 @@ export function FilterBuilder({ value, onChange, fields, addLabel = 'Add conditi
   )
 }
 function ValueInput({ field, condition: c, onChange }: { field: FieldDef; condition: Condition; onChange: (v: unknown) => void }) {
-  if (field.kind === 'select' || field.kind === 'multiselect') return <MultiSelect aria-label={field.label} options={field.options ?? []} value={Array.isArray(c.value) ? c.value : []} onChange={onChange} className="h-8" />
+  if (field.kind === 'select' || field.kind === 'multiselect' || field.kind === 'member') return <MultiSelect aria-label={field.label} options={field.options ?? []} value={Array.isArray(c.value) ? c.value : []} onChange={onChange} className="h-8" />
   if (field.kind === 'date' && !DAY_OPS.includes(c.op)) return <DateTimePicker withTime={false} value={c.value as number | null} onChange={onChange} />
   if (field.kind === 'time') {
     const hours = { start: '', end: '', ...(c.value as object | undefined) }
@@ -114,4 +114,4 @@ export function FieldSelect({ fields, onSelect, children }: { fields: FieldDef[]
     </Popover>
   )
 }
-const GROUP_NAMES: Record<string, string> = { contact: 'Contact', company: 'Company', opportunity: 'Opportunity', appointment: 'Appointment', calendar: 'Calendar', message: 'Message', user: 'You', location: 'Your business', right_now: 'Date and time', custom_values: 'Custom values', steps: 'Earlier steps', call: 'Call', task: 'Task', note: 'Note', file: 'File', tag: 'Tag', conversation: 'Conversation', reply: 'Reply', move: 'Move', run: 'Run', step: 'Step', email: 'Email', emails: 'Emails before this', person: 'In the automation', ai: 'AI run', approval: 'Request', activity: 'Activity', date: 'Date' }
+export const GROUP_NAMES: Record<string, string> = { contact: 'Contact', company: 'Company', opportunity: 'Opportunity', appointment: 'Appointment', calendar: 'Calendar', message: 'Message', user: 'You', location: 'Your business', right_now: 'Date and time', custom_values: 'Custom values', steps: 'Earlier steps', call: 'Call', task: 'Task', note: 'Note', file: 'File', tag: 'Tag', conversation: 'Conversation', reply: 'Reply', move: 'Move', run: 'Run', step: 'Step', email: 'Email', emails: 'Emails before this', person: 'In the automation', ai: 'AI run', approval: 'Request', activity: 'Activity', date: 'Date', assigned: 'Assigned person', host: 'Person of the meeting', booking: 'Booking links', team: 'Team', result: 'Result' }

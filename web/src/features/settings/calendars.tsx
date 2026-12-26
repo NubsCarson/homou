@@ -4,6 +4,7 @@ import { CalendarX, ChevronDown, ChevronRight, Copy, Plus, Trash2, X } from 'luc
 import { useState, type FormEvent } from 'react'
 import type { DateRange } from 'react-day-picker'
 import { toast } from 'sonner'
+import { teamOfOne } from '@shared/booking'
 import type { Availability, Calendar, DayKey } from '@shared/types'
 import { useConfirm } from '@/components/app/confirm'
 import { MergeField } from '@/components/app/merge-field'
@@ -25,15 +26,17 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { bookingOf, CopyLink, NoLinkYet, useBookingPages } from '@/features/calendar/booking-links'
 import { useBookingRules } from '@/features/calendar/data'
-import { NeedNote } from '@/features/needs/line'
+import { TypeFaces, WithMore, withOnly, WithWhom } from '@/features/calendar/type-people'
+import { WherePicker } from '@/features/calendar/where'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { useAccount, useCalendars } from '@/lib/queries'
+import { useAccount, useCalendars, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { BookingPage, useWidget } from './booking-page'
-import { blurOnEnter, Heading, leaving, Line, Stack, useSave, type Rules } from './calendar-rows'
+import { blurOnEnter, leaving, Line, Stack, useSave, type Rules } from './calendar-rows'
 import { GoogleCalendars, GoogleForType } from './google-calendars'
+import { Group } from './group'
 
 const WEEK: { key: DayKey; short: string; label: string }[] = [
   { key: 'mon', short: 'Mon', label: 'Monday' }, { key: 'tue', short: 'Tue', label: 'Tuesday' }, { key: 'wed', short: 'Wed', label: 'Wednesday' }, { key: 'thu', short: 'Thu', label: 'Thursday' }, { key: 'fri', short: 'Fri', label: 'Friday' }, { key: 'sat', short: 'Sat', label: 'Saturday' }, { key: 'sun', short: 'Sun', label: 'Sunday' },
@@ -57,14 +60,14 @@ export function CalendarSettings() {
   const opened = types.find(t => t.id === openId)
   return (
     <div className="flex flex-col gap-8">
-      <section className="flex flex-col gap-3">
-        <Heading title="Appointment types" text="Each type has its own length, hours and rules, and its own color on the calendar." action={<Button size="sm" variant="outline" onClick={() => setAdding(true)}><Plus />Add type</Button>} />
+      <Group title="Appointment types" description="Each type has its own length, hours and rules, and its own color on the calendar." actions={<Button size="sm" variant="outline" onClick={() => setAdding(true)}><Plus />Add type</Button>}>
         <ul className="divide-y rounded-lg border">
           {types.map(t => (
             <li key={t.id} className="flex items-center hover:bg-accent/60">
               <button type="button" onClick={() => show(t.id)} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <span className="size-2.5 shrink-0 rounded-full" style={{ background: t.color }} />
                 <span className="min-w-0 flex-1"><span className={cn('block truncate font-medium', !t.active && 'text-muted-foreground')}>{t.name}</span><span className="block truncate text-[13px] text-muted-foreground">{t.durationMin} min, {hoursText(t.availability)}</span></span>
+                <TypeFaces type={t} />
                 {t.id === account.primaryCalendarId && <Badge variant="secondary">Default</Badge>}
                 {!t.active && <Badge variant="outline">Off</Badge>}
                 {!urlOf(t) && !waits(t) && <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
@@ -74,7 +77,7 @@ export function CalendarSettings() {
             </li>
           ))}
         </ul>
-      </section>
+      </Group>
       <GoogleCalendars />
       <DaysOff rules={rules} />
       {/* Boxes save when you leave them, and Escape closes the sheet without leaving the box. */}
@@ -84,6 +87,41 @@ export function CalendarSettings() {
         </SheetContent>
       </Sheet>
       <AddType open={adding} onOpenChange={setAdding} used={types.map(t => t.color)} onAdded={id => show(id)} />
+    </div>
+  )
+}
+
+/** The booking pages somebody has alone, for My profile. Everybody may have one, whatever else they may do here. */
+export function MyBookingPage() {
+  const me = useMe(), { data: types } = useCalendars(), { data: rules } = useBookingRules(), { data: account } = useAccount(), { urlOf, waits } = useBookingPages(), save = useSave()
+  const [openId, setOpenId] = useState<string | null>(null), [tab, setTab] = useState<'setup' | 'booking'>('setup')
+  useWidget()
+  const make = useMutation({
+    mutationFn: () => api.post<Calendar>('/calendars', { name: `Meeting with ${me!.name.split(' ')[0]}`, durationMin: 30, intervalMin: 30, color: me!.color, team: teamOfOne(me!.id), booking: { on: true } }),
+    onSuccess: t => { setTab('booking'); setOpenId(t.id) },
+  })
+  if (!me || !types || !rules || !account) return <Skeleton className="h-16" />
+  const mine = types.filter(t => withOnly(t, me.id)), opened = types.find(t => t.id === openId)
+  return (
+    <div id="booking-page" className="scroll-mt-28">
+      <p className="mb-1.5 text-[13px] font-medium">Your booking page</p>
+      {mine.length ? (
+        <ul className="divide-y rounded-lg border">
+          {mine.map(t => (
+            <li key={t.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2 pr-2 pl-3.5">
+              <span className="size-2.5 shrink-0 rounded-full" style={{ background: t.color }} />
+              <span className="min-w-40 flex-1"><span className="block truncate font-medium">{t.name}</span><span className="block truncate text-[13px] text-muted-foreground">{t.durationMin} min, {hoursText(t.availability)}{t.active ? '' : ', off'}</span></span>
+              <span className="ml-auto flex items-center gap-1">{urlOf(t) ? <CopyLink url={urlOf(t)!} variant="outline" size="sm">Copy link</CopyLink> : waits(t) ? <NoLinkYet label="Copy link" variant="outline" size="sm">Copy link</NoLinkYet> : t.active && <Button variant="outline" size="sm" onClick={() => void save.type(t.id, { booking: { on: true } })}>Turn on its page</Button>}
+              <Button variant="ghost" size="sm" onClick={() => { setTab('setup'); setOpenId(t.id) }}>Change</Button></span>
+            </li>
+          ))}
+        </ul>
+      ) : <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-dashed px-4 py-3"><p className="min-w-52 flex-1 text-[13px] text-pretty text-muted-foreground">A link of your own, where people pick a time that is open on your calendar.</p><Button variant="outline" size="sm" disabled={make.isPending} onClick={() => make.mutate()}><Plus />Make your page</Button></div>}
+      <Sheet open={!!opened} onOpenChange={open => { if (!open) { (document.activeElement as HTMLElement | null)?.blur(); setOpenId(null) } }}>
+        <SheetContent className={cn('w-full gap-0 overflow-y-auto outline-none sm:max-w-lg', tab === 'booking' && 'lg:max-w-4xl')} onOpenAutoFocus={e => e.preventDefault()}>
+          {opened && <TypeEditor key={opened.id} type={opened} rules={rules} isDefault={opened.id === account.primaryCalendarId} isOnly={types.length === 1} timezone={account.timezone} tab={tab} onTab={setTab} onClose={() => setOpenId(null)} />}
+        </SheetContent>
+      </Sheet>
     </div>
   )
 }
@@ -135,6 +173,8 @@ function TypeEditor({ type, rules, isDefault, isOnly, timezone, tab, onTab, onCl
   const [place, setPlace] = useState(type.locationValue ?? '')
   const [title, setTitle] = useState(type.titleTemplate)
   const [notes, setNotes] = useState(type.notesTemplate ?? '')
+  // A page of one's own is for everybody. What counts for every type is part of the setup.
+  const me = useMe(), setup = !me || me.rights.setup
   const setLimit = (n: number | null) => { const { [type.id]: _, ...others } = rules.dailyLimits; void save.rules({ dailyLimits: n ? { ...others, [type.id]: n } : others }) }
   const remove = useMutation({ mutationFn: () => api.del(`/calendars/${type.id}`), onSuccess: () => { onClose(); toast(`${type.name} deleted`) } })
   const askRemove = async () => { if (await confirm({ title: `Delete ${type.name}?`, description: 'Its past appointments are deleted too. To keep them, turn it off instead.', action: 'Delete', destructive: true })) remove.mutate() }
@@ -149,6 +189,7 @@ function TypeEditor({ type, rules, isDefault, isOnly, timezone, tab, onTab, onCl
         <div className="flex flex-col gap-4">
           <Stack label="Name">{id => <Input id={id} value={name} onChange={e => setName(e.target.value)} onKeyDown={blurOnEnter} onBlur={() => { if (!name.trim()) setName(type.name); else if (name.trim() !== type.name) set({ name: name.trim() }) }} />}</Stack>
           <Stack label="Color">{() => <Swatches value={type.color} onChange={color => set({ color })} />}</Stack>
+          <WithWhom type={type} onChange={set} />
         </div>
         <div className="flex flex-col divide-y rounded-lg border">
           <Line label="Length"><NumberBox label="Length" unit="minutes" min={5} max={1440} value={type.durationMin} onChange={n => { if (n) set({ durationMin: n }) }} /></Line>
@@ -156,27 +197,21 @@ function TypeEditor({ type, rules, isDefault, isOnly, timezone, tab, onTab, onCl
           <Line label="Free time after" text="Keeps this much open after each one."><Choice label="Free time after" value={type.bufferAfterMin} options={GAPS} onChange={bufferAfterMin => set({ bufferAfterMin })} /></Line>
           <Line label="Shortest notice" text="Nobody can book closer to the start than this."><Choice label="Shortest notice" value={type.minNoticeMin} options={NOTICE} onChange={minNoticeMin => set({ minNoticeMin })} /></Line>
           <Line label="How far ahead" text="The furthest day that can be booked."><NumberBox label="How far ahead" unit="days" min={1} max={365} value={type.maxDaysAhead} onChange={n => { if (n) set({ maxDaysAhead: n }) }} /></Line>
-          <Line label="Most per day" text="Leave blank for no limit."><NumberBox label="Most per day" unit="a day" min={1} max={100} value={rules.dailyLimits[type.id] ?? null} onChange={setLimit} placeholder="No limit" /></Line>
+          {setup && <Line label="Most per day" text="Leave blank for no limit."><NumberBox label="Most per day" unit="a day" min={1} max={100} value={rules.dailyLimits[type.id] ?? null} onChange={setLimit} placeholder="No limit" /></Line>}
         </div>
         <div className="flex flex-col gap-3">
-          <Stack label="Where it happens">{id => (
-            <Select value={type.locationType} onValueChange={v => set({ locationType: v as Calendar['locationType'] })}>
-              <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="google_meet">Google Meet</SelectItem><SelectItem value="phone">Phone call</SelectItem><SelectItem value="custom">An address or your own link</SelectItem></SelectContent>
-            </Select>
-          )}</Stack>
-          {type.locationType === 'custom' && <Input aria-label="Address or link" value={place} onChange={e => setPlace(e.target.value)} onKeyDown={blurOnEnter} onBlur={() => { if (place.trim() !== (type.locationValue ?? '')) set({ locationValue: place.trim() || null }) }} placeholder="Address or link" />}
-          {type.locationType === 'google_meet' && <NeedNote name="meet_links" />}
+          <Stack label="Where it happens">{id => <WherePicker id={id} options={['google_meet', 'phone', 'custom']} value={type.locationType} onChange={locationType => set({ locationType })} address={place} onAddress={setPlace} onKeyDown={blurOnEnter} onBlur={() => { if (place.trim() !== (type.locationValue ?? '')) set({ locationValue: place.trim() || null }) }} soon="Google makes a link for each appointment." />}</Stack>
         </div>
         <GoogleForType type={type} onChange={set} />
         <HoursEditor saved={type.availability} timezone={timezone} onSave={availability => set({ availability })} />
         <div className="flex flex-col divide-y rounded-lg border">
-          <Line label="Use by default" text={isDefault ? 'To change it, turn this on for another type.' : 'Chosen first when you book someone.'}><Switch aria-label="Use by default" checked={isDefault} disabled={isDefault || !type.active} onCheckedChange={() => void save.makeDefault(type.id)} /></Line>
+          {setup && <Line label="Use by default" text={isDefault ? 'To change it, turn this on for another type.' : 'Chosen first when you book someone.'}><Switch aria-label="Use by default" checked={isDefault} disabled={isDefault || !type.active} onCheckedChange={() => void save.makeDefault(type.id)} /></Line>}
           <Line label="Open for booking" text="When off, it offers no times. Existing appointments stay."><Switch aria-label="Open for booking" checked={type.active} onCheckedChange={active => set({ active })} /></Line>
         </div>
         <Collapsible className="flex flex-col gap-4">
           <CollapsibleTrigger asChild><Button variant="ghost" size="sm" className="group -ml-2.5 self-start text-muted-foreground"><ChevronDown className="-rotate-90 transition-transform group-data-[state=open]:rotate-0" />More options</Button></CollapsibleTrigger>
           <CollapsibleContent className="flex flex-col gap-4">
+            <WithMore type={type} onChange={set} />
             <div className="flex flex-col divide-y rounded-lg border">
               <Line label="Offer a time every" text="30 minutes gives 9:00, 9:30, 10:00."><NumberBox label="Offer a time every" unit="minutes" min={5} max={1440} value={type.intervalMin} onChange={n => { if (n) set({ intervalMin: n }) }} /></Line>
               <Line label="People per time" text="More than 1 lets a group share the same time."><NumberBox label="People per time" unit="people" min={1} max={100} value={type.perSlot} onChange={n => { if (n) set({ perSlot: n }) }} /></Line>
@@ -186,7 +221,7 @@ function TypeEditor({ type, rules, isDefault, isOnly, timezone, tab, onTab, onCl
             <Stack label="Notes added to new appointments">{id => <div onBlur={leaving(() => { if (notes !== (type.notesTemplate ?? '')) set({ notesTemplate: notes || null }) })}><MergeField id={id} rows={3} value={notes} onChange={setNotes} placeholder="Optional" /></div>}</Stack>
           </CollapsibleContent>
         </Collapsible>
-        {!isOnly && <Button variant="ghost" size="sm" className="-ml-2.5 self-start text-destructive hover:text-destructive" onClick={askRemove} disabled={remove.isPending}><Trash2 />Delete this type</Button>}
+        {!isOnly && (setup || me?.rights.delete) && <Button variant="ghost" size="sm" className="-ml-2.5 self-start text-destructive hover:text-destructive" onClick={askRemove} disabled={remove.isPending}><Trash2 />Delete this type</Button>}
       </div>}
     </>
   )
@@ -226,6 +261,7 @@ const hoursProblem = (ranges: Ranges) => {
   return inOrder.some((r, i) => i > 0 && r.start < inOrder[i - 1].end) ? 'These times overlap' : null
 }
 function HoursEditor({ saved, timezone, onSave }: { saved: Availability; timezone: string; onSave: (hours: Availability) => void }) {
+  const me = useMe()
   const [hours, setHours] = useState(saved)
   const commit = (next: Availability) => {
     setHours(next)
@@ -241,7 +277,7 @@ function HoursEditor({ saved, timezone, onSave }: { saved: Availability; timezon
   }
   return (
     <div className="flex flex-col gap-2">
-      <div><h3 className="font-medium">Weekly hours</h3><p className="text-[13px] text-muted-foreground">When this can be booked, in {timezone.split('/').at(-1)!.replaceAll('_', ' ')} time.</p></div>
+      <div><h3 className="font-medium">Weekly hours</h3><p className="text-[13px] text-muted-foreground">When this can be booked, in {timezone.split('/').at(-1)!.replaceAll('_', ' ')} time.{!me?.alone && me ? ' Inside these, the working hours of whoever it is with count.' : ''}</p></div>
       <div className="divide-y rounded-lg border">
         {WEEK.map(({ key, label, short }) => {
           const ranges = hours[key] ?? [], problem = hoursProblem(ranges)
@@ -312,8 +348,7 @@ function DaysOff({ rules }: { rules: Rules }) {
     if (await save.rules({ daysOff: before.filter(d => d !== off) })) toast('Day off removed', { description: offLabel(off), action: { label: 'Undo', onClick: () => void save.rules({ daysOff: before }) } })
   }
   return (
-    <section className="flex flex-col gap-3">
-      <Heading title="Days off" text="No times are offered on these days, for any type. You can still book someone yourself." action={(
+    <Group title="Days off" description="No times are offered on these days, for any type. You can still book someone yourself." actions={(
         <Dialog open={open} onOpenChange={o => { setOpen(o); if (o) { setRange(undefined); setLabel('') } }}>
           <DialogTrigger asChild><Button size="sm" variant="outline"><Plus />Add days off</Button></DialogTrigger>
           <DialogContent className="w-auto sm:max-w-none">
@@ -323,13 +358,15 @@ function DaysOff({ rules }: { rules: Rules }) {
             <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button><Button disabled={!range?.from} onClick={add}>Add days off</Button></DialogFooter>
           </DialogContent>
         </Dialog>
-      )} />
-      {coming.length || (showPast && past.length) ? (
-        <ul className="divide-y rounded-lg border">
-          {[...(showPast ? past : []), ...coming].map(d => <li key={`${d.from}${d.to}${d.label}`} className="flex items-center gap-3 py-2 pr-2 pl-4"><span className="min-w-0 flex-1 truncate"><span className="tabular-nums">{offLabel(d)}</span>{d.label && <span className="text-muted-foreground">, {d.label}</span>}</span><Button variant="ghost" size="icon-sm" aria-label={`Remove ${offLabel(d)}`} onClick={() => remove(d)}><X /></Button></li>)}
-        </ul>
-      ) : <p className="rounded-lg border border-dashed px-4 py-5 text-center text-muted-foreground">No days off coming up.</p>}
-      {past.length > 0 && <Button variant="ghost" size="sm" className="-ml-2.5 self-start text-muted-foreground" onClick={() => setShowPast(!showPast)}>{showPast ? 'Hide past days off' : `Show ${plural(past.length, 'past day off', 'past days off')}`}</Button>}
-    </section>
+      )}>
+      <div className="flex flex-col gap-3">
+        {coming.length || (showPast && past.length) ? (
+          <ul className="divide-y rounded-lg border">
+            {[...(showPast ? past : []), ...coming].map(d => <li key={`${d.from}${d.to}${d.label}`} className="flex items-center gap-3 py-2 pr-2 pl-4"><span className="min-w-0 flex-1 truncate"><span className="tabular-nums">{offLabel(d)}</span>{d.label && <span className="text-muted-foreground">, {d.label}</span>}</span><Button variant="ghost" size="icon-sm" aria-label={`Remove ${offLabel(d)}`} onClick={() => remove(d)}><X /></Button></li>)}
+          </ul>
+        ) : <p className="rounded-lg border border-dashed px-4 py-5 text-center text-muted-foreground">No days off coming up.</p>}
+        {past.length > 0 && <Button variant="ghost" size="sm" className="-ml-2.5 self-start text-muted-foreground" onClick={() => setShowPast(!showPast)}>{showPast ? 'Hide past days off' : `Show ${plural(past.length, 'past day off', 'past days off')}`}</Button>}
+      </div>
+    </Group>
   )
 }

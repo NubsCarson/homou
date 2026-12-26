@@ -176,7 +176,7 @@ describe('the sound', () => {
 
 /** The page is made by the build. */
 describe.skipIf(!fs.existsSync(path.join(root, 'dist/index.html')))('the page of a new copy', () => {
-  const page = async (at: string) => (await app.request(`http://localhost:4747${at}`, { headers: { host: 'localhost:4747' } })).text()
+  const page = async (at: string) => (await app.request(`http://localhost:4747${at}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })).text()
   beforeAll(() => seed())
   it('starts black at the front door only, until setup is over', async () => {
     expect(await page('/')).toContain('<html data-opening="first"')

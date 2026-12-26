@@ -7,6 +7,7 @@ import type { SettingsPatch, Workflow, WorkflowGraph, WorkflowSettings, Workflow
 import type { WorkflowSummary } from '../../shared/views.ts'
 import { durationMs, eachStep, emailFields, emailSteps, fromEmails, newStep, stepDef, threadOf, triggerDef, visible, wordingLetter, wordingsOf, withWordings, type ConfigField, type Problem } from '../../shared/workflows.ts'
 import { db, workflowPeople } from '../db/index.ts'
+import { asSeen } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { getAccount } from '../lib/settings.ts'
 import { automationStats } from '../services/automation-stats.ts'
@@ -46,7 +47,7 @@ const says = (problems: Problem[]) => problems.map(p => p.message).join('. ')
 // ---- In words ----
 
 const state = (w: WorkflowSummary) => [
-  w.status === 'draft' ? (w.versionId ? 'off' : 'a draft') : w.status === 'paused' ? `paused${w.pausedReason ? `: ${w.pausedReason}` : ''}` : w.practice ? 'on in practice, nothing leaves this computer' : w.finishedAt ? 'on, and everyone is through' : 'on',
+  w.status === 'draft' ? (w.versionId ? 'off' : 'a draft') : w.status === 'paused' ? `paused${w.pausedReason ? `: ${w.pausedReason}` : ''}` : w.practice ? 'on in practice, nothing is really sent' : w.finishedAt ? 'on, and everyone is through' : 'on',
   w.hasUnpublishedChanges && 'with changes that are not live yet',
 ].filter(Boolean).join(', ')
 const starts = (w: Workflow, list = !!w.settings.sending) => [...(list ? ['A list of people'] : []), ...w.draft.triggers.map(t => triggerDef(t.type)?.label ?? t.type)].join(', ') || 'People added by hand'
@@ -98,7 +99,7 @@ const settingsSaid = (patch: SettingsPatch) => [...flat(patch).flatMap(([k, v]) 
 /** Only what applies: no mailboxes without an email, no hours for a list. */
 function settingsText({ settings: s, draft }: Pick<Workflow, 'settings' | 'draft'>) {
   const mails = emailSteps(draft).length > 0, { email, sending, window, ...own } = s as WorkflowSettings, boxes = boxesOf(email, listMailboxes())
-  const plain: SettingsPatch = { ...own, ...(!sending && window && { window }), ...(mails && { email: { ...email, ...(boxes.length < 2 && { shares: undefined }), ...(email?.mailboxTags?.length && !email.mailboxes?.length && { mailboxes: undefined }) } }), ...(sending && { sending }) }
+  const plain: SettingsPatch = { ...own, ...(!sending && { window: window ?? null }), ...(mails && { email: { ...email, ...(boxes.length < 2 && { shares: undefined }), ...(email?.mailboxTags?.length && !email.mailboxes?.length && { mailboxes: undefined }) } }), ...(sending && { sending }) }
   return `${settingsSaid(plain).filter(x => !/^no |^the general|^the gap|of its own/.test(x)).join('; ')}.`
 }
 
@@ -248,7 +249,7 @@ add({
 
 // Mailboxes by address, because that is how the owner talks about them.
 const settingsInput = settingsPatchInput.extend({ email: settingsPatchInput.shape.email.unwrap().extend({ mailboxes: z.array(z.string().max(320)).max(200).optional(), shares: z.record(z.string().max(320), z.number()).nullable().optional() }).optional() })
-briefs.set(settingsInput, `Only what changes. {"stopOnResponse":true,"allowReentry":false,"window":{"days":["mon"],"start":"09:00","end":"17:00"} or null (when texts and emails may reach people who are not from a list),
+briefs.set(settingsInput, `Only what changes. {"stopOnResponse":true,"allowReentry":false,"window":{"days":["mon"],"start":"09:00","end":"17:00"} or null (when texts and emails may reach people who are not from a list. A new one starts with 08:00 to 20:00 every day, null is at any hour),
 "email":{"mailboxes":["a@example.com"],"mailboxTags":[],"shares":{"a@example.com":60,"b@example.com":40} (whole percents of exactly the chosen mailboxes, adding up to 100) or null (they take turns),"trackOpens":true,"trackClicks":true,"textOnly":"off|first|all" (plain text lands in the inbox more often and cannot count opens),"cc":[],"bcc":[],"optOut":"line|link|none","optOutText":"","optOutHeader":true,"autoPick":"replies|opens|clicks" or null},
 "sending":{"windows":[{"days":["mon"],"start":"09:00","end":"17:00"}],"timezone":"America/New_York","startDate":"2026-03-04" or null,"endDate":null,"dailyLimit":100,"newPerDay":20 or null,"followUpsFirst":true,"gapMin":10 or null,"gapRandom":5 or null,"perCompanyDay":2 (0: no limit) or null,"stopOnAutoReply":false,"stopForCompany":true,"pauseOnBounces":true,"bounceLimit":5 or null,"onInterested":{"pipelineId":"","stageId":""} or null,"includeCustomers":false,"includeBusy":false,"sharedAddresses":false} (only for people who were added, null means everything goes out right away)}`)
 type GivenSettings = z.infer<typeof settingsInput>
@@ -307,14 +308,14 @@ add({
 const crowdIn = { ...who, tag: z.string().max(200).optional().describe('Everyone with this tag') }
 type Crowd = z.infer<z.ZodObject<typeof crowdIn>>
 /** Everyone who was named, in any of these ways, and how to say who that is. Cold leads with the tag count too: whoever tagged them wants to write to them. */
-function named({ contactIds, tag, list, filters }: Crowd) {
+const named = ({ contactIds, tag, list, filters }: Crowd) => asSeen(() => {
   if (filters?.conditions.length && (contactIds?.length || tag || list)) throw new AppError('Give filters alone. A tag can be one of them, as contact.tag_ids')
   const count = (ids: string[]) => ids.length.toLocaleString('en-US'), names = (ids: string[]) => (ids.length > 3 ? [many(ids.length)] : ids.map(i => findContact(i)!.name)), byId = contactIds?.length ? people({ contactIds }) : [], byFilter = filters?.conditions.length ? people({ filters }) : []
   const tagged = tag ? listContacts({ cold: 'last', limit: 0, filters: { match: 'all', conditions: [{ field: 'contact.tag_ids', op: 'includes_any', value: [pick(listTags(), tag, 'tag').id] }] } }).ids : [], listed = list ? people({ list }) : []
   const ids = [...new Set([...byId, ...tagged, ...listed, ...byFilter])]
   if (!ids.length) throw new AppError(contactIds?.length || tag || list || filters?.conditions.length ? 'Nobody fits that' : 'Say who to add: contactIds, a tag, a list or filters')
   return { ids, said: new Intl.ListFormat('en-US').format([...names(byId), ...(tag ? [`everyone tagged "${tag}" (${count(tagged)})`] : []), ...(list ? [`everyone on "${list}" (${count(listed)})`] : []), ...names(byFilter)]) }
-}
+})
 own({
   name: 'add_people_to_workflow', label: 'Add many people to an automation', group, risk: 'outbound', description: 'Puts many contacts into an automation or email campaign, by id, tag, saved list or filters. When it is off or paused, they start once it is on. Says who was left out and why.',
   input: z.object({

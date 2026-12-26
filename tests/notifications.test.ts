@@ -85,6 +85,6 @@ it('survives a night of answers', async () => {
   for (const p of people) receiveMessage({ channel: 'email', from: p.email!, body: 'Hi', provider: 'gmail', providerId: `night-${p.id}` })
   await eventsSettled()
   expect(bell()).toEqual([['12 people wrote to you', '/conversations?view=unread']])
-  const list = await (await app.request('http://localhost:4747/api/notifications', { headers: { host: 'localhost:4747' } })).json() as unknown[]
+  const list = await (await app.request('http://localhost:4747/api/notifications', { headers: { host: 'localhost:4747' } }, { door: 'home' })).json() as unknown[]
   expect(list).toHaveLength(1)
 })

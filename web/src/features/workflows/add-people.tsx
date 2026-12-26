@@ -289,6 +289,7 @@ function Outcome({ result: r, workflow: w, onClose }: { result: Added; workflow:
   return (
     <>
       <DialogHeader><DialogTitle className="flex items-center gap-2">{r.added > 0 && <CircleCheck className="size-5 text-success" />}{r.added ? `${people(r.added)} added` : 'Nobody was added'}{r.added > 0 && left > 0 && <span className="font-normal text-muted-foreground">{left.toLocaleString()} left out</span>}</DialogTitle><DialogDescription>{r.added ? (r.when ? `They start ${r.when}.` : state === 'on' ? (r.spread || w.settings.sending ? 'They start little by little, and their emails go out in turn.' : 'They are on their way.') : state === 'paused' ? 'They start when you carry on.' : 'They start when you turn it on.') : 'Everyone in there was left out. This is why.'}</DialogDescription></DialogHeader>
+      {!!r.back && <p className="text-[13px] text-pretty text-muted-foreground">{r.back === 1 ? 'One of them was deleted and is back' : `${r.back.toLocaleString()} of them were deleted and are back`} with everything there was.</p>}
       {left > 0 && <ul className="max-h-60 divide-y overflow-y-auto rounded-lg border">{r.skipped.map(s => <li key={s.reason} className="flex items-baseline gap-3 px-3 py-2 text-[13px]"><span className="min-w-0 flex-1 text-pretty">{s.reason}</span><span className="text-muted-foreground tabular-nums">{s.count.toLocaleString()}</span></li>)}</ul>}
       <DialogFooter><Button onClick={onClose}>Done</Button></DialogFooter>
     </>

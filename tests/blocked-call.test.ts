@@ -16,7 +16,7 @@ vi.mock('../web/src/features/phone/use-line', () => ({ useLine: () => ({ online:
 it('stays on the screen and says why when Twilio ends a call at once, and goes away when you hang up yourself', async () => {
   let blocked: string | null = 'It has not verified who you are.'
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} } })
-  vi.stubGlobal('fetch', async (url: string) => new Response(JSON.stringify(url === '/api/connections' ? { phone: { connected: true }, google: {} } : url === '/api/phone/dial' ? { phone: '+14155550123', contactId: 'c', name: 'Maya Chen', connected: true, practice: false, from: null } : url === '/api/phone/blocked' ? { why: blocked } : []), { status: 200 }))
+  vi.stubGlobal('fetch', async (url: string) => new Response(JSON.stringify(url === '/api/me' ? { id: 'owner', alone: true, team: [], rights: { calls: true } } : url === '/api/connections' ? { phone: { connected: true }, google: {} } : url === '/api/phone/dial' ? { phone: '+14155550123', contactId: 'c', name: 'Maya Chen', connected: true, practice: false, from: null } : url === '/api/phone/blocked' ? { why: blocked } : []), { status: 200 }))
   const box = document.body.appendChild(document.createElement('div')), root = createRoot(box), pass = () => act(() => new Promise(r => setTimeout(r, 30)))
   let phone!: ReturnType<typeof usePhone>
   const Page = () => { phone = usePhone(); return null }

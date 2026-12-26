@@ -1,10 +1,10 @@
-import type { BookingDoc, BookingField, PublicCalendar } from '../shared/booking.ts'
+import { CALL, MEET, whereOf, type BookingDoc, type BookingField, type PublicCalendar } from '../shared/booking.ts'
 import type { ConsentTexts } from '../shared/widget.ts'
 import { escape, ICON } from './store.ts'
 import type { Links } from './widget-page.ts'
 
 /** An appointment as the person who booked it sees it. `waiting`: the owner still has to say yes. `again`: where to book another one. */
-export type BookedView = { token: string; startAt: number; endAt: number; waiting: boolean; state: 'on' | 'cancelled' | 'over'; place: string; canMove: boolean; canCancel: boolean; url: string; again: string | null }
+export type BookedView = { token: string; startAt: number; endAt: number; waiting: boolean; state: 'on' | 'cancelled' | 'over'; place: string; canMove: boolean; canCancel: boolean; url: string; again: string | null; /** The name of the teammate, when guests may choose. */ with?: string }
 /** Open start times that are known up to `until`. */
 export type Times = { slots: number[]; from: number; until: number }
 export type PageData = {
@@ -24,6 +24,8 @@ export type PageData = {
   confirms: BookingDoc['confirms']
   timezone: string
   times: Times | null
+  /** The teammates a guest may choose from. Left out when it is not theirs to choose. */
+  people?: { id: string; name: string }[]
   ticket?: string
   guest?: { name: string; email: string }
   /** The part of a personal link that says who it is for. */
@@ -34,6 +36,8 @@ export type PageData = {
   /** Where a preview starts. */
   show?: 'pick' | 'form' | 'done'
 }
+
+export const peopleToChoose = (cal: PublicCalendar): PageData['people'] => (cal.team?.guestPicks && cal.team.people.length > 1 ? cal.team.people.map(({ id, name = '' }) => ({ id, name })) : undefined)
 
 const CSS = `
 :root{color-scheme:light;--bg:#f6f6f7;--card:#fff;--line:#e4e4e7;--text:#18181b;--soft:#63636e;--ink:#18181b;--on-ink:#fff;--tint:#f1f1f4;--tint2:#e4e4e9;--ring:#3b82f6;--blue:#1d4ed8;--red:#c81e1e;--red-tint:#fef2f2;--green:#15803d;--green-tint:#ecfdf3}
@@ -163,7 +167,7 @@ function client() {
   // ---- State ----
   let booking = D.booking ?? null, ticket = D.ticket, id = crypto.randomUUID()
   let known = new Set(D.times?.slots), until = D.times?.until ?? Date.now(), loading: Promise<void> | null = null, broken = false
-  let byDay = new Map<string, number[]>(), day = '', month = '', chosen = 0, note = ''
+  let byDay = new Map<string, number[]>(), day = '', month = '', chosen = 0, note = '', who = ''
   const typed: Record<string, string | boolean> = { name: D.guest?.name ?? '', email: D.guest?.email ?? '' }
 
   const send = async (path: string, body?: unknown) => {
@@ -184,9 +188,18 @@ function client() {
   function ensure(to: number) {
     if (until >= to || until === NEVER || broken || D.mode === 'preview') return
     if (loading) return void loading.then(() => ensure(to))
-    loading = send(`/times?from=${until}&to=${Math.max(to, until + DAY)}`).then(t => { if (t.slots) { learn(t); ticket = t.ticket ?? ticket } else { broken = true; note = t.error } }, () => { broken = true; note = 'No connection. Check your internet and try again.' })
+    const asked = who
+    loading = send(`/times?from=${until}&to=${Math.max(to, until + DAY)}${who && `&with=${who}`}`).then(t => { if (asked !== who) return; if (t.slots) { learn(t); ticket = t.ticket ?? ticket } else { broken = true; note = t.error } }, () => { broken = true; note = 'No connection. Check your internet and try again.' })
       .then(() => { loading = null; if (picking) draw() })
   }
+
+  // ---- Who it is with ----
+  const withBox = document.getElementById('with') as HTMLSelectElement | null
+  withBox?.addEventListener('change', () => {
+    who = withBox.value
+    if (D.mode === 'preview') return
+    known = new Set(); until = Date.now(); chosen = 0; sort(); pick()
+  })
 
   // ---- Choosing a day and a time ----
   /** `browsed`: they went to another month themselves. Until then it opens where the first time is. */
@@ -267,15 +280,16 @@ function client() {
   // ---- The rest of the way ----
   const range = (from: number, to: number) => `${time(from)} to ${time(to)}`
   const isLink = (s: string) => /^https?:\/\//i.test(s)
-  function where(place: string) {
-    if (isLink(place)) return h('a', { href: place, target: '_blank', rel: 'noreferrer' }, /^https:\/\/meet\.google\.com\//.test(place) ? 'Join Google Meet' : place)
-    return place || (D.place === 'google_meet' ? 'Google Meet' : D.place === 'phone' ? 'Phone call' : '')
+  /** A link to join is only for one that is on, and not while it is being moved or cancelled. */
+  function where(place: string, open: boolean) {
+    if (!isLink(place)) return place
+    const meet = /^https:\/\/meet\.google\.com\//i.test(place)
+    return open ? h('a', { href: place, target: '_blank', rel: 'noreferrer' }, meet ? 'Join Google Meet' : place) : meet ? 'Google Meet' : ''
   }
-  function facts(at: { startAt: number; endAt: number; place: string }, was?: { startAt: number }, open = false) {
-    // A link to join is only for one that is on, and not while it is being moved or cancelled.
-    const place = where(open || !isLink(at.place) ? at.place : ''), row = (name: string, ...what: Kid[]) => h('div', {}, h('dt', {}, name), h('dd', {}, ...what))
+  function facts(at: { startAt: number; endAt: number; place: string; with?: string }, was?: { startAt: number }, open = false) {
+    const place = where(at.place, open), row = (name: string, ...what: Kid[]) => h('div', {}, h('dt', {}, name), h('dd', {}, ...what))
     return h('dl', { class: 'what' }, row('What', D.business ? `${D.name} with ${D.business}` : D.name),
-      row('When', was ? h('s', {}, `${shortDay(was.startAt)}, ${time(was.startAt)}`) : null, was ? h('br') : null, longDay(at.startAt), h('br'), `${range(at.startAt, at.endAt)}, ${zoneWords(at.startAt)}`), place ? row('Where', place) : null)
+      row('When', was ? h('s', {}, `${shortDay(was.startAt)}, ${time(was.startAt)}`) : null, was ? h('br') : null, longDay(at.startAt), h('br'), `${range(at.startAt, at.endAt)}, ${zoneWords(at.startAt)}`), at.with ? row('With', at.with) : null, place ? row('Where', place) : null)
   }
   /** One step after choosing. `again` draws it afresh when the timezone changes. */
   let redraw = () => {}
@@ -334,9 +348,10 @@ function client() {
     const trap = h('input', { type: 'text', name: 'extra', tabindex: -1, autocomplete: 'off' })
     const complain = (errors: Record<string, string>) => { for (const q of questions) mark(q.id, errors[q.id]); (step.querySelector('[aria-invalid=true]') as HTMLElement | null)?.focus() }
     const submit = async (again = 0): Promise<void> => {
-      const r = await send('', { id, startAt: chosen, timezone: zone, name: typed.name, email: typed.email, answers: Object.fromEntries(D.fields.map(f => [f.id, typed[f.id]])), c: D.c, ticket, extra: trap.value, ...(C && { ...ticks, said: JSON.stringify([C.texts, C.links]), seal: C.seal }) })
+      const r = await send('', { id, startAt: chosen, timezone: zone, name: typed.name, email: typed.email, answers: Object.fromEntries(D.fields.map(f => [f.id, typed[f.id]])), c: D.c, ticket, with: who || undefined, extra: trap.value, ...(C && { ...ticks, said: JSON.stringify([C.texts, C.links]), seal: C.seal }) })
       if (r.ok) {
         booking = r.booking as BookedView
+        withBox?.closest('li')?.remove()
         history.replaceState(null, '', `/m/${booking.token}`)
         D.api = `/m/${booking.token}`; until = Date.now(); known = new Set()
         done('booked')
@@ -361,7 +376,7 @@ function client() {
         D.confirms && D.autoConfirm ? h('p', { class: 'lead' }, REPLY[D.confirms]) : !D.autoConfirm ? h('p', { class: 'lead' }, `It is on once we say yes.${D.confirms ? ' You hear from us by email.' : ''}`) : null, h('div', { class: 'row' }, button))])
     if (!typed.name) document.getElementById('f-name')!.focus({ preventScroll: true })
   }
-  const sample = (): BookedView => ({ token: '', startAt: chosen || Date.now() + DAY, endAt: (chosen || Date.now() + DAY) + D.minutes * 60_000, waiting: !D.autoConfirm, state: 'on', place: D.placeText, canMove: false, canCancel: false, url: '', again: null })
+  const sample = (): BookedView => ({ token: '', startAt: chosen || Date.now() + DAY, endAt: (chosen || Date.now() + DAY) + D.minutes * 60_000, waiting: !D.autoConfirm, state: 'on', place: D.place === 'google_meet' ? 'Google Meet' : D.place === 'phone' ? 'Phone call' : D.placeText, canMove: false, canCancel: false, url: '', again: null })
 
   function calendars(b: BookedView) {
     const at = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d+/g, ''), title = D.business ? `${D.name} with ${D.business}` : D.name
@@ -435,7 +450,7 @@ function client() {
 }
 
 const icon = (paths: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`
-const CLOCK = icon('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>'), GLOBE = icon('<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>'), DOWN = icon('<path d="m6 9 6 6 6-6"/>')
+const CLOCK = icon('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>'), PERSON = icon('<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'), GLOBE = icon('<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>'), DOWN = icon('<path d="m6 9 6 6 6-6"/>')
 const PLACES = {
   google_meet: icon('<path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/>'),
   phone: icon('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2"/>'),
@@ -445,14 +460,16 @@ const lengthWords = (min: number) => (min < 60 ? `${min} minutes` : min % 60 ? `
 
 /** The whole page in one file: nothing else is loaded, so it is there at once. */
 export function bookingHtml(d: PageData, nonce: string): string {
-  const title = d.business ? `${d.name} with ${d.business}` : d.name, place = d.place === 'google_meet' ? 'Google Meet' : d.place === 'phone' ? 'Phone call' : d.placeText
-  const shown = /^https?:\/\//i.test(place) ? 'Online' : place
+  const title = d.business ? `${d.name} with ${d.business}` : d.name
+  // One that is booked can be somewhere else than its type says.
+  const { kind, text } = d.booking ? { kind: whereOf(d.booking.place), text: d.booking.place } : { kind: d.place, text: d.placeText }
+  const shown = kind === 'google_meet' ? MEET : kind === 'phone' ? CALL : /^https?:\/\//i.test(text) ? 'Online' : text
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title>
 <meta name="robots" content="noindex"><meta property="og:title" content="${escape(title)}"><meta property="og:description" content="${escape(`${lengthWords(d.minutes)}${shown ? `, ${shown}` : ''}. Pick a time that suits you.`)}">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme:light)"><meta name="theme-color" content="#161618" media="(prefers-color-scheme:dark)">
 ${ICON}<style nonce="${nonce}">${CSS}</style></head>
 <body><main class="card"><section class="about"><div>${d.business ? `<p class="from">${escape(d.business)}</p>` : ''}<h1>${escape(d.name)}</h1></div>
-<ul class="facts"><li>${CLOCK}<span>${lengthWords(d.minutes)}</span></li>${shown ? `<li>${PLACES[d.place]}<span>${escape(shown)}</span></li>` : ''}<li>${GLOBE}<label class="zone"><span class="sr">Your timezone</span><select id="zone"></select>${DOWN}</label></li></ul>
+<ul class="facts"><li>${CLOCK}<span>${lengthWords(d.minutes)}</span></li>${shown && kind !== 'none' ? `<li>${PLACES[kind]}<span>${escape(shown)}</span></li>` : ''}${d.people && d.mode !== 'manage' ? `<li>${PERSON}<label class="zone"><span class="sr">Who it is with</span><select id="with"><option value="">Whoever is free</option>${d.people.map(p => `<option value="${escape(p.id)}">${escape(p.name)}</option>`).join('')}</select>${DOWN}</label></li>` : ''}<li>${GLOBE}<label class="zone"><span class="sr">Your timezone</span><select id="zone"></select>${DOWN}</label></li></ul>
 ${d.description ? `<p class="words">${escape(d.description)}</p>` : ''}</section>
 <section id="step" aria-label="Book a time"><noscript><p class="side">Turn on JavaScript in your browser to see the open times.</p></noscript></section></main>${d.consent ? `<footer>${escape(d.consent.legal)} · <a href="${escape(d.consent.links.privacy)}" target="_blank" rel="noopener">Privacy policy</a> · <a href="${escape(d.consent.links.terms)}" target="_blank" rel="noopener">Terms</a></footer>` : ''}
 <p id="say" class="sr" role="status"></p><script type="application/json" id="data">${JSON.stringify(d).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, ' ')}</script><script nonce="${nonce}">(${client.toString()})()</script></body></html>`

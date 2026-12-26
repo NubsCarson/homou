@@ -9,7 +9,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ReportCard, Stat, Stats, TimeBars } from '@/features/reports/parts'
 import { buckets, perBucket } from '@/features/reports/range'
 import { NeedNote } from '@/features/needs/line'
-import { useNeed } from '@/features/needs/use-need'
 import { agentWrites } from '@/features/workflows/data'
 import { ago, plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -79,7 +78,7 @@ const MOST = 3
 function Feed({ agent, report, onRun }: { agent: AgentView; report: AgentReport | undefined; onRun: (id: string) => void }) {
   const { data: pending } = useApprovals('pending'), { data: runs } = useAgentRuns(agent.id), flip = useFlip()
   const [filter, setFilter] = useState('all'), [all, setAll] = useState(false)
-  const waiting = pending?.filter(a => a.agentId === agent.id) ?? [], left = report?.needsYou ?? [], off = agent.trigger.type !== 'manual' && !agent.enabled, noAi = useNeed('agents').missing, { missed } = agent
+  const waiting = pending?.filter(a => a.agentId === agent.id) ?? [], left = report?.needsYou ?? [], off = agent.trigger.type !== 'manual' && !agent.enabled, noAi = agent.waits, { missed } = agent
   const { fits, none } = FILTERS.find(f => f.value === filter)!
   return (
     <section aria-label="Activity" className="@container min-w-0 rounded-lg border">
@@ -91,7 +90,7 @@ function Feed({ agent, report, onRun }: { agent: AgentView; report: AgentReport 
           <Button size="sm" onClick={() => void flip(agent, true)}>Turn on</Button>
         </div>
       )}
-      {!off && <NeedNote name="agents" className="rounded-none border-t px-4" />}
+      {!off && noAi && (agent.why ? <p className="border-t bg-muted px-4 py-3 text-[13px] text-pretty">{agent.why}</p> : <NeedNote name="agents" className="rounded-none border-t px-4" />)}
       {missed.length > 0 && (
         <div className="flex items-start gap-3 border-t bg-warning/8 px-4 py-3">
           <History className="mt-0.5 size-4 shrink-0 text-warning" />

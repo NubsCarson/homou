@@ -9,21 +9,21 @@ import * as schema from '../db/schema.ts'
  * itself the next time the CRM starts (convert.ts). A table that is gone stays on the lists below, because older versions still had it.
  */
 
-/** Stay on this computer. Google's calendars and what was read from pages and files are looked up again on each one. */
-export const LOCAL_TABLES = ['sync_log', 'sync_state', 'sync_files', 'knowledge_chunks', 'google_events', 'google_calendars']
+/** Stay on this computer. Google's calendars and what was read from pages and files are looked up again on each one. Whoever can read the Supabase project must not get a way to sign in. */
+export const LOCAL_TABLES = ['sync_log', 'sync_state', 'sync_files', 'knowledge_chunks', 'google_events', 'google_calendars', 'member_logins', 'sessions', 'links', 'sign_in_steps', 'sign_in_tries', 'audit', 'assign_log']
 /** How far reading a source got here says nothing about another computer. */
 export const LOCAL_COLUMNS: Record<string, string[]> = { knowledge: ['status', 'error', 'item_count', 'synced_at', 'updated_at'] }
 /**
  * Settings that belong to one computer: how far it read Google, Twilio and Cloudflare, and what it watches. Written as SQLite globs.
  * Anything saved with setSecret stays here in any case.
  */
-export const LOCAL_SETTINGS = ['google', 'google:*', 'google_*', 'phone', 'phone_sync', 'phone_texting', 'phone_pictures', 'registration', 'cloud', 'cloud_*', 'github', 'github_*', 'ai_companies', 'ai_plan_*', 'ai_host', 'knowledge_seen:*', 'supabase', 'supabase_*', '*downloads*', 'first_run']
+export const LOCAL_SETTINGS = ['google', 'google:*', 'google_*', 'phone', 'phone_sync', 'phone_texting', 'phone_pictures', 'registration', 'cloud', 'cloud_*', 'github', 'github_*', 'ai_companies', 'ai_plan_*', 'ai_host', 'knowledge_seen:*', 'supabase', 'supabase_*', '*downloads*', 'first_run', 'team_address', 'held_*']
 /** Parts of a setting that say how this computer is connected. The rest of it is shared. */
 export const LOCAL_FIELDS: Record<string, string[]> = { ai: ['mode', 'keyHint', 'problem'] }
 /** Two of these under the same name are different things, so the second one gets another name. Anything else made twice becomes one. */
 export const RENAMED: Record<string, string> = { calendars: 'slug' }
 /** Changes all the time and says little by itself, so a version that lost is not kept. */
-const QUIET = ['conversations', 'notifications', 'waiting_events', 'sync_conflicts']
+const QUIET = ['conversations', 'conversation_marks', 'notifications', 'turns', 'waiting_events', 'sync_conflicts']
 
 export type Kind = 'text' | 'int' | 'real' | 'bool' | 'json'
 export type Column = { name: string; type: Kind; notNull: boolean; default?: unknown; auto?: 'uuid' | 'now'; ms?: boolean }
@@ -160,6 +160,9 @@ const TOPICS: Record<string, string[]> = {
   custom_fields: ['fields', 'contacts', 'companies', 'opportunities'], custom_values: ['values'], pipelines: ['pipelines', 'opportunities'], stages: ['pipelines', 'opportunities'], opportunities: ['opportunities', 'contacts', 'companies'],
   conversations: ['conversations', 'contacts'], messages: ['messages', 'conversations'], calls: ['messages', 'calls'], files: ['files', 'messages'], calendars: ['calendars', 'appointments'], smart_lists: ['lists'],
   workflow_versions: ['workflows'], workflow_runs: ['workflow-runs', 'workflows'], workflow_logs: ['workflow-runs'], agents: ['agents'], ai_runs: ['ai-runs', 'agents'], ai_threads: ['ai-runs'],
+  // Everything that shows people, companies or deals: what is deleted disappears there, and what is brought back is there again.
+  trash: ['trash', 'contacts', 'companies', 'opportunities', 'conversations', 'messages', 'calls', 'notes', 'files', 'tasks', 'appointments', 'activities', 'tags', 'workflows', 'workflow-runs', 'agents', 'approvals', 'ai-runs', 'notifications'], silenced: [],
+  members: ['team', 'me'], contact_followers: ['contacts'], conversation_marks: ['conversations'], numbers: ['phone', 'team'], turns: [],
   workflow_people: ['workflows'], email_sends: ['emails', 'workflows'], email_events: ['emails', 'workflows'], blocklist: ['workflows'], sync_conflicts: ['supabase'], waiting_events: [], forgotten: [],
 }
 export const topicsOf = (table: string) => TOPICS[table] ?? [table]

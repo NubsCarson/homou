@@ -10,7 +10,7 @@ const layoutFor = (width: number) => (width >= 820 ? 12 : 2)
 const spanOf = (w: Widget, columns: number, width: number) => (columns === 12 ? w.w : w.w > 6 || (width < 560 && w.type !== 'number') ? 2 : 1)
 const LEAST = { number: [2, 2], text: [2, 1] } as Record<string, [number, number]>
 
-export function WidgetGrid({ widgets: saved, data, currency, onChange, actionsFor }: { widgets: Widget[]; data: Record<string, WidgetData> | undefined; currency: string; onChange: (widgets: Widget[]) => void; actionsFor: (w: Widget) => React.ComponentProps<typeof WidgetCard>['actions'] }) {
+export function WidgetGrid({ widgets: saved, data, currency, locked, onChange, actionsFor }: { widgets: Widget[]; /** Somebody else's to change. */ locked?: boolean; data: Record<string, WidgetData> | undefined; currency: string; onChange: (widgets: Widget[]) => void; actionsFor: (w: Widget) => React.ComponentProps<typeof WidgetCard>['actions'] }) {
   const box = useRef<HTMLDivElement>(null), [width, setWidth] = useState(1000)
   useLayoutEffect(() => { const el = box.current!, observer = new ResizeObserver(() => setWidth(el.clientWidth)); setWidth(el.clientWidth); observer.observe(el); return () => observer.disconnect() }, [])
   const columns = layoutFor(width), cell = (width + GAP) / columns
@@ -40,7 +40,7 @@ export function WidgetGrid({ widgets: saved, data, currency, onChange, actionsFo
       onDragCancel={stop} onDragEnd={() => { if (draft && draft.some((w, i) => w !== saved[i])) onChange(draft); stop() }}>
       <div ref={box} data-widget-grid className="grid grid-flow-row-dense" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridAutoRows: UNIT - GAP, gap: GAP }}>
         <SortableContext items={widgets.map(w => w.id)} strategy={() => null}>
-          {widgets.map(w => <WidgetCard key={w.id} widget={w} data={data?.[w.id]} currency={currency} columns={columns} resizing={sizing === w.id} actions={actionsFor(w)} style={{ gridColumn: `span ${spanOf(w, columns, width)}`, gridRow: `span ${w.h}` }} />)}
+          {widgets.map(w => <WidgetCard key={w.id} widget={w} data={data?.[w.id]} currency={currency} columns={columns} resizing={sizing === w.id} locked={locked} actions={actionsFor(w)} style={{ gridColumn: `span ${spanOf(w, columns, width)}`, gridRow: `span ${w.h}` }} />)}
         </SortableContext>
       </div>
       <DragOverlay dropAnimation={null}>{moving && <Ghost>{moving.title || 'Text'}</Ghost>}</DragOverlay>

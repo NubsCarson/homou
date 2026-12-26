@@ -30,5 +30,6 @@ All of them were downloaded on 2026-12-24 from the company itself, without chang
 | `sales-navigator.svg` | The app icon on linkedin.com/sales |
 | `supabase.svg` | The icon in the brand assets at supabase.com/brand-assets |
 | `twilio.svg` | The mark in the header of twilio.com |
+| `vercel.svg` | The black symbol from vercel.com/geist/brands, a plain triangle, drawn here in the same proportions |
 
-The black ones (A-Leads, GitHub, Grok, Lusha, Ollama, OpenAI, OpenRouter and Perplexity) are shown in white on a dark screen, as their owners do. `components/app/brand-logo.tsx` is the one place that uses these files.
+The black ones (A-Leads, GitHub, Grok, Lusha, Ollama, OpenAI, OpenRouter, Perplexity and Vercel) are shown in white on a dark screen, as their owners do. `components/app/brand-logo.tsx` is the one place that uses these files.

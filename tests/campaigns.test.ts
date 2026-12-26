@@ -835,7 +835,7 @@ describe('launching', () => {
     const [old, live, none] = ['Old', 'Live', 'None'].map(name => store.createCampaign({ name, steps: text, settings: { timezone: ZONE } }))
     for (const c of [old, live]) store.addPeople(c.id, { contactIds: [ann.id, bea.id] })
     store.removeLeads(old.id, { contactIds: [ann.id] })
-    const get = async (id: string) => (await (await app.request(`http://localhost:4747/api/workflows/contact/${id}`, { headers: { host: 'localhost:4747' } })).json()) as PersonView[]
+    const get = async (id: string) => (await (await app.request(`http://localhost:4747/api/workflows/contact/${id}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })).json()) as PersonView[]
     expect((await get(ann.id)).map(x => [x.workflowName, x.contactId])).toEqual([['Live', ann.id]])
     expect((await get(bea.id)).map(x => x.workflowName).sort()).toEqual(['Live', 'Old'])
     store.setLeads(live.id, (await get(bea.id)).filter(x => x.workflowId === live.id).map(x => x.id), 'stopped')

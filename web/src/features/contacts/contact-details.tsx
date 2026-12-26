@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { CompanyPicker } from '@/features/opportunities/inputs'
+import { AssignedRow, useFollowersRow, useMay } from '@/features/records/assign'
 import { useSheet } from '@/features/records/sheets'
 import { phoneText } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -56,12 +57,12 @@ export function ContactHead({ contact: c, link, draft, onEnter }: Props & { link
   )
 }
 export function ContactTags({ contact: c, draft }: Props) {
-  const { mutate } = useUpdateContact(c.id), save = draft ?? mutate
+  const { mutate } = useUpdateContact(c.id), save = draft ?? mutate, write = useMay()('write')
   const ids = c.tags.map(t => t.id)
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      {c.tags.map(t => <TagBadge key={t.id} tag={t} onRemove={() => save({ tags: ids.filter(id => id !== t.id) })} />)}
-      <TagPicker value={ids} onChange={tags => save({ tags })} onCreate={draft && (name => draft({ tags: [...ids, name] }))}><Button variant="ghost" size="xs" className="text-muted-foreground"><Plus />{c.tags.length ? 'Tag' : 'Add tags'}</Button></TagPicker>
+      {c.tags.map(t => <TagBadge key={t.id} tag={t} onRemove={write ? () => save({ tags: ids.filter(id => id !== t.id) }) : undefined} />)}
+      {write && <TagPicker value={ids} onChange={tags => save({ tags })} onCreate={draft && (name => draft({ tags: [...ids, name] }))}><Button variant="ghost" size="xs" className="text-muted-foreground"><Plus />{c.tags.length ? 'Tag' : 'Add tags'}</Button></TagPicker>}
     </div>
   )
 }
@@ -111,13 +112,15 @@ export const blockedText = (dnd: Dnd) => {
 
 /** Everything known about one person, edited in place. Used on their page, beside conversations and in side sheets. */
 export function ContactDetails({ contact: c, draft }: Props) {
-  const { mutate } = useUpdateContact(c.id), save = draft ?? mutate, { open } = useSheet()
+  const { mutate } = useUpdateContact(c.id), save = draft ?? mutate, { open } = useSheet(), followers = useFollowersRow(c, !draft)
   const text = (key: 'jobTitle' | 'source' | 'website' | 'address1' | 'city' | 'state' | 'postalCode' | 'country', label: string, kind: 'text' | 'url' = 'text') => ({ id: `detail-${key}`, label, kind, value: c[key], onSave: (v: string | null) => save({ [key]: v }) })
   const custom = useCustomRows('contact', c.custom, v => save({ custom: v }))
   const block = (key: (typeof BLOCKS)[number][0], on: boolean) => { const now = Object.fromEntries(BLOCKS.map(([k]) => [k, k === key ? on : !!(c.dnd.all || c.dnd[k])])); save({ dnd: { all: false, ...now } }) }
   return (
     <div className="space-y-5">
       <div className="space-y-0.5">
+        <AssignedRow things={{ what: 'contacts', ids: [c.id], name: c.name }} value={c.assignedId} draft={draft && (assignedId => draft({ assignedId }))} name={`contact:${c.id}`} />
+        {followers.row}
         <Addresses contact={c} kind="phone" save={save} draft={!!draft} />
         {!draft && <TextConsent contactId={c.id} known={c.custom.text_consent} name={c.firstName || c.name} phone={c.sample ? null : c.phone} />}
         <Addresses contact={c} kind="email" save={save} draft={!!draft} />
@@ -127,7 +130,7 @@ export function ContactDetails({ contact: c, draft }: Props) {
         <DetailList key={custom.length} open={!!draft} rows={[
           text('jobTitle', 'Job title'), ...custom, text('source', 'Source'), text('website', 'Website', 'url'), text('address1', 'Address'), text('city', 'City'), text('state', 'State'), text('postalCode', 'Postal code'), text('country', 'Country'),
           { id: 'detail-dateOfBirth', label: 'Birthday', kind: 'date', value: c.dateOfBirth, onSave: v => save({ dateOfBirth: v }) },
-        ]} extra={[{ id: 'timezone', value: c.timezone, node: <TimezoneRow key="timezone" value={c.timezone} onSave={timezone => save({ timezone })} /> }]} />
+        ]} extra={[...(followers.empty ? [{ id: 'followers', value: null, node: followers.empty }] : []), { id: 'timezone', value: c.timezone, node: <TimezoneRow key="timezone" value={c.timezone} onSave={timezone => save({ timezone })} /> }]} />
       </div>
       <div className="space-y-1">
         <h3 className="text-xs font-medium text-muted-foreground">Do not contact by</h3>

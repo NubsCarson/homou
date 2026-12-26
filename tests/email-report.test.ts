@@ -13,12 +13,13 @@ import { setAccount } from '../server/lib/settings.ts'
 import { cameFrom, NO_STATS, reportAll, reportOne, statsByVariant, statsByWorkflow } from '../server/services/email-report.ts'
 import { createWorkflow, deleteWorkflow, listSummaries, saveWorkflow } from '../server/workflows/store.ts'
 import { bookAppointment, listCalendars, updateAppointment } from '../server/services/calendars.ts'
-import { deleteContacts, mergeContacts } from '../server/services/contacts.ts'
+import { mergeContacts } from '../server/services/contacts.ts'
 import { ensureConversation } from '../server/services/conversations.ts'
 import { noteEvent } from '../server/services/email-log.ts'
 import { receiveMessage } from '../server/services/messages.ts'
 import { runQuery } from '../server/services/metrics.ts'
 import { createOpportunity, listPipelines, updateOpportunity } from '../server/services/opportunities.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { at, clean, DAY, dice, HOUR, MIN, person, step, ZONE } from './campaign-world.ts'
 
 type CampaignStep = ReturnType<typeof step>
@@ -298,7 +299,7 @@ it('compares with the same days as every other report', async () => {
   // June 1 to 30 so far is held against May 1 to 30, and all of May against all of April.
   const c = campaign('A'), [p, q] = [person(), person()]
   sent(c, p.id, 'one', at(2027, 5, 1, 10)); sent(c, q.id, 'one', at(2027, 5, 31, 10)); sent(c, q.id, 'two', at(2027, 6, 2, 10))
-  const get = async (path: string) => (await app.request(`http://localhost:4747/api${path}`, { headers: { host: 'localhost:4747' } })).json() as Promise<any>
+  const get = async (path: string) => (await app.request(`http://localhost:4747/api${path}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })).json() as Promise<any>
   expect(await get(`/workflows/${c.id}/stats?range=month`)).toMatchObject({ email: { totals: { sent: 1 }, previous: { sent: 1 } } })
   expect(await get('/workflows/email-stats?range=last_month')).toMatchObject({ totals: { sent: 2 }, previous: { sent: 0 } })
   for (const range of ['7d', 'month', 'last_month', 'quarter', 'year', '2027-06-01..2027-06-10']) {
@@ -310,7 +311,7 @@ it('compares with the same days as every other report', async () => {
 
 it('answers over the web the way the screens ask', async () => {
   const c = campaign('Web'), p = person(); hit(sent(c, p.id, 'one', NOW - DAY), 'reply', NOW - HOUR)
-  const call = async (path: string) => { const r = await app.request(`http://localhost:4747/api/workflows${path}`, { headers: { host: 'localhost:4747' } }); return [r.status, await r.json() as any] as const }
+  const call = async (path: string) => { const r = await app.request(`http://localhost:4747/api/workflows${path}`, { headers: { host: 'localhost:4747' } }, { door: 'home' }); return [r.status, await r.json() as any] as const }
   expect((await call(`/${c.id}/stats?from=2027-06-28&to=2027-06-30`))[1].email.totals.replied).toBe(1)
   expect((await call('/email-stats'))[1].totals.replied).toBe(1)
   expect((await call(`/${c.id}/stats?from=yesterday`))[0]).toBe(400)
@@ -321,7 +322,7 @@ it('answers over the web the way the screens ask', async () => {
 it('lists what happened, also to people who are gone since', async () => {
   const c = campaign('Web'), [p, q] = [person(), person()]; for (const x of [p, q]) hit(sent(c, x.id, 'one', NOW - DAY), 'reply', NOW - HOUR)
   deleteContacts([q.id])
-  const r = await app.request(`http://localhost:4747/api/workflows/${c.id}/activity?type=reply`, { headers: { host: 'localhost:4747' } }), list = await r.json() as any[]
+  const r = await app.request(`http://localhost:4747/api/workflows/${c.id}/activity?type=reply`, { headers: { host: 'localhost:4747' } }, { door: 'home' }), list = await r.json() as any[]
   expect(list).toMatchObject(Array(2).fill({ type: 'reply', step: 'Email 1', variant: null, machine: false }))
   expect(list.map(a => [a.name, a.contactId]).sort()).toEqual([[p.name, p.id], ['Deleted contact', null]].sort())
 })

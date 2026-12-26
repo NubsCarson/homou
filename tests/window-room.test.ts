@@ -25,6 +25,7 @@ const say = (t: Tag) => `${t.file}: <${t.name}> ${t.classes}`
 
 /** Bars that are never at the very top of the window. A side sheet and a dialog keep clear by themselves. */
 const FURTHER_DOWN: Record<string, string> = {
+  'features/conversations/conversation-list.tsx': 'above the list, under the bar of its column',
   'features/dashboards/widget-sheet.tsx': 'in a side sheet',
   'features/files/file-preview.tsx': 'in a dialog',
   'features/knowledge/source-sheet.tsx': 'in a side sheet',
@@ -33,6 +34,8 @@ const FURTHER_DOWN: Record<string, string> = {
   'features/opportunities/board.tsx': 'above a column of the board',
   'features/phone/phone-window.tsx': 'floats, and stops below the top row',
   'features/records/sheet.tsx': 'in a side sheet',
+  'features/settings/phone-number.tsx': 'in a side sheet',
+  'features/team/person.tsx': 'in a side sheet',
   'features/workflows/email-panel.tsx': 'beside the steps, and the preview in it',
   'features/workflows/person-sheet.tsx': 'in a side sheet',
   'pages/approvals.tsx': 'a heading on the page',
@@ -49,11 +52,9 @@ describe('the top row of the window', () => {
   })
   it('keeps the place of the buttons free on the left', () => {
     // The column next to a conversation is never the first one.
-    const inside = (t: Tag) => t.empty || (t.file === 'pages/conversations.tsx' && t.classes === 'className="top-row glass-pane flex h-(--top-h) shrink-0 items-center border-b px-4"')
-    // The header of an open conversation holds its room one level further in.
-    const deeper = (t: Tag) => t.file === 'pages/conversations.tsx' && /@container/.test(t.classes)
+    const inside = (t: Tag) => t.empty || (t.file === 'pages/conversations.tsx' && / pr-\(--top-end\) pl-4"$/.test(t.classes))
     expect(top.length).toBeGreaterThan(8)
-    expect(top.filter(t => !inside(t) && !deeper(t) && t.name !== 'SidebarHeader' && !/pl-(\(--top-start\)|\[[^\]]*--room-left)/.test(t.classes)).map(say)).toEqual([])
+    expect(top.filter(t => !inside(t) && t.name !== 'SidebarHeader' && !/pl-(\(--top-start\)|\[[^\]]*--room-left)/.test(t.classes)).map(say)).toEqual([])
     expect(tags.some(t => t.file === 'pages/conversations.tsx' && /max-md:pl-\[max\(0\.75rem,var\(--room-left\)\)\]/.test(t.classes))).toBe(true)
     // In the menu they have a row of their own.
     expect(read('web/src/components/app/shell.tsx')).toMatch(/<SidebarHeader className="top-row [^>]*>(\s*\{\/\*.*\*\/\})?\s*<div className="mt-\[[^"]*--room-top-left/)
@@ -62,11 +63,13 @@ describe('the top row of the window', () => {
     // One column of several, and a sheet that opens on the left.
     const inside = (t: Tag) => t.empty || t.name === 'SidebarHeader' || t.file === 'pages/chat.tsx' || t.file === 'pages/conversations.tsx'
     expect(top.filter(t => !inside(t) && !/pr-(\(--top-end\)|\[[^\]]*--room-right)/.test(t.classes)).map(say)).toEqual([])
-    expect(tags.filter(t => t.file === 'pages/conversations.tsx' && /pr-\(--top-end\)/.test(t.classes))).toHaveLength(2)
+    expect(tags.filter(t => t.file === 'pages/conversations.tsx' && /pr-\(--top-end\)/.test(t.classes))).toHaveLength(3)
     const shell = read('web/src/components/app/shell.tsx'), ends = [...shell.matchAll(/\[--top-end:([^\]]+)\]/g)].map(m => m[1])
     // Only with Ask AI open next to it a bar does not reach the edge.
     expect(ends.filter(e => !e.includes('var(--room-right)'))).toEqual(['1rem'])
-    expect(read('web/src/features/ai/assistant-panel.tsx')).toMatch(/data-ask-button[^>]*absolute top-1\.5 right-\[calc\(0\.5rem\+var\(--room-right\)\)\][^>]*sm:right-\[calc\(0\.75rem\+var\(--room-right\)\)\]/)
+    expect(shell).toMatch(/data-top-buttons className="absolute top-1\.5 right-\[calc\(0\.5rem\+var\(--room-right\)\)\][^>]*sm:right-\[calc\(0\.75rem\+var\(--room-right\)\)\]/)
+    // As much as there are buttons, in the bars of the screens, in the one of Ask AI, and where that one does not move the window.
+    for (const room of [...ends.filter(e => e !== '1rem'), ...[...read('web/src/features/ai/assistant-panel.tsx').matchAll(/pr-\[([^\]]+)\]/g)].map(m => m[1]), read('web/src/index.css').match(/aside\[aria-label='Ask AI'\] > \.top-row::after \{[^}]* width: ([^;]+);/)![1]]) expect(room.replaceAll(' ', '')).toContain('var(--top-buttons)*2rem')
   })
   it('is there on every screen', () => {
     const screens = [...read('web/src/app.tsx').matchAll(/lazy\(\(\) => import\('@\/(pages\/[\w-]+)'\)\)/g)].map(m => `${m[1]}.tsx`)
@@ -90,6 +93,18 @@ describe('what opens over a page', () => {
     const sheet = read('web/src/components/ui/sheet.tsx')
     expect(sheet).toMatch(/"crmApp" in window && <SheetTop \/>\}\s*\{children\}/)
     expect(sheet).toMatch(/className="top-row pointer-events-none/)
+  })
+})
+
+/** What may stand in the middle and stop at a width, however much room there is. */
+const IN_THE_MIDDLE: Record<string, string> = {
+  'features/contacts/bulk-bar.tsx': 'floats over a list', 'features/workflows/people-tab.tsx': 'floats over a list', 'features/opportunities/board.tsx': 'floats over the board while a card is held',
+  'pages/setup.tsx': 'a page of its own', 'features/team/frame.tsx': 'signing in',
+}
+describe('a wide window', () => {
+  it('is used from the left edge on every screen', () => {
+    const middle = tags.filter(t => /\bmx-auto\b/.test(t.classes) && /\bmax-w-/.test(t.classes))
+    expect(middle.filter(t => !(t.file in IN_THE_MIDDLE)).map(say), 'Lists, tables and cards take the whole width, `cols-*` makes more columns of it. Text and single fields stop at a width, but begin on the left.').toEqual([])
   })
 })
 

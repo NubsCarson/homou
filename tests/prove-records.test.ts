@@ -1,30 +1,31 @@
 import { eq } from 'drizzle-orm'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../server/app.ts'
-import { activities, companies, db, notes } from '../server/db/index.ts'
+import { activities, companies, db, notes, withDeleted } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { eventsSettled, onChanged, onEvent, type CrmEvent } from '../server/lib/bus.ts'
 import { inParts } from '../server/lib/parts.ts'
-import { createCompany, deleteCompany, updateCompany } from '../server/services/companies.ts'
+import { createCompany, updateCompany } from '../server/services/companies.ts'
 import { checkMany, dismissDuplicates, findDuplicates, importContacts, importMany } from '../server/services/contact-bulk.ts'
-import { allContacts, createContact, deleteContacts, getContact, mergeContacts, updateContact } from '../server/services/contacts.ts'
+import { allContacts, createContact, eraseContacts, getContact, mergeContacts, updateContact } from '../server/services/contacts.ts'
 import { noteConsent } from '../server/services/consent.ts'
 import { listFiles, saveFile } from '../server/services/files.ts'
-import { createOpportunity, deleteOpportunity } from '../server/services/opportunities.ts'
+import { createOpportunity } from '../server/services/opportunities.ts'
 import { listTags, tagMany } from '../server/services/tags.ts'
 import { createNote, createTask, listNotes, listTasks } from '../server/services/tasks.ts'
+import { deleteContacts, deleteCompany, deleteOpportunity } from '../server/services/trash.ts'
 import { guessTargets, importTargets, readCsv, toCsv, toRow } from '../web/src/features/contacts/csv.ts'
 import type { CustomField } from '../shared/types.ts'
 
 vi.hoisted(() => { vi.stubGlobal('window', { addEventListener() {} }) })
 
 const events: CrmEvent[] = []
-const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: await r.json() as any } }
+const req = async (method: string, path: string, body?: unknown) => { const r = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: r.status, json: await r.json() as any } }
 const timeline = (contactId: string) => db.select().from(activities).where(eq(activities.contactId, contactId)).all().map(a => a.title).sort()
 /** A file the way the import dialog reads it. */
 const rowsOf = (csv: string) => { const sheet = readCsv(csv), targets = importTargets([]), map = guessTargets(sheet, targets), lost: string[] = []; return { rows: sheet.rows.map(r => toRow(r, map, targets, [], (t, v) => lost.push(`${t.label}: ${v.slice(0, 20)}`))) as any[], lost } }
 beforeAll(() => { seed(); onEvent(e => { events.push(e) }) })
-beforeEach(async () => { deleteContacts(allContacts().map(c => c.id)); db.delete(companies).run(); await eventsSettled(); events.length = 0 })
+beforeEach(async () => { eraseContacts(withDeleted(allContacts).map(c => c.id)); db.delete(companies).run(); await eventsSettled(); events.length = 0 })
 
 describe('several emails and phones', () => {
   it('moves the next one up when the main one is taken off, so the person can still be written to', () => {
@@ -151,7 +152,8 @@ describe('opportunities', () => {
     const links = { contactId: person.id, opportunityId: deal.id }
     createNote({ ...links, body: 'Wants it by May' }); createNote({ opportunityId: deal.id, body: 'Only about the deal' }); createNote({ opportunityId: deal.id, companyId: firm.id, body: 'About the firm' }); createTask({ ...links, title: 'Call Dan' }); saveFile({ ...links, name: 'offer.txt', data: Buffer.from('hi') })
     deleteOpportunity(deal.id)
-    expect([listNotes({ contactId: person.id }), listNotes({ companyId: firm.id }), listTasks({ contactId: person.id }), listFiles({ contactId: person.id })].map(l => l.map(x => x.opportunityId))).toEqual([[null], [null], [null], [null]])
+    expect([listNotes({ contactId: person.id }), listNotes({ companyId: firm.id }), listTasks({ contactId: person.id }), listFiles({ contactId: person.id })].map(l => l.map(x => x.id).length)).toEqual([1, 1, 1, 1])
+    expect(listTasks({ contactId: person.id })[0].opportunityId).toBeNull()
     expect(db.select().from(notes).all().map(n => n.body)).not.toContain('Only about the deal')
     expect(listFiles({ contactId: person.id })[0].contactName).toBe('Dan Okafor')
   })

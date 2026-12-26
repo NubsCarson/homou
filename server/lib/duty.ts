@@ -9,8 +9,14 @@ export type Reach = { phone: string | null; /** Every phone number, the default 
  * would get everything twice. This says whether it is this one. The sync decides (server/sync/duty.ts); by itself a computer always is.
  */
 export const duty = {
+  /** Nothing happens in this copy, not even what a computer does for itself: the CRM is somewhere else, or on its way (host/work.ts). */
+  asleep: () => false,
+  /** It is about to go to sleep. What is going on is brought to its end, and nothing new begins. */
+  closing: false,
+  /** Changes somebody asked for that are not done yet. */
+  busy: 0,
   /** This computer does the work. */
-  mine: () => true,
+  mine: () => !duty.asleep(),
   /** Automations are on hold, because the owner went back to a backup (hold.ts). */
   held: () => false,
   /** Whether anything automatic may go out from here. What automations, campaigns and agents ask first. */

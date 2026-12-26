@@ -1,53 +1,57 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { ChevronRight, Plus } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Check, ChevronRight, Circle, Plus } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import type { MailboxView } from '@shared/campaigns'
+import { isOwn, type MailboxView } from '@shared/campaigns'
+import { MY_ACCOUNT } from '@shared/connections'
 import type { GoogleStatus } from '@shared/views'
 import { GoogleLogo } from '@/components/app/brand-logo'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
 import { ByItself } from '@/features/needs/by-itself'
 import { useNow } from '@/hooks/use-now'
 import { api, showError } from '@/lib/api'
-import { ago } from '@/lib/format'
-import { queryClient as qc } from '@/lib/queries'
-import { cn } from '@/lib/utils'
-import { AccountUses, Choice, Disconnect, endsText, patchMailbox, PublishApp } from './google-account'
+import { queryClient as qc, useMe } from '@/lib/queries'
+import { AccountRow, Choice, MyMailboxes, PublishApp, TeamAddress, useOpenRow } from './google-account'
 import { GoogleSetup, NewSecret } from './google-setup'
 import { CopyLine, openGoogle, SignInStatus, WorkspaceDialog, useGoogle } from './google-sign-in'
 
-export function GoogleSettings() {
+/** What there is once for the whole business. Everybody's own account stands under My profile. `here`: in the opening there is no other page to go to, so it is connected right here. */
+export function GoogleSettings({ here }: { here?: boolean }) {
   const { data: google, error, refetch } = useGoogle(), { data: accounts } = useQuery({ queryKey: ['mailboxes', 'list'], queryFn: () => api.get<MailboxView[]>('/mailboxes'), refetchInterval: 60_000 })
-  const [replacing, setReplacing] = useState(false)
+  const [replacing, setReplacing] = useState(false), ready = google?.app.ready, was = useRef(ready), next = useRef<HTMLDivElement>(null)
+  // The file is here and all steps have folded up, so what comes next is brought to where the eyes are.
+  useEffect(() => { if (was.current === false && ready) next.current?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); was.current = ready }, [ready])
   if (error && !google) return <div className="flex items-center gap-3"><p className="flex-1 text-muted-foreground">{error.message}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button></div>
   if (!google || !accounts) return <Skeleton className="h-40" />
   const { app } = google, broken = !app.ready && accounts.length > 0
   return (
     <div className="space-y-5">
       {broken && !replacing && <NewSecret app={app} onReplace={() => setReplacing(true)} />}
-      <SignInStatus />
+      {!here && !app.ready && !accounts.length && <p className="text-pretty text-muted-foreground">Here you set up Google once for the whole business. Your own email and calendar stand under <Link to={MY_ACCOUNT} className="text-foreground underline-offset-4 hover:underline">My profile</Link>.</p>}
       {replacing ? <GoogleSetup app={app} replace onDone={() => setReplacing(false)} onCancel={() => setReplacing(false)} />
         : !accounts.length ? (
           <GoogleSetup key={app.clientId} app={app}>
-            <p>Google asks for permission to use your email and calendar. Tick every box and choose <b className="font-medium text-foreground">Allow</b>.{!app.personal && <> It first warns that it has not checked your app. That is normal for your own: choose <b className="font-medium text-foreground">Advanced</b>, then <b className="font-medium text-foreground">Go to</b> its name.</>}</p>
-            <div className="mt-3 flex flex-wrap gap-2"><Button type="button" size="sm" onClick={() => openGoogle({ calendar: true })}><GoogleLogo className="size-4" />Connect Google</Button><Button type="button" size="sm" variant="ghost" onClick={() => setReplacing(true)}>Use another app</Button></div>
+            <div ref={next} className="space-y-4">
+              {here ? <MyMailboxes /> : <p className="text-pretty text-muted-foreground">Google lets your Homou in now. Your own email and calendar are next, under My profile.</p>}
+              <div className="flex flex-wrap gap-2">{!here && <ConnectOwn />}<Button type="button" size="sm" variant="ghost" onClick={() => setReplacing(true)}>Use another app</Button></div>
+            </div>
           </GoogleSetup>
-        ) : <Connected google={google} accounts={accounts} onReplace={() => setReplacing(true)} />}
+        ) : <Business google={google} accounts={accounts} onReplace={() => setReplacing(true)} />}
       <ByItself by="email" />
     </div>
   )
 }
+const ConnectOwn = () => <Button asChild size="sm"><Link to={MY_ACCOUNT}><GoogleLogo className="size-4" />Connect your own account</Link></Button>
 
-function Connected({ google, accounts, onReplace }: { google: GoogleStatus; accounts: MailboxView[]; onReplace: () => void }) {
+/** How many of the inboxes are in view before somebody asks for the rest. */
+const FEW = 3
+function Business({ google, accounts, onReplace }: { google: GoogleStatus; accounts: MailboxView[]; onReplace: () => void }) {
   useNow()
-  // The ones that only send to lists are looked after under Automations.
-  const [all, setAll] = useState(false), here = accounts.filter(m => all || m.main || m.syncCalendar || m.id === 'main'), more = accounts.length - here.length
-  const [open, setOpen] = useState<string | null>(accounts.length === 1 ? accounts[0].id : null), [allow, setAllow] = useState(false)
-  // With one account there is nothing to choose from, so what it does is in view.
-  useEffect(() => { if (accounts.length === 1) setOpen(accounts[0].id) }, [accounts.length])
+  const me = useMe(), team = !!me && !me.alone, { app } = google, mine = me ? accounts.filter(m => isOwn(m, me)) : []
+  const shared = accounts.filter(m => !m.memberId && !mine.includes(m)), [all, setAll] = useState(false), shown = all ? shared : shared.filter((m, i) => i < FEW || m.problem || m.asksWhose), more = shared.length - shown.length
+  const [open, setOpen] = useOpenRow(m => shared.includes(m)), [allow, setAllow] = useState(false)
   const set = (patch: Partial<Pick<GoogleStatus, 'signatureFromCrm' | 'inviteGuests'>>) => {
     qc.setQueryData<GoogleStatus>(['google', 'status'], old => old && { ...old, ...patch })
     api.patch('/google/settings', patch).catch(err => { showError(err); void qc.invalidateQueries({ queryKey: ['google', 'status'] }) })
@@ -55,21 +59,36 @@ function Connected({ google, accounts, onReplace }: { google: GoogleStatus; acco
   return (
     <>
       <ul className="divide-y rounded-lg border">
-        {here.map(m => <Account key={m.id} account={m} alone={accounts.length === 1} open={open === m.id} onOpen={() => setOpen(open === m.id ? null : m.id)} />)}
-        {more > 0 && <li><button type="button" onClick={() => setAll(true)} className="w-full rounded-b-lg px-3.5 py-2.5 text-left text-[13px] text-muted-foreground outline-none hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">Show {more} more that only {more === 1 ? 'does' : 'do'} email</button></li>}
+        <Half there={app.ready && app.done.published !== false} title="The Google app" text={!app.ready ? 'It needs a new secret.' : app.done.published === false ? 'Not published yet, so Google signs every account out after 7 days. Publish it, then sign in once more.' : app.personal ? 'Lets in the one account that made it.' : 'Made once for the whole business. Every account signs in with it.'}>
+          {app.ready && app.done.published === false && <PublishApp />}
+        </Half>
+        <Half there={mine.length > 0 && !mine.some(m => m.fix === 'sign_in')} title="Your own account" text={mine.length ? `${new Intl.ListFormat('en').format(mine.map(m => m.email))}. ${team ? 'Everybody connects their own under My profile.' : 'You change it under My profile.'}` : 'Not connected yet. Your email and calendar come in with it.'}>
+          {mine.length ? <Button asChild size="sm" variant="outline"><Link to={MY_ACCOUNT}>Open My profile</Link></Button> : app.ready && <ConnectOwn />}
+        </Half>
       </ul>
-      {google.app.ready && (google.app.personal
-        ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><p className="min-w-56 flex-1 text-[13px] text-pretty text-muted-foreground">Your Google app only lets in the account that made it. For more inboxes, make one that lets everyone in.</p><Button size="sm" variant="outline" onClick={onReplace}>Make another app</Button></div>
-        : <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" onClick={() => openGoogle({ calendar: true })}><Plus />Add account</Button><Button asChild size="sm" variant="ghost" className="text-muted-foreground"><Link to="/workflows?tab=mailboxes">Mailboxes for automations</Link></Button></div>)}
+      {(team || app.redirectUri === google.teamUri?.url) && <TeamAddress />}
+      <section aria-labelledby="shared-inboxes" className="space-y-3">
+        <div><h5 id="shared-inboxes" className="font-medium">Shared inboxes</h5><p className="text-[13px] text-pretty text-muted-foreground">Addresses of the business, such as info@example.com. {team ? 'Everybody in the team can write from them.' : 'Once you have a team, everybody can write from them.'} Automations send from them too.</p></div>
+        {shown.length > 0 && (
+          <ul className="divide-y rounded-lg border">
+            {shown.map(m => <AccountRow key={m.id} account={m} several main={m.main} open={open === m.id} onOpen={() => setOpen(open === m.id ? null : m.id)} />)}
+            {more > 0 && <li><button type="button" onClick={() => setAll(true)} className="w-full rounded-b-lg px-3.5 py-2.5 text-left text-[13px] text-muted-foreground outline-none hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">Show {more} more</button></li>}
+          </ul>
+        )}
+        <SignInStatus />
+        {app.ready && (app.personal
+          ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><p className="min-w-56 flex-1 text-[13px] text-pretty text-muted-foreground">Your Google app only lets in the account that made it. For more inboxes, make one that lets everyone in.</p><Button size="sm" variant="outline" onClick={onReplace}>Make another app</Button></div>
+          : <div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" onClick={() => openGoogle()}><Plus />Add a shared inbox</Button><Button asChild size="sm" variant="ghost" className="text-muted-foreground"><Link to="/workflows?tab=mailboxes">Mailboxes for automations</Link></Button></div>)}
+      </section>
       <Collapsible className="border-t pt-4">
         <CollapsibleTrigger className="group -mx-1 flex items-center gap-1 rounded-md px-1 text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"><ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />More options</CollapsibleTrigger>
         <CollapsibleContent className="space-y-4 pt-4">
-          <Choice label="Add my signature" hint={<>Goes under every email you send from here, unless a mailbox has its own. <Link to="/settings/business#signature" className="text-foreground underline-offset-4 hover:underline">Edit signature</Link></>} checked={google.signatureFromCrm} onChange={signatureFromCrm => set({ signatureFromCrm })} />
+          <Choice label="Add my signature" hint={<>Goes under every email you send from here, unless a mailbox has its own. <Link to="/settings/profile#signature" className="text-foreground underline-offset-4 hover:underline">Edit signature</Link></>} checked={google.signatureFromCrm} onChange={signatureFromCrm => set({ signatureFromCrm })} />
           <Choice label="Email calendar invitations" hint="Google emails people when you book, move or cancel their appointment. They never see your notes. Your own reminders work either way." checked={google.inviteGuests} disabled={!google.syncCalendar} onChange={inviteGuests => set({ inviteGuests })} />
-          {google.app.clientId && (
+          {app.clientId && (
             <div className="space-y-2.5">
-              <div><p className="font-medium">Your Google app</p><p className="text-[13px] text-pretty text-muted-foreground">Every account signs in with it. {google.app.personal ? 'It is in Personal mode, for one account.' : 'A Workspace that blocks it has to allow this client ID once.'}</p><CopyLine text={google.app.clientId} label="Copy the client ID" /></div>
-              <div className="flex flex-wrap gap-2">{!google.app.personal && <Button size="sm" variant="outline" onClick={() => setAllow(true)}>Allow it in a Workspace</Button>}<Button size="sm" variant="ghost" onClick={onReplace}>Use another app</Button></div>
+              <div><p className="font-medium">Your Google app</p><p className="text-[13px] text-pretty text-muted-foreground">Every account signs in with it. {app.personal ? 'It is in Personal mode, for one account.' : 'A Workspace that blocks it has to allow this client ID once.'}</p><CopyLine text={app.clientId} label="Copy the client ID" /></div>
+              <div className="flex flex-wrap gap-2">{!app.personal && <Button size="sm" variant="outline" onClick={() => setAllow(true)}>Allow it in a Workspace</Button>}<Button size="sm" variant="ghost" onClick={onReplace}>Use another app</Button></div>
             </div>
           )}
         </CollapsibleContent>
@@ -78,38 +97,13 @@ function Connected({ google, accounts, onReplace }: { google: GoogleStatus; acco
     </>
   )
 }
-
-function Account({ account: m, alone, open, onOpen }: { account: MailboxView; alone: boolean; open: boolean; onOpen: () => void }) {
-  const check = useMutation({ mutationFn: () => api.post('/google/sync') })
-  const text = m.problem ?? endsText(m) ?? (m.importing ? 'Bringing in the last 90 days of email' : [m.syncMail && 'Email', m.syncCalendar && 'calendar'].filter(Boolean).join(' and ').replace(/^c/, 'C') || 'Only sends')
-  const tone = m.problem ? 'bg-destructive' : m.endsAt ? 'bg-warning' : 'bg-success'
+/** One of the two halves that have to be there before email and calendar work. */
+function Half({ there, title, text, children }: { there: boolean; title: string; text: string; children: ReactNode }) {
   return (
-    <li>
-      <div className="relative flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5 hover:bg-muted/40">
-        <div className="min-w-48 flex-1">
-          <p className="flex min-w-0 items-center gap-2">
-            {alone ? <span className="truncate font-medium" title={m.email}>{m.email}</span> : <button type="button" aria-expanded={open} onClick={onOpen} title={m.email} className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset">{m.email}</button>}
-            {m.main && !alone && <span className="shrink-0 rounded-md bg-muted px-1.5 text-xs leading-5 text-muted-foreground" title="Email to someone new goes out from here">Main</span>}
-          </p>
-          <p className="flex items-start gap-1.5 text-[13px] text-pretty text-muted-foreground"><span aria-hidden className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', tone)} />{text}</p>
-        </div>
-        {(m.fix || m.endsAt) && <div className="relative z-10 flex flex-wrap gap-2">
-          {m.endsAt && <PublishApp />}
-          {m.fix === 'sign_in' || (m.endsAt && !m.fix) ? <Button size="sm" variant={m.fix ? 'default' : 'outline'} onClick={() => openGoogle({ account: m.id, email: m.email })}>Sign in again</Button> : m.fix ? <Button asChild size="sm" variant="outline"><a href={m.fix.url} target="_blank" rel="noreferrer">{m.fix.label}</a></Button> : null}
-        </div>}
-        {!alone && <ChevronRight className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />}
-      </div>
-      {open && (
-        <div className="space-y-4 border-t px-3.5 py-4">
-          <AccountUses account={m} />
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="w-full text-[13px] text-muted-foreground sm:mr-auto sm:w-auto">{m.lastSyncAt ? `Last checked ${ago(m.lastSyncAt)}` : 'Not checked yet'}</p>
-            <Button size="sm" variant="outline" disabled={check.isPending} onClick={() => check.mutate()}>{check.isPending && <Spinner />}Check now</Button>
-            {!m.main && <Button size="sm" variant="outline" title="Email to someone new goes out from the main account" onClick={() => void patchMailbox(m.id, { main: true })}>Make it the main one</Button>}
-            <Disconnect account={m} />
-          </div>
-        </div>
-      )}
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3">
+      {there ? <Check aria-label="There" className="size-4 shrink-0 text-success" /> : <Circle aria-label="Missing" className="size-4 shrink-0 text-muted-foreground/60" />}
+      <div className="min-w-48 flex-1"><p className="font-medium">{title}</p><p className="text-[13px] text-pretty wrap-anywhere text-muted-foreground">{text}</p></div>
+      {children}
     </li>
   )
 }

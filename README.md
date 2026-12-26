@@ -1,6 +1,6 @@
 <p align="center"><img src="web/public/favicon.svg" width="56" alt=""></p>
 <h1 align="center">Homou</h1>
-<p align="center">A CRM with contacts, inbox, pipelines, booking links, cold email and AI agents in one place.<br>Runs on your own computer, for one person. Free and open source.<br><a href="https://homou.io">homou.io</a>. The name is Greek for "together".</p>
+<p align="center">A CRM with contacts, inbox, pipelines, booking links, cold email and AI agents in one place.<br>Runs on your own computer, for you alone or for a whole team. Free and open source.<br><a href="https://homou.io">homou.io</a>. The name is Greek for "together".</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.webp">
@@ -57,6 +57,7 @@ The first start installs what it needs and takes a minute or two. Keep the windo
 | **Calendar and booking links** | Send a link, people pick a time that is really free, Google Calendar stays in step |
 | **Automations** | Emails, texts, calls, waits and questions in one flow. It starts when something happens, or with a list of people. Draw it, or describe it and let AI draw it |
 | **Cold email** | An automation for a list: from many inboxes, with follow-ups, tests of two wordings, limits per inbox and answers in your inbox |
+| **Teams** | As many people as you like, for free. Each with their own contacts, number, mailbox, calendar and rights. Leads shared out in turn, calls that ring for several, and reports for each person |
 | **AI agents** | Answer leads, qualify, book, follow up. Each with its own knowledge, and they ask before they send until you allow more |
 | **Ask AI** | Ask about anything in your CRM, or have it done. A chat of its own in the menu, and one click away at the top right of every screen, where it sees what you see |
 | **Reports** | Build dashboards from everything above |
@@ -79,7 +80,7 @@ The first start installs what it needs and takes a minute or two. Keep the windo
 |---|---|
 | **Right here**, with nothing connected | Contacts, companies, opportunities, tasks, your calendar, files, reports, import and export. Texts, emails and automations as practice, and calls through your own phone |
 | **Needs a connection** | Email and Google Calendar: Google. Texts, calls and voicemail: Twilio, and for US phones a registration. Booking links, website chat, unsubscribe links and who opened an email: Cloudflare. Everything AI does: an AI. Several computers of yours: Supabase |
-| **Needs all of it online**, which is not there yet | Teammates who sign in from their own computer, and everything going on while your computer is off or asleep |
+| **Needs all of it online**, on your own account at Cloudflare or Vercel | Teammates who sign in from their own computer, and everything going on while your computer is off or asleep |
 
 You do not have to remember any of this. Use something that needs a connection, and the CRM says why, what it costs and how long it takes, leads you there and brings you back.
 
@@ -92,9 +93,10 @@ Nothing has to be connected to start. Each one adds something, and the CRM shows
 | **Claude** | AI everywhere | Claude Code signed in on this computer, or an API key | Part of your Claude plan, or pay per use |
 | **Any other AI** | The same, instead of Claude or next to it: ChatGPT, Gemini, Grok, OpenRouter, Mistral, DeepSeek, Groq, Perplexity | An API key, or your ChatGPT plan | Part of your ChatGPT plan, or pay per use |
 | **Ollama** | AI models that run on your own computer | A strong computer | Free |
-| **Google** | Email and calendar, any number of inboxes | A Google account and 10 minutes for the setup | Free |
+| **Google** | Email and calendar, any number of inboxes | A Google account and 15 minutes for the setup, or an AI agent that does the clicking | Free |
 | **Twilio** | Texts, calls, voicemail | A Twilio account that is not on trial | About $1.15 a month for a number, 1 cent a text, 1 to 2 cents a minute. US texting needs a registration: $19.50 once and $1.50 a month for most businesses, $2 a month without a tax ID |
-| **Cloudflare** | Puts your booking links, website chat and email open tracking online, with one-click unsubscribe | A Cloudflare account | Free plan |
+| **Cloudflare** | Puts your booking links, website chat and email open tracking online, with one-click unsubscribe. Can run your whole CRM | A Cloudflare account | Free to start |
+| **Vercel** | Can run your whole CRM, with your data in your Supabase | A Vercel account on the Pro plan, and Supabase | From $33 a month |
 | **Supabase** | Your data in your own database, on every computer you use | A Supabase account | The free plan is enough to start |
 | **GitHub** | AI can look things up in your code | A GitHub account | Free |
 
@@ -123,11 +125,10 @@ The database is brought up to date at the next start, after a copy of it was sav
 ## What it does not do
 
 **Not there yet**
-- **Teams.** It is for one person: no logins, no rights. Teams are the next big thing we work on.
-- **Running online.** It lives on your computer. There is no hosted version, and it is not safe to put this one on a server.
-- **An app for your phone.** The CRM opens on the computer it runs on, and nowhere else.
+- **An app for your phone.** Once your CRM runs online, it opens in the browser there.
 
 **Good to know**
+- **It lives where you want it.** On your computer, or with one button under Settings > Connections on your own account at Cloudflare or Vercel. There is no hosted version of ours, and nobody but you has your data. Do not put the folder on a server by hand: without that button nobody would have to sign in.
 - **It works while it is open.** With the computer asleep or the CRM closed, nothing comes in and nothing planned goes out. New messages are picked up afterwards. A text that is hours late is held back and marked, so nobody gets it at 3 at night. Booking links keep working.
 - New email and texts show up within seconds, not instantly.
 - No AI on the phone, no payments and invoices, no websites, no social media posts.

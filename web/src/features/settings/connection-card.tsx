@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronDown, Circle, CircleAlert, ExternalLink, Info, Minus } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -8,30 +8,27 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { useWanted } from '@/features/needs/ask'
+import { useOnline } from '@/features/needs/sleep'
 import { useNow } from '@/hooks/use-now'
 import { api } from '@/lib/api'
 import { ago, phoneText } from '@/lib/format'
-import { useAccount } from '@/lib/queries'
+import { CONNECTION_CARDS, useAccount } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { ConnectionFace, WHOLE } from './connection-topics'
 import { openGoogle } from './google-sign-in'
 
-const KEY = ['connection-cards']
-/** How every connection is doing, from what the CRM knows already. */
-export const useConnectionCards = () => useQuery({ queryKey: KEY, queryFn: () => api.get<Card[]>('/connections/cards'), refetchInterval: q => (q.state.data?.some(c => c.test?.state === 'running') ? 1_000 : 60_000) })
-
 type Props = { connection: Connection; /** Undefined while loading. */ card: Card | undefined; open: boolean; /** A link has just led here. */ linked: boolean; onToggle: () => void; children: ReactNode }
 /** One connection: folded it says what it is and how it is doing, and opened it has everything about it. */
 export function ConnectionCard({ connection, card, open, linked, onToggle, children }: Props) {
-  const inside = useId(), { key, name } = connection, problem = card?.problem, on = card && card.state !== 'off', wanted = useWanted() === key
-  const verb = card && !problem && !open && (card.state === 'off' ? 'Connect' : card.state === 'started' && 'Continue')
+  const inside = useId(), { key, name } = connection, problem = card?.problem, next = !problem && !open && card?.next, on = card && card.state !== 'off', wanted = useWanted() === key, online = useOnline()
+  const verb = card && !problem && !open && !next && (card.state === 'off' ? 'Connect' : card.state === 'started' && (key === 'google' ? 'Connect yours' : 'Continue'))
   return (
     <section id={key} aria-label={name} className={cn('scroll-mt-6 rounded-lg transition-colors duration-700', linked && 'bg-brand-soft', wanted && 'inset-ring-2 inset-ring-brand/40')}>
-      <ConnectionFace connection={connection} costs={card?.costs ?? undefined} says={on && card.detail || undefined} title={<button type="button" aria-expanded={open} aria-controls={inside} onClick={onToggle} className={WHOLE}>{verb && <span className="sr-only">{verb} </span>}{name}</button>}>
+      <ConnectionFace connection={connection} costs={card?.costs ?? undefined} says={on && card.detail || (key === 'supabase' && online ? 'Optional. A second copy.' : undefined)} title={<button type="button" aria-expanded={open} aria-controls={inside} onClick={onToggle} className={WHOLE}>{verb && <span className="sr-only">{verb} </span>}{name}</button>}>
         {/* As wide as the button, so the words in front stay where they are when it is opened. */}
-        <span className="flex min-w-20 items-center justify-end gap-2.5">{card && (verb ? <span aria-hidden className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'text-foreground group-hover:bg-accent dark:group-hover:bg-input/50')}>{verb}</span> : <>
-          {(problem || card.state === 'on' || card.state === 'busy') && <span className="flex items-center gap-1.5"><span aria-hidden className={cn('size-1.5 rounded-full', problem ? 'bg-warning' : card.state === 'on' ? 'bg-success' : 'bg-muted-foreground/40')} />{problem ? 'Needs you' : card.state === 'on' ? 'Connected' : 'Getting ready'}</span>}
-          <ChevronDown aria-hidden className={cn('size-4 shrink-0 transition-transform', open && 'rotate-180')} />
+        <span className={cn('flex min-w-20 items-center justify-end gap-2.5', next && 'max-sm:flex-col max-sm:items-end max-sm:gap-1.5')}>{card && (verb ? <span aria-hidden className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'text-foreground group-hover:bg-accent dark:group-hover:bg-input/50')}>{verb}</span> : <>
+          {(problem || card.next || card.state === 'on' || card.state === 'busy') && <span className="flex items-center gap-1.5"><span aria-hidden className={cn('size-1.5 rounded-full', problem ? 'bg-warning' : card.state === 'busy' ? 'bg-muted-foreground/40' : 'bg-success')} />{problem ? 'Needs you' : card.state === 'busy' ? 'Getting ready' : 'Connected'}</span>}
+          {next ? <Button asChild size="sm" variant="outline" className="relative z-1 text-foreground"><Link to={next.url}>{next.label}</Link></Button> : <ChevronDown aria-hidden className={cn('size-4 shrink-0 transition-transform', open && 'rotate-180')} />}
         </>)}</span>
       </ConnectionFace>
       {problem && !(open && problem.inside) && (
@@ -61,7 +58,7 @@ function Solve({ fix, onOpen }: { fix: Fix; onOpen?: () => void }) {
 function TestIt({ card, name }: { card: Card; name: string }) {
   const qc = useQueryClient(), { test, accounts } = card
   const [account, setAccount] = useState<string>()
-  const start = useMutation({ mutationFn: (input: { kind: TestKind; account?: string; phone?: string }) => api.post<Card[]>(`/connections/${card.key}/test`, input), onError: () => {}, onSuccess: cards => { qc.setQueryData(KEY, cards) } })
+  const start = useMutation({ mutationFn: (input: { kind: TestKind; account?: string; phone?: string }) => api.post<Card[]>(`/connections/${card.key}/test`, input), onError: () => {}, onSuccess: cards => { qc.setQueryData(CONNECTION_CARDS.queryKey, cards) } })
   const busy = start.isPending || test?.state === 'running', kind = start.isPending ? start.variables.kind : test?.kind
   return (
     <div className="space-y-4 border-t px-4 py-4">

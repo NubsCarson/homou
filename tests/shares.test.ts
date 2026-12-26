@@ -131,7 +131,7 @@ it('asks for shares that name exactly its mailboxes, and warns when one takes mu
   for (const email of [{ shares: { a: 50, c: 50 } }, { shares: { a: 100 } }, { mailboxes: ['a'] }] as Partial<EmailSettings>[]) expect(() => saveWorkflow(w.id, { settings: { email } })).toThrow('Give every mailbox it sends from a share')
   saveWorkflow(w.id, { settings: { email: { mailboxes: ['a'], shares: null } } })
   expect(getWorkflow(w.id).settings.email).toMatchObject({ mailboxes: ['a'], shares: null, sharesSince: Date.now() })
-  const r = await app.request(`http://localhost:4747/api/workflows/${w.id}/mailboxes/b/let-go`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1' } })
+  const r = await app.request(`http://localhost:4747/api/workflows/${w.id}/mailboxes/b/let-go`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1' } }, { door: 'home' })
   expect(await r.json()).toEqual({ people: 0 })
 })
 it('shares out people a trigger brings the same way, and holds them when theirs cannot send', async () => {

@@ -1,8 +1,7 @@
-import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm'
-import { matches } from '../../shared/conditions.ts'
+import { and, asc, eq, inArray, lte, sql, type SQL } from 'drizzle-orm'
 import type { Workflow, WorkflowRun, WorkflowStep } from '../../shared/types.ts'
 import { stepDef, triggerDef } from '../../shared/workflows.ts'
-import { aiRuns, approvals, db, messages, workflowPeople, workflowRuns } from '../db/index.ts'
+import { aiRuns, approvals, db, messages, withDeleted, workflowPeople, workflowRuns } from '../db/index.ts'
 import { changed, currentActor, eventsSettled, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
@@ -10,13 +9,15 @@ import { mailReadSince } from '../providers/google-sync.ts'
 import { connectionStatus } from '../providers/index.ts'
 import { findAppointment } from '../services/calendars.ts'
 import { findContact } from '../services/contacts.ts'
+import { alone, nameOf } from '../services/members.ts'
 import { findOpportunity } from '../services/opportunities.ts'
 import { after, enter, isAhead, locate } from './graph.ts'
 import { forgetTries } from './email.ts'
 import { place } from './live.ts'
 import { startPeople } from './people.ts'
-import { alertOnce, contextOf, dropApproval, failRun, findPerson, finish, getRun, getVersion, getWorkflow, GOING, isPaced, log, saveRun, setWorkflow, varsOf, wait, type Vars } from './runs.ts'
+import { alertOnce, contextOf, dropApproval, engine, failRun, findPerson, finish, getRun, getVersion, getWorkflow, GOING, isPaced, log, saveRun, setWorkflow, varsOf, wait, type Vars } from './runs.ts'
 import { aiOff, cannotRepeat, goalLost, HANDLERS, isSetUp, MAYBE_SENT, type Hold, type Outcome, type Visit } from './steps.ts'
+import { holds, keepers, makerOf } from './team.ts'
 
 export type EnrollIds = { contactId?: string | null; opportunityId?: string | null; appointmentId?: string | null; messageId?: string | null }
 export type TriggerInfo = { type: string; label?: string; key?: string }
@@ -38,14 +39,15 @@ export function enrollAs(wf: Workflow, ids: EnrollIds, trigger: TriggerInfo, var
   if (contactId && !findContact(contactId)) return { why: 'The contact was deleted' }
   const depth = currentActor().depth + 1
   if (depth > MAX_DEPTH) {
-    alertOnce(`loop:${wf.id}`, DAY, `"${wf.name}" was held back`, { body: `Automations kept setting off other automations, ${MAX_DEPTH} in a row, so this one did not start. Check for automations that trigger each other.`, link: `/workflows/${wf.id}` })
+    alertOnce(`loop:${wf.id}`, DAY, `"${wf.name}" was held back`, { body: `Automations kept setting off other automations, ${MAX_DEPTH} in a row, so this one did not start. Check for automations that trigger each other.`, link: `/workflows/${wf.id}`, to: keepers(wf) })
     return { why: 'Too many automations set each other off' }
   }
   const mine = and(eq(workflowRuns.workflowId, wf.id), eq(workflowRuns.test, false), contactId ? eq(workflowRuns.contactId, contactId) : sql`${workflowRuns.contactId} is null`)
-  if (trigger.key && db.select({ id: workflowRuns.id }).from(workflowRuns).where(and(mine, sql`json_extract(${workflowRuns.trigger}, '$.key') = ${trigger.key}`)).get()) return { why: 'It already ran for this' }
+  // Also for a deal that was deleted since, or they would get everything a second time.
+  if (trigger.key && withDeleted(() => db.select({ id: workflowRuns.id }).from(workflowRuns).where(and(mine, sql`json_extract(${workflowRuns.trigger}, '$.key') = ${trigger.key}`)).get())) return { why: 'It already ran for this' }
   // Each appointment is its own reason to start, so these always may.
   if (contactId && !trigger.type.startsWith('appointment_')) {
-    const before = db.select({ status: workflowRuns.status, opportunityId: workflowRuns.opportunityId }).from(workflowRuns).where(mine).all()
+    const before = withDeleted(() => db.select({ status: workflowRuns.status, opportunityId: workflowRuns.opportunityId }).from(workflowRuns).where(mine).all())
     // Another deal is too, next to a run that is about a different one.
     const ownDeal = !!triggerDef(trigger.type)?.scopes.includes('opportunity')
     if (before.some(r => (r.status === 'active' || r.status === 'waiting') && !(ownDeal && r.opportunityId && r.opportunityId !== opportunityId))) return { why: 'They are already in it' }
@@ -62,7 +64,7 @@ export function insertRun(workflowId: string, versionId: string, ids: EnrollIds,
       stepId: graph.steps[0]?.id ?? null, trigger, depth: o.depth, test: !!o.test, vars: { ...o.vars, messageId: ids.messageId, appointmentId: ids.appointmentId },
     }).returning().get()
     if (run.test || !run.contactId) return run
-    db.insert(workflowPeople).values({ workflowId, contactId: run.contactId, runId: run.id, startedAt: run.createdAt })
+    db.insert(workflowPeople).values({ workflowId, contactId: run.contactId, runId: run.id, startedAt: run.createdAt, memberId: currentActor().by })
       .onConflictDoUpdate({ target: [workflowPeople.workflowId, workflowPeople.contactId], set: { runId: run.id, startedAt: sql`coalesce(${workflowPeople.startedAt}, ${run.createdAt})`, leftOut: null } }).run()
     if (getWorkflow(workflowId).finishedAt) setWorkflow(workflowId, { finishedAt: null })
     return run
@@ -74,7 +76,8 @@ export function insertRun(workflowId: string, versionId: string, ids: EnrollIds,
 // ---- Stopping ----
 
 export const goingRuns = (where = sql`1`) => db.select().from(workflowRuns).where(and(inArray(workflowRuns.status, [...GOING]), eq(workflowRuns.test, false), where)).orderBy(asc(workflowRuns.createdAt), sql`rowid`).all()
-export const stopRuns = (which: (run: WorkflowRun) => boolean, reason: string) => goingRuns().filter(which).filter(r => finish(r, 'removed', reason)).length
+/** Also for people who were deleted, or they would go on with something that is over once they are brought back. */
+export const stopRuns = (which: (run: WorkflowRun) => boolean, reason: string) => withDeleted(() => goingRuns().filter(which).filter(r => finish(r, 'removed', reason)).length)
 
 type Ended = NonNullable<WorkflowRun['outcome']>
 /** What still counts after it was over for someone. An answer can turn out to be a bounce or an unsubscribe, never the other way round. */
@@ -194,7 +197,9 @@ async function visit(id: string): Promise<boolean> {
   const def = stepDef(step.type)
   return (def?.ai ? aiGate : def?.outbound || step.type === 'webhook' ? sendGate : open)(async () => {
     await myTurn()
-    return runAs({ actor: 'workflow', runId: id, depth: run.depth }, () => runStep(id, step))
+    // It works for whoever made it, whoever set it off, and reaches everybody. Trying one out only shows what the person who does it may see.
+    const { by, eyes } = currentActor(), whose = run.test ? { by, eyes, looks: true } : { by: alone() ? null : makerOf(getWorkflow(run.workflowId)), eyes: null, looks: false }
+    return runAs({ actor: 'workflow', runId: id, depth: run.depth, ...whose }, () => runStep(id, step))
   })
 }
 
@@ -290,7 +295,7 @@ export function jumpTo(run: WorkflowRun, goalId: string) {
 /** Whether a run that waits for something other than the clock can carry on. */
 export function isReady(run: WorkflowRun): boolean {
   const state = varsOf(run).state ?? {}
-  if (run.waitFor?.type === 'conditions') return matches(contextOf(run), run.waitFor.filters)
+  if (run.waitFor?.type === 'conditions') return holds(getWorkflow(run.workflowId), contextOf(run), run.waitFor.filters)
   if (state.approvalId) return db.select({ status: approvals.status }).from(approvals).where(eq(approvals.id, state.approvalId)).get()?.status !== 'pending'
   if (state.aiRunId) return !['running', 'needs_approval'].includes(db.select({ status: aiRuns.status }).from(aiRuns).where(eq(aiRuns.id, state.aiRunId)).get()?.status ?? '')
   if (state.waits) return isSetUp(state.waits)
@@ -344,11 +349,12 @@ export function tick(now = Date.now()) {
 export function restart() { for (const all of [busy, jobs, reached, moving, turns, lost]) all.clear(); aiGate = gate(2); sendGate = gate(3); line.length = 0; lastTick = holdUntil = awakeSince = lastLook = 0 }
 
 /**
- * Picks up after a restart. Anything that was on its way out when the CRM closed is never sent again:
+ * Picks up after a restart, and with `which` for somebody who was deleted in the middle of a step and is back. Anything that was on its way out when the CRM closed is never sent again:
  * either it is known to have gone, or the run stops and says it may have.
  */
-export function recoverRuns() {
-  for (const run of db.select().from(workflowRuns).where(eq(workflowRuns.status, 'active')).orderBy(asc(workflowRuns.createdAt), sql`rowid`).all()) {
+export function recoverRuns(which?: SQL) {
+  for (const run of db.select().from(workflowRuns).where(and(eq(workflowRuns.status, 'active'), which)).orderBy(asc(workflowRuns.createdAt), sql`rowid`).all()) {
+    if (busy.has(run.id)) continue
     if (run.test) { finish(run, 'removed', 'The CRM closed during this test'); continue }
     const { graph } = getVersion(run.versionId)!, vars = varsOf(run), { started } = vars
     const step = started && started.stepId === run.stepId ? locate(graph, started.stepId)?.step : null
@@ -372,6 +378,8 @@ export function recoverRuns() {
   }
 }
 
+engine.recover = recoverRuns
+
 /** Starts a failed run again at the step that failed. */
 export function retry(id: string) {
   const run = getRun(id)
@@ -385,7 +393,7 @@ export function skipFailed(id: string) {
   const run = getRun(id), graph = run && getVersion(run.versionId)!.graph, step = run?.stepId ? locate(graph!, run.stepId)?.step : undefined
   if (run?.status !== 'failed' || !step) throw new AppError('Only a step that failed can be skipped')
   const next = after(graph!, step.id)
-  log(run, step, 'skipped', 'Skipped by you')
+  log(run, step, 'skipped', alone() ? 'Skipped by you' : `Skipped by ${nameOf(currentActor().by)}`)
   db.update(workflowRuns).set({ stepId: next, reason: null, ...(next ? { status: 'active' as const, finishedAt: null } : { status: 'completed' as const }), vars: { ...varsOf(run), state: undefined, started: undefined, burst: 0, jumps: 0 } }).where(eq(workflowRuns.id, id)).run()
   if (next) void advance(id)
 }

@@ -20,6 +20,10 @@ export async function startFakeTwilio(port = 0) {
     account: { sid: SID, friendly_name: 'Robin Studio', status: 'active', type: 'Full', auth_token: TOKEN } as Json,
     keys: new Map<string, string>(), numbers: [] as Json[], services: new Map<string, Json>(), apps: new Map<string, Json>(),
     messages: [] as Json[], media: {} as Record<string, { mime: string; data: string }[]>, calls: [] as Json[], recordings: [] as Json[], transcripts: {} as Record<string, string>,
+    /** What every recording sounds like, for a copy to look at. */ sound: undefined as Buffer | undefined,
+    /** Writing calls down. `terms`: the account said yes to them. `said`: by recording, who spoke on which track. `ends`: how the next one ends. */
+    writer: { terms: true, services: [] as Json[], made: [] as Json[], said: {} as Record<string, [track: number, at: number, text: string][]>, ends: 'completed' },
+    queues: [] as Json[], redirect: undefined as ((sid: string, to: Record<string, string>) => void) | undefined,
     balance: '20.50', /** How the next text or call that is asked for ends. */ ends: 'delivered', placed: [] as Json[],
     /** `record`: the campaign as it was sent. */
     messaging: [] as { sid: string; numbers: string[]; campaign: string | null; errors?: Json[]; name?: string; form?: Json; record?: Json }[], tollFree: [] as Json[],
@@ -52,7 +56,7 @@ export async function startFakeTwilio(port = 0) {
     trouble: [] as { match: RegExp; how: 'fail' | 'lose' | 'drop' | number; times: number }[],
     break(match: RegExp, how: 'fail' | 'lose' | 'drop' | number, times = 1) { twilio.trouble.push({ match, how, times }) },
     addNumber(phone: string, extra: Json = {}) {
-      const row = { sid: id('PN'), phone_number: phone, voice_url: 'https://demo.twilio.com/welcome/voice/', voice_method: 'POST', sms_url: 'https://demo.twilio.com/welcome/sms/reply/', voice_application_sid: '', sms_application_sid: '', trunk_sid: null, type: 'local', capabilities: { voice: true, sms: true, mms: true }, ...extra }
+      const row = { sid: id('PN'), phone_number: phone, voice_url: 'https://demo.twilio.com/welcome/voice/', voice_method: 'POST', voice_fallback_url: '', voice_fallback_method: 'POST', sms_url: 'https://demo.twilio.com/welcome/sms/reply/', voice_application_sid: '', sms_application_sid: '', trunk_sid: null, type: 'local', capabilities: { voice: true, sms: true, mms: true }, ...extra }
       twilio.numbers.push(row)
       return row
     },
@@ -66,11 +70,11 @@ export async function startFakeTwilio(port = 0) {
       const at = new Date(Date.now() - 60_000).toUTCString()
       const parent = { sid: id('CA'), parent_call_sid: null, from, to, status: 'completed', duration: '40', start_time: at, end_time: at, date_created: at, date_updated: at, ...extra }
       twilio.calls.unshift(parent)
-      twilio.calls.unshift({ ...parent, sid: id('CA'), parent_call_sid: parent.sid, from: extra.line ?? twilio.numbers[0]?.phone_number, to: extra.dialed ?? to, status: typeof answered === 'number' ? 'completed' : answered, duration: String(typeof answered === 'number' ? answered : 0) })
+      twilio.calls.unshift({ ...parent, sid: id('CA'), parent_call_sid: parent.sid, from: extra.line ?? twilio.numbers[0]?.phone_number, to: extra.dialed ?? (from.startsWith('client:') ? to : 'client:somebody'), status: typeof answered === 'number' ? 'completed' : answered, duration: String(typeof answered === 'number' ? answered : 0) })
       return parent
     },
     record(call: Json, source: 'RecordVerb' | 'DialVerb', duration: number, transcript?: string) {
-      const row = { sid: id('RE'), call_sid: call.sid, source, status: 'completed', duration: String(duration), date_created: new Date().toUTCString() }
+      const row = { sid: id('RE'), call_sid: call.sid, source, status: 'completed', duration: String(duration), date_created: new Date().toUTCString(), start_time: new Date().toUTCString() }
       twilio.recordings.unshift(row)
       if (transcript) twilio.transcripts[row.sid] = transcript
       return row
@@ -97,6 +101,8 @@ export async function startFakeTwilio(port = 0) {
     }
     const at = (re: RegExp) => { m = re.exec(path); return !!m }
 
+    // Its pages say 1,000, but the real one refused more than 100 on 25 December. The oldest part of it, with .json at the end, takes 1,000.
+    if (Number(query.get('PageSize')) > 100 && !path.endsWith('.json')) return no(20001, 'Must be less than or equal to 100')
     if (path === `${API}.json`) return { json: twilio.account }
     if (path === '/iam/v1/Keys' && method === 'POST') { const sid = id('SK'); twilio.keys.set(sid, `secret-${sid}`); return { json: { sid, secret: `secret-${sid}` } } }
 
@@ -108,7 +114,7 @@ export async function startFakeTwilio(port = 0) {
       const row = twilio.numbers.find(x => x.sid === m![1])
       if (!row) return { status: 404, json: { code: 20404, message: 'not found' } }
       if (method === 'DELETE') { twilio.numbers.splice(twilio.numbers.indexOf(row), 1); return { status: 204 } }
-      const names: Record<string, string> = { VoiceUrl: 'voice_url', VoiceMethod: 'voice_method', SmsUrl: 'sms_url', VoiceApplicationSid: 'voice_application_sid', TrunkSid: 'trunk_sid' }
+      const names: Record<string, string> = { VoiceUrl: 'voice_url', VoiceMethod: 'voice_method', VoiceFallbackUrl: 'voice_fallback_url', VoiceFallbackMethod: 'voice_fallback_method', SmsUrl: 'sms_url', VoiceApplicationSid: 'voice_application_sid', TrunkSid: 'trunk_sid' }
       if (method === 'POST') for (const [k, v] of Object.entries(body)) row[names[k]] = v
       return { json: { ...row, date_updated: new Date().toUTCString() } }
     }
@@ -153,18 +159,55 @@ export async function startFakeTwilio(port = 0) {
     if (method === 'GET' && at(/Messages\/(SM\w+)\.json$/)) { const row = twilio.messages.find(x => x.sid === m![1]); return row ? later(row) : { status: 404, json: { code: 20404 } } }
     if (path === `${API}/Balance.json`) return { json: { account_sid: SID, balance: twilio.balance, currency: 'USD' } }
     if (path === `${API}/Calls.json` && method === 'POST') { if (!body.Twiml && !body.Url) return { status: 400, json: { code: 21205, message: 'Url parameter is required' } }; if (body.To.startsWith('+1') && !twilio.profiles.some(p => p.status === 'twilio-approved')) return { status: 400, json: { code: 21216, message: 'API: Call blocked by Twilio' } }; const row = { sid: id('CA'), status: 'queued', from: body.From, to: body.To, twiml: body.Twiml }; twilio.placed.push(row); return { status: 201, json: row } }
+    // A call that goes on is told to do something else. `tests/fake-calls.ts` plays it.
+    if (method === 'POST' && at(/Calls\/(CA\w+)\.json$/)) { const row = twilio.calls.find(x => x.sid === m![1]); return !row ? missing : row.status !== 'in-progress' ? no(21220, 'Call is not in-progress. Cannot redirect.') : (twilio.redirect?.(row.sid, body), { json: row }) }
+    if (method === 'GET' && at(/Calls\/(CA\w+)\.json$/) && twilio.calls.some(x => x.sid === m![1])) return { json: twilio.calls.find(x => x.sid === m![1])! }
+    if (path === `${API}/Queues.json`) return { json: { queues: twilio.queues } }
+    if (method === 'DELETE' && at(/Queues\/(QU\w+)\.json$/)) { const row = twilio.queues.find(q => q.sid === m![1]); if (!row) return missing; if (row.current_size) return no(20001, 'Queue is not empty'); twilio.queues.splice(twilio.queues.indexOf(row), 1); return { status: 204 } }
     if (method === 'GET' && at(/Calls\/(CA\w+)\.json$/)) { const row = twilio.placed.find(x => x.sid === m![1]); return row ? later(row) : { status: 404, json: { code: 20404 } } }
     if (at(/Messages\/(\w+)\/Media\.json$/)) return { json: { media_list: (twilio.media[m![1]] ?? []).map((_, i) => ({ uri: `${path.replace('/api', '').replace('.json', '')}/${i}.json` })) } }
     if (at(/Messages\/(\w+)\/Media\/(\d)$/)) { const f = twilio.media[m![1]][Number(m![2])]; return { body: Buffer.from(f.data), type: f.mime } }
 
-    if (path === `${API}/Calls.json`) return page(twilio.calls, 'calls')
-    if (path === `${API}/Recordings.json`) return page(twilio.recordings, 'recordings')
-    if (at(/Recordings\/(\w+)\.mp3$/)) return { body: Buffer.from(`audio ${m![1]}`), type: 'audio/mpeg' }
+    if (path === `${API}/Calls.json`) return page(twilio.calls.filter(x => !query.get('ParentCallSid') || x.parent_call_sid === query.get('ParentCallSid')), 'calls')
+    if (path === `${API}/Recordings.json`) return page(twilio.recordings.filter(x => !query.get('CallSid') || x.call_sid === query.get('CallSid')), 'recordings')
+    if (at(/Recordings\/(\w+)\.mp3$/)) return { body: twilio.sound ?? Buffer.from(`audio ${m![1]}`), type: 'audio/mpeg' }
     if (at(/Recordings\/(\w+)\/Transcriptions\.json$/)) return { json: { transcriptions: twilio.transcripts[m![1]] ? [{ status: 'completed', transcription_text: twilio.transcripts[m![1]] }] : [] } }
 
+    // ---- Writing calls down ----
+    if (path === '/intelligence/v2/Services' && method === 'POST') {
+      const wrong = fields(['UniqueName'], ['FriendlyName', 'LanguageCode', 'AutoTranscribe'])
+      if (wrong) return wrong
+      if (!twilio.writer.terms) return { status: 403, json: { code: 95250, message: 'AI/ML Features Addendum has not been accepted' } }
+      const row = { sid: id('GA'), unique_name: body.UniqueName }
+      twilio.writer.services.push(row)
+      return { status: 201, json: row }
+    }
+    if (at(/^\/intelligence\/v2\/Services\/(GA\w+)$/) && method === 'DELETE') { const i = twilio.writer.services.findIndex(x => x.sid === m![1]); if (i < 0) return missing; twilio.writer.services.splice(i, 1); return { status: 204 } }
+    if (path === '/intelligence/v2/Transcripts') {
+      if (method === 'GET') return rows(twilio.writer.made.filter(t => t.source === query.get('SourceSid')), 'transcripts')
+      const wrong = fields(['ServiceSid', 'Channel'])
+      if (wrong) return wrong
+      if (!twilio.writer.services.some(x => x.sid === body.ServiceSid)) return missing
+      const source = JSON.parse(body.Channel).media_properties.source_sid
+      if (twilio.writer.made.some(t => t.source === source)) return no(20001, 'A transcript already exists for this recording')
+      const row = { sid: id('GT'), source, status: 'queued' }
+      twilio.writer.made.push(row)
+      return { status: 201, json: row }
+    }
+    if (at(/^\/intelligence\/v2\/Transcripts\/(GT\w+)(\/Sentences)?$/)) {
+      const row = twilio.writer.made.find(t => t.sid === m![1])
+      if (!row) return missing
+      if (method === 'DELETE') { twilio.writer.made.splice(twilio.writer.made.indexOf(row), 1); return { status: 204 } }
+      if (m![2]) return rows((twilio.writer.said[row.source] ?? []).map(([media_channel, start_time, transcript], sentence_index) => ({ media_channel, sentence_index, start_time: String(start_time), transcript })), 'sentences')
+      // The real one takes a few looks until it is done.
+      row.looks = (row.looks ?? 0) + 1
+      row.status = row.looks > 1 ? twilio.writer.ends : 'in-progress'
+      return { json: row }
+    }
     if (path === '/messaging/v1/Tollfree/Verifications') return { json: { verifications: twilio.tollFree.filter(v => v.tollfree_phone_number_sid === query.get('TollfreePhoneNumberSid')) } }
     // ---- Who the business is ----
-    if (path === '/trusthub/v1/Policies') return rows(POLICIES, 'results')
+    // The real list does not name the rule set of a new business.
+    if (path === '/trusthub/v1/Policies') return rows(POLICIES.slice(1), 'results')
     if (at(/^\/trusthub\/v1\/Policies\/(RN\w+)$/)) return POLICIES.some(p => p.sid === m![1]) ? { json: POLICIES.find(p => p.sid === m![1])! } : missing
     if (at(/^\/trusthub\/v1\/(CustomerProfiles|TrustProducts)$/)) {
       const list = m![1] === 'TrustProducts' ? twilio.products : twilio.profiles
@@ -224,6 +267,7 @@ export async function startFakeTwilio(port = 0) {
       const wrong = fields(['CustomerProfileBundleSid', 'A2PProfileBundleSid'], ['BrandType', 'Mock', 'SkipAutomaticSecVet'])
       if (wrong) return wrong
       const handedIn = [twilio.profiles.find(p => p.sid === body.CustomerProfileBundleSid), twilio.products.find(p => p.sid === body.A2PProfileBundleSid)].every(b => b && b.status !== 'draft')
+      if (twilio.brands.some(b => b.customer_profile_bundle_sid === body.CustomerProfileBundleSid && b.a2p_profile_bundle_sid === body.A2PProfileBundleSid)) return { status: 409, json: { code: 20409, message: 'Duplicate Brand can not be saved' } }
       const mock = body.Mock === 'true', quick = body.SkipAutomaticSecVet === 'true', sole = body.BrandType === 'SOLE_PROPRIETOR', now = new Date().toISOString()
       if (!mock) twilio.charged.push({ what: 'business', cents: quick || sole ? 450 : 4600 })
       const row = { sid: id('BN'), customer_profile_bundle_sid: body.CustomerProfileBundleSid, a2p_profile_bundle_sid: body.A2PProfileBundleSid, brand_type: body.BrandType ?? 'STANDARD', status: !handedIn ? 'FAILED' : mock ? twilio.practice : 'PENDING', identity_status: mock ? 'VERIFIED' : 'SELF_DECLARED', tcr_id: null, brand_score: null, errors: handedIn ? [] : [{ error_code: 30793, description: 'Validation problems with connected bundles' }], mock, skip_automatic_sec_vet: quick, date_created: now, date_updated: now }

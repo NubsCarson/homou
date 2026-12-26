@@ -22,14 +22,14 @@ import { createWorkflow, publish, saveWorkflow } from '../server/workflows/store
 import { type Brain, FakeModels, GOOD_KEYS } from './fake-models.ts'
 
 // Whoever runs these tests may be signed in to Claude Code. That is not looked at.
-vi.mock('../server/ai/models.ts', async original => ({ ...await original<typeof import('../server/ai/models.ts')>(), signedIn: async () => false }))
+vi.mock('../server/ai/models.ts', async original => ({ ...await original<typeof import('../server/ai/models.ts')>(), signedIn: async () => 'missing' }))
 
 /** Automations with every AI company, over the wire to stand-ins. */
 const fakes = new FakeModels()
 const link = (company: 'openai' | 'gemini' | 'mistral') => connectCompany(company, { mode: 'key', key: GOOD_KEYS[company] })
 const says = (brain: Brain) => { fakes.brain = brain }
 const models = () => fakes.asked.flatMap(a => (a.heard ? [a.heard.body.model as string] : []))
-const post = async (url: string, body: unknown) => { const res = await app.request(`http://localhost:4747/api${url}`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: res.status, body: await res.json() } }
+const post = async (url: string, body: unknown) => { const res = await app.request(`http://localhost:4747/api${url}`, { method: 'POST', headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }, { door: 'home' }); return { status: res.status, body: await res.json() } }
 const settled = async () => { await workflowsSettled(); await eventsSettled() }
 const write = (model?: ModelChoice): WorkflowStep => ({ id: 'ai_write_1', type: 'ai_write', config: { prompt: 'Write a line', ...(model && { model }) } })
 const made = (steps: WorkflowStep[]) => createWorkflow({ name: 'Welcome', graph: { triggers: [{ id: 't', type: 'manual', config: {} }], steps }, settings: { window: null } })

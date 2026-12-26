@@ -2,11 +2,13 @@ import { Copy, Ellipsis, Plus, Power, Search, Trash2, UserPlus, Zap } from 'luci
 import { useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router'
 import { toast } from 'sonner'
+import { FIRST_ID } from '@shared/team'
 import type { WorkflowStep } from '@shared/types'
 import type { WorkflowSummary } from '@shared/views'
 import { eachStep, stepDef } from '@shared/workflows'
 import { useConfirm } from '@/components/app/confirm'
 import { EmptyState, Page } from '@/components/app/page'
+import { PersonAvatar } from '@/components/app/person'
 import { SearchInput } from '@/components/app/search-input'
 import { TabBar, TabButton } from '@/components/app/tab-bar'
 import { Button } from '@/components/ui/button'
@@ -26,7 +28,7 @@ import { useSwitch } from '@/features/workflows/turn-on'
 import { useNow } from '@/hooks/use-now'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { showError } from '@/lib/api'
-import { useMailboxes } from '@/lib/queries'
+import { useMailboxes, useTeam } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
 const TABS = [{ value: '', label: 'Automations' }, { value: 'email-stats', label: 'Email stats' }, { value: 'mailboxes', label: 'Mailboxes' }, { value: 'never-email', label: 'Never email' }]
@@ -34,7 +36,7 @@ export default function AutomationsPage() {
   const [params] = useSearchParams(), navigate = useNavigate(), tab = TABS.find(t => t.value === params.get('tab'))?.value ?? '', { data: all, error } = useWorkflows(), { data: mailboxes } = useMailboxes()
   if (params.get('new') === '1') return <Navigate to="/workflows/new" replace />
   return (
-    <Page title="Automations" count={all?.length || undefined} flush actions={!tab && (all ? all.length > 0 : !error) && <Button size="sm" asChild><Link to="/workflows/new"><Plus />New automation</Link></Button>}>
+    <Page title="Automations" count={all?.length || undefined} flush actions={!tab && (all ? all.length > 0 : !error) && <Button size="sm" asChild><Link to="/workflows/new"><Plus /><span className="@max-[25rem]:sr-only">New automation</span></Link></Button>}>
       <div className="flex h-full flex-col">
         <TabBar aria-label="Automations">{TABS.map(t => <TabButton key={t.value} active={tab === t.value} count={t.value === 'mailboxes' ? mailboxes?.length : undefined} onClick={() => navigate(t.value ? `/workflows?tab=${t.value}` : '/workflows')}>{t.label}</TabButton>)}</TabBar>
         <div className="@container min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
@@ -45,8 +47,10 @@ export default function AutomationsPage() {
   )
 }
 
-const COLUMNS = 'grid grid-cols-[2rem_minmax(0,1fr)_2rem] items-center gap-x-4 px-4 @2xl:grid-cols-[2rem_minmax(0,1fr)_6rem_4.5rem_4.5rem_1.75rem] @4xl:grid-cols-[2rem_minmax(0,1fr)_9rem_6rem_4.5rem_4.5rem_1.75rem]'
+const COLUMNS = 'grid grid-cols-[2rem_minmax(0,1fr)_2rem] items-center gap-x-4 px-4 @2xl:grid-cols-[2rem_minmax(0,1fr)_6rem_4.5rem_4.5rem_1.75rem] @4xl:grid-cols-[2rem_minmax(0,1fr)_9rem_6rem_4.5rem_4.5rem_1.75rem] @7xl:grid-cols-[2rem_4fr_2fr_repeat(3,1fr)_1.75rem]'
 const SHOW = [{ value: '', label: 'All', fits: () => true }, { value: 'campaigns', label: 'Email campaigns', fits: (w: WorkflowSummary) => w.campaign }, { value: 'other', label: 'Everything else', fits: (w: WorkflowSummary) => !w.campaign }]
+/** Whoever made it. A face only when that is somebody else. */
+const maker = (w: WorkflowSummary) => w.memberId ?? FIRST_ID
 const rate = (r: number | null) => (r == null ? '-' : percent(r, 1))
 function List() {
   useNow()
@@ -54,7 +58,7 @@ function List() {
   const set = (patch: Record<string, string>) => setParams(prev => { const p = new URLSearchParams(prev); for (const [k, v] of Object.entries(patch)) if (v) p.set(k, v); else p.delete(k); return p }, { replace: true })
   const setSearch = (text: string) => { setText(text); set({ q: text }) }
   const { data, error, refetch } = useWorkflows(), names = useNames(), navigate = useNavigate(), confirm = useConfirm(), power = useSwitch()
-  const [adding, setAdding] = useState<{ id: string; open: boolean } | null>(null)
+  const [adding, setAdding] = useState<{ id: string; open: boolean } | null>(null), team = useTeam()
 
   // Switching one on or off changes it, and must not make it jump to the top while you look at it.
   const order = useRef<string[]>([])
@@ -67,7 +71,7 @@ function List() {
   if (error && !all) return <EmptyState icon={Zap} title="The automations did not load" description={error.message}><Button variant="outline" onClick={() => void refetch()}>Try again</Button></EmptyState>
   if (all && !all.length) return <EmptyState icon={Zap} title="Let the CRM do the follow-up" description="Email a list of people a little each day, or text new leads the moment they come in." className="py-20"><Button asChild><Link to="/workflows/new"><Plus />New automation</Link></Button></EmptyState>
   return (
-    <div className="mx-auto max-w-[69rem]">
+    <div>
       <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
         <SearchInput placeholder="Search" value={search} onChange={setSearch} />
         <div role="group" aria-label="Which automations" className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
@@ -84,7 +88,7 @@ function List() {
                 <li key={w.id} className={cn(COLUMNS, 'relative py-2.5 hover:bg-muted/40')}>
                   <Switch className="relative z-10" aria-label={`${w.name} is ${state === 'on' ? 'on' : state === 'paused' ? 'paused' : 'off'}`} checked={state === 'on'} disabled={power.busy === w.id} onCheckedChange={() => toggle(w)} />
                   <div className="min-w-0">
-                    <p className="flex min-w-0 items-center gap-2"><Link to={to} className="truncate font-medium outline-none after:absolute after:inset-0 focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset">{w.name}</Link>{w.campaign && <span className="flex @max-md:hidden"><CampaignBadge /></span>}{w.hasUnpublishedChanges && state === 'on' && <span className="shrink-0 text-xs text-muted-foreground @max-md:hidden">Changes not live yet</span>}</p>
+                    <p className="flex min-w-0 items-center gap-2"><Link to={to} className="truncate font-medium outline-none after:absolute after:inset-0 focus-visible:after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset">{w.name}</Link>{team.length > 0 && maker(w) !== team[0].id && <PersonAvatar id={maker(w)} alone />}{w.campaign && <span className="flex @max-md:hidden"><CampaignBadge /></span>}{w.hasUnpublishedChanges && state === 'on' && <span className="shrink-0 text-xs text-muted-foreground @max-md:hidden">Changes not live yet</span>}</p>
                     <p title={[line.who, line.now].filter(Boolean).join(' · ')} className="truncate text-[13px] text-muted-foreground">{line.who}{line.now && <> · <span className={cn(line.stuck && 'text-warning')}>{line.now}</span></>}</p>
                     {(p.total > 0 || w.failedRuns > 0) && <p className="text-[13px] text-muted-foreground tabular-nums @2xl:hidden">{[p.total > 0 && `${who} ${p.total === 1 ? 'person' : 'people'}`, w.answered != null && `${rate(w.answered)} answered`, w.failedRuns > 0 && `${w.failedRuns.toLocaleString()} failed`].filter(Boolean).join(', ')}</p>}
                   </div>

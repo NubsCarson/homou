@@ -4,24 +4,27 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { boxesOf, DEFAULT_EMAIL, type Landed, type MailboxView } from '@shared/campaigns'
+import { FIRST_ID } from '@shared/team'
 import type { WorkflowSummary } from '@shared/views'
 import { emailSteps, wordingLetter, wordingsOf } from '@shared/workflows'
 import { FieldInput } from '@/components/app/field-input'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { Spinner } from '@/components/ui/spinner'
 import { Signature } from '@/features/settings/business'
-import { AccountUses, Choice, Disconnect, patchMailbox, PublishApp } from '@/features/settings/google-account'
+import { AccountUses, Choice, Disconnect, MailboxPeople, PublishApp } from '@/features/settings/google-account'
 import { Away, CopyLine, openGoogle, SignInStatus, useSignIn } from '@/features/settings/google-sign-in'
 import { useWorkflows } from '@/features/workflows/data'
 import { api } from '@/lib/api'
 import { ago, plural } from '@/lib/format'
 import { putBack, queryClient as qc, useAccount, useMailboxes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { Amount, Block, Chip, Field, LIST, tagsOf, Toggle, Words } from './mailbox-parts'
-import { DOT, stateOf } from './mailbox-state'
+import { LIST, patchMailbox } from './data'
+import { Amount, Block, Chip, Field, tagsOf, Toggle, Words } from './mailbox-parts'
+import { DOT, offText, stateOf } from './mailbox-state'
 
 /** Keeps the content in place while the sheet slides out. */
 function Side<T>({ of, open, onClose, children }: { of: T | undefined; open: boolean; onClose: () => void; children: (of: T) => ReactNode }) {
@@ -45,7 +48,8 @@ export function SignInAgain({ mailbox: m, size, className }: { mailbox: MailboxV
 }
 function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => void }) {
   const { data: account } = useAccount(), signIn = useSignIn(), { data: all = [] } = useMailboxes()
-  const set = (patch: Partial<MailboxView>) => void patchMailbox(m.id, patch), { tone, text } = stateOf(m), { sent, replied, bounced } = m.stats30d
+  // A teammate's own shows their name and signature until it gets others.
+  const person = usePeople().by(m.memberId), set = (patch: Partial<MailboxView>) => void patchMailbox(m.id, patch), { tone, text } = stateOf(m), { sent, replied, bounced } = m.stats30d
   // What needs doing comes first. It stays where it was once it is done.
   const [toFix] = useState(!!m.dns && !(m.dns.spf && m.dns.dkim && m.dns.dmarc && m.dns.mx)), rests = !m.paused && !m.problem && (m.restUntil ?? 0) > Date.now()
   const [more, setMore] = useState(m.skipWords.length > 0 || m.importDays > 0)
@@ -65,12 +69,12 @@ function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => 
         </dl>
         {toFix && <Delivery mailbox={m} />}
         <Block title="Sender" note="What people see when an email comes from here.">
-          <Field label="Name">{id => <FieldInput id={id} kind="text" value={m.name} placeholder={account?.ownerName || 'Your name'} onChange={v => set({ name: (v ?? '').trim() })} />}</Field>
+          <Field label="Name">{id => <FieldInput id={id} kind="text" value={m.name} placeholder={person?.name || account?.ownerName || 'Your name'} onChange={v => set({ name: (v ?? '').trim() })} />}</Field>
           <SignatureField mailbox={m} set={set} />
           <Field label="Answers go to" hint={m.answersLost ? <span className="text-warning">This address is not connected here, so its answers cannot be counted. People who answer still get your follow-ups.</span> : m.replyTo ? 'Answers are read there and counted for this mailbox.' : 'Leave it empty to get them right here.'}>{id => <FieldInput id={id} kind="email" value={m.replyTo} placeholder={m.email} onChange={v => set({ replyTo: v?.trim().toLowerCase() || null, answersLost: false })} />}</Field>
         </Block>
         <Block title="Emails from automations" note={`Emails you write by hand are not limited.${m.otherToday ? ` ${plural(m.otherToday, 'other email')} went out from here today.` : ''}`}>
-          <Toggle label="Automations send from here" checked={!m.paused} onChange={on => set({ paused: !on, pausedReason: null, ...(on && { restUntil: null }) })} hint={m.automations ? `${plural(m.automations, 'automation uses', 'automations use')} it.` : 'No automation uses it yet. You pick mailboxes in its settings.'} />
+          <Toggle label="Automations send from here" checked={!m.paused} onChange={on => set({ paused: !on, pausedReason: null, ...(on && { restUntil: null }) })} hint={<>{m.automations ? `${plural(m.automations, 'automation uses', 'automations use')} it.` : 'No automation uses it yet. You pick mailboxes in its settings.'}<span className="mt-1 block">{offText(m)}</span></>} />
           <Field label="Most a day" hint={m.dailyLimit > 50 ? 'More than 50 a day from one address often ends up in spam. Adding a mailbox is safer.' : '30 to 50 is safe for a mailbox that has been in use for a while.'}>{id => <Amount id={id} value={m.dailyLimit} min={1} max={500} unit="emails" onSave={dailyLimit => set({ dailyLimit })} />}</Field>
           <Toggle label="Start slowly" checked={m.rampUp} onChange={rampUp => set({ rampUp })} hint={rampText(m)} />
           {m.rampUp && (
@@ -84,7 +88,7 @@ function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => 
         <Block title="Tags" note="To find mailboxes again, and to pick them for an automation together."><Words label="Add a tag" value={m.tags} placeholder="Add a tag, such as sales" ideas={tagsOf(all)} onChange={tags => set({ tags })} /></Block>
         <InboxCheck mailbox={m} all={all} />
         {!toFix && <Delivery mailbox={m} />}
-        <Block title="In the CRM" note={m.main ? 'Everyday email to someone new goes out from here.' : 'Answers always go out from the address people wrote to.'} action={!m.main && <Button variant="outline" size="sm" title="Everyday email to someone new goes out from the main one" onClick={() => void patchMailbox(m.id, { main: true })}>Make it the main one</Button>}><AccountUses account={m} />
+        <Block title="In the CRM" note={m.main ? 'Everyday email to someone new goes out from here.' : 'Answers always go out from the address people wrote to.'} action={!m.main && (!m.memberId || m.memberId === FIRST_ID) && <Button variant="outline" size="sm" title="Everyday email to someone new goes out from the main one" onClick={() => void patchMailbox(m.id, { main: true })}>Make it the main one</Button>}><MailboxPeople account={m} /><AccountUses account={m} />
           {m.syncMail && (
             <Collapsible open={more} onOpenChange={setMore}>
               <CollapsibleTrigger asChild><Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground"><ChevronDown className={cn('transition-transform', more && 'rotate-180')} />More options</Button></CollapsibleTrigger>
@@ -123,12 +127,12 @@ function rampText(m: MailboxView) {
 }
 function SignatureField({ mailbox: m, set }: { mailbox: MailboxView; set: (patch: Partial<MailboxView>) => void }) {
   if (m.signature === null) return (
-    <div className="flex items-start gap-4"><div className="min-w-0 flex-1"><p className="text-[13px] font-medium">Signature</p><p className="text-[13px] text-pretty text-muted-foreground">Uses <Link to="/settings/business#signature" className="text-foreground underline-offset-4 hover:underline">your usual one</Link>.</p></div><Button variant="outline" size="sm" onClick={() => set({ signature: '' })}>Use another</Button></div>
+    <div className="flex items-start gap-4"><div className="min-w-0 flex-1"><p className="text-[13px] font-medium">Signature</p><p className="text-[13px] text-pretty text-muted-foreground">Uses <Link to="/settings/profile#signature" className="text-foreground underline-offset-4 hover:underline">your usual one</Link>.</p></div><Button variant="outline" size="sm" onClick={() => set({ signature: '' })}>Use another</Button></div>
   )
   return (
     <div className="space-y-1.5">
       <div className="flex items-center"><p className="flex-1 text-[13px] font-medium">Signature</p><Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => set({ signature: null })}>Use my usual one</Button></div>
-      <Signature value={m.signature} onSave={signature => set({ signature: signature.replace(/<[^>]*>|&nbsp;/g, '').trim() ? signature : '' })} />
+      <Signature value={m.signature} onSave={signature => set({ signature: signature.replace(/<(?!img)[^>]*>|&nbsp;/g, '').trim() ? signature : '' })} />
       {!m.signature && <p className="text-[13px] text-muted-foreground">Empty means no signature.</p>}
     </div>
   )
@@ -162,7 +166,7 @@ function Many({ mailboxes: all, onClose }: { mailboxes: MailboxView[]; onClose: 
       <div className="space-y-8 px-5 py-5">
         <p className="text-[13px] text-pretty text-muted-foreground">Whatever you change here is changed for all of them at once. The rest stays as it is.</p>
         <Block title="Emails from automations">
-          <Toggle label="Automations send from these" checked={on === all.length} onChange={v => set({ paused: !v })} hint={some(on, 'On for all of them.', 'Off for all of them.')} />
+          <Toggle label="Automations send from these" checked={on === all.length} onChange={v => set({ paused: !v })} hint={`${some(on, 'On for all of them.', 'Off for all of them.')} It is only about automations. Writing by hand, incoming email and calendars go on.`} />
           <Field label="Most a day">{id => <Amount id={id} value={shared('dailyLimit')} placeholder="Differs" min={1} max={500} unit="emails" onSave={dailyLimit => set({ dailyLimit })} />}</Field>
           <Toggle label="Start slowly" checked={slow === all.length} onChange={rampUp => set({ rampUp })} hint={some(slow, 'Each one grows by the days it really sent to people on a list.', 'All of them may send their full number from the first day.')} />
           {slow > 0 && (

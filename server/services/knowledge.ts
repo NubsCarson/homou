@@ -462,7 +462,7 @@ export function namesCode(text: string, agentId: string) {
   const names = [...new Set(text.split(/[\s"'`<>()[\]{},;:|]+/).map(w => w.replace(/^[./]+|[.!?]+$/g, '')).filter(w => w.length < 300 && /\.[a-z][a-z\d]{0,9}$/i.test(w)))].slice(0, 50)
   if (!names.length) return false
   const repos = within({ agentId, only: 'code' }).map(k => k.id)
-  return repos.length > 0 && names.some(n => !!sqlite.prepare(`select 1 from knowledge_chunks where source_id in (select value from json_each(?)) and (path = ? or path like ? escape '\\') limit 1`).get(JSON.stringify(repos), n, `%/${n.replace(/[\\%_]/g, '\\$&')}`))
+  return repos.length > 0 && names.some(n => !!sqlite.prepare(`select 1 from knowledge_chunks where source_id in (select value from json_each(?)) and (path = ? or substr(path, -length(?)) = ?) limit 1`).get(JSON.stringify(repos), n, `/${n}`, `/${n}`))
 }
 
 // ---- What goes into every prompt ----

@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import type { ContactView, TaskView } from '@shared/types'
 import { newPerson } from '@/components/app/contact'
 import { api, qs } from '@/lib/api'
-import { queryClient } from '@/lib/queries'
+import { queryClient, useTeam } from '@/lib/queries'
 import { named, understand, type Filled } from './parse'
 import { addTask, type Links } from './tasks'
 
@@ -30,19 +30,19 @@ export function useDraft({ open, links = {}, start, onAdded, onClose }: { /** Wh
   const box = useRef<Box>(BLANK), [, draw] = useReducer((n: number) => n + 1, 0)
   const put = (next: Partial<Box>) => { box.current = { ...box.current, ...next }; draw() }
   const begin = { ...start, contactId: links.contactId ?? start?.contactId }
-  const now = understand(box.current.text, box.current.hand, begin)
+  const team = useTeam(), now = understand(box.current.text, box.current.hand, begin, undefined, team)
   const { data: found } = useQuery(search(now.who)), people = now.who ? named(found?.rows ?? [], now.who) : []
   const guess = people.length === 1 ? person(people[0]) : {}
 
   async function send({ text, hand }: Box) {
     try {
-      const { who, title, typed, dueAt, repeat, type, priority, description, opportunityId, ...rest } = understand(text, hand, begin)
+      const { who, title, typed, dueAt, repeat, type, priority, description, opportunityId, assignedId, ...rest } = understand(text, hand, begin, undefined, team)
       // The answer to who that is may still be on its way.
       const known = who ? named((await queryClient.fetchQuery({ ...search(who), staleTime: Infinity })).rows, who) : []
       const contactId = typed ? (await api.post<ContactView>('/contacts', newPerson(typed))).id : known.length === 1 ? known[0].id : rest.contactId
       // Trying again must not add the same person twice.
       if (typed) hand = { ...hand, typed: undefined, contactId }
-      const task = await addTask({ ...links, title, dueAt, repeat, type, priority, description, ...(opportunityId && { opportunityId }), ...(contactId !== undefined && { contactId }) })
+      const task = await addTask({ ...links, title, dueAt, repeat, type, priority, description, ...(opportunityId && { opportunityId }), ...(contactId !== undefined && { contactId }), ...(assignedId !== undefined && { assignedId }) })
       onAdded?.(task)
     } catch (err) {
       // The button stays for a moment while it fades, and must not save it twice.
@@ -75,7 +75,9 @@ export function useDraft({ open, links = {}, start, onAdded, onClose }: { /** Wh
   }, [open])
 
   const task = {
-    id: NEW, companyId: null, opportunityId: null, opportunityName: null, contactName: null, companyName: null, description: null, completedAt: null, workflowId: null, stepId: null, source: 'me', createdAt: 0, updatedAt: 0,
+    id: NEW, companyId: null, opportunityId: null, opportunityName: null, contactName: null, companyName: null, description: null, completedAt: null, workflowId: null, stepId: null, assignedId: null, memberId: null, source: 'me', createdAt: 0, updatedAt: 0,
+    // It is yours, unless you pick somebody or the screen shows somebody else's.
+    ...(team.length > 0 && { assignedId: team[0].id }),
     ...now, ...guess, contactId: guess.contactId ?? now.contactId ?? null,
   } as TaskView
   return {

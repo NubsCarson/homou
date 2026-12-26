@@ -4,9 +4,10 @@ import { z } from 'zod'
 import { privacyHtml, termsHtml } from '../../cloud/legal.ts'
 import { chatPreviewHtml, joinHtml, type FormData as ChatData } from '../../cloud/widget-page.ts'
 import { bookingFields, phoneQuestion, type BookingDoc } from '../../shared/booking.ts'
+import { giveInput } from '../../shared/inputs.ts'
 import type { ContactView } from '../../shared/types.ts'
 import { consentTexts, DEFAULT_WIDGET, inkOn, refusedBecause, type OptInFacts, type SiteCheck, type WidgetDoc, type WidgetEvent, type WidgetPicture, type WidgetSettings, type WidgetView } from '../../shared/widget.ts'
-import { activities, db, messages } from '../db/index.ts'
+import { activities, db, messages, turns, withDeleted } from '../db/index.ts'
 import { onEvent, onTopics, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError, needs } from '../lib/errors.ts'
@@ -19,6 +20,8 @@ import { logActivity, notify } from './activity.ts'
 import { bookingOf, listCalendars } from './calendars.ts'
 import { countAgreed, noteAsked, refreshConsent } from './consent.ts'
 import { createContact, findByAddress, updateContact, type ContactInput } from './contacts.ts'
+import { alone, giveTo, personForNew } from './members.ts'
+import { anybody, comeBack, isDeleted } from './trash.ts'
 import { receiveMessage } from './messages.ts'
 
 // ---- Settings ----
@@ -36,7 +39,7 @@ const rule = z.enum(['required', 'optional', 'off'])
 export const widgetInput = z.object({
   on: z.boolean(), color: z.string().regex(/^#[0-9a-f]{6}$/i), side: z.enum(['left', 'right']), theme: z.enum(['auto', 'light', 'dark']), greeting: line(120), intro: line(300), thanks: line(300),
   picture: z.string().max(200_000, 'This picture is too big').regex(/^(data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*)?$/, 'Use a JPG, PNG, WebP or GIF picture'),
-  phone: rule, email: rule, legalName: line(200), topics: said(200), offers: said(200), extra: said(200), showPhone: z.boolean(), showAddress: z.boolean(), privacyUrl: link, termsUrl: link,
+  phone: rule, email: rule, legalName: line(200), topics: said(200), offers: said(200), extra: said(200), showPhone: z.boolean(), showAddress: z.boolean(), privacyUrl: link, termsUrl: link, newContacts: z.union([giveInput, z.object({ kind: z.literal('first') })]).nullable(),
 }).partial()
 
 export function saveWidget(input: Partial<WidgetSettings>) {
@@ -44,6 +47,8 @@ export function saveWidget(input: Partial<WidgetSettings>) {
   if (all.phone === 'off' && all.email === 'off') throw new AppError('Ask for a phone number or an email, or nobody could be answered')
   if (all.on && !legalName(all)) throw needs('business_name', { why: 'Add the name of your business first, because people have to see who they agree to hear from' })
   if (input.on && !getAccount().ownerEmail && !getAccount().ownerPhone) throw needs('your_email', { why: 'Add your email first, because the privacy policy has to say how people reach you' })
+  // Whoever got more or less so far says nothing about a new choice.
+  if (input.newContacts !== undefined) db.delete(turns).where(eq(turns.listId, 'widget')).run()
   setSetting('widget', { ...next, ...(input.on && !before.since && { since: Date.now() }) })
   queuePush()
   return widgetView()
@@ -133,36 +138,41 @@ export function optInFacts(): OptInFacts | null {
 // ---- What people send ----
 
 const place = (page: string) => (URL.canParse(page) ? `${new URL(page).hostname.replace(/^www\./, '')}${new URL(page).pathname.replace(/\/$/, '')}` : 'your website')
+/** Whose somebody new from the website is. The chat can have a rule of its own, with turns of its own. */
+function whose() {
+  const to = widgetSettings().newContacts
+  return alone() ? undefined : !to ? personForNew() : to.kind === 'first' ? null : giveTo(to, 'widget')
+}
 /** Finds or makes the person, and fills in what was not known yet. */
 function personOf(e: WidgetEvent, email: string | null, phone: string | null): ContactView {
-  const found = (email && findByAddress({ email })) || (phone && findByAddress({ phone })) || null
-  if (!found) return createContact({ name: e.name, email, phone, type: 'lead', source: 'Website chat', timezone: e.timezone || null })
+  const known = (email && anybody({ email })) || (phone && anybody({ phone })) || null, found = known && comeBack(known.id, 'They wrote on your website')
+  if (!found) return createContact({ name: e.name, email, phone, type: 'lead', source: 'Website chat', timezone: e.timezone || null, assignedId: whose() })
   const patch: ContactInput = {}
   // Writing to us is as good as an answer to a cold email.
   if (found.type === 'cold' || found.type === 'other') patch.type = 'lead'
   if (!found.firstName && !found.lastName) patch.name = e.name
   if (!found.timezone && e.timezone) patch.timezone = e.timezone
   if (email && !found.email) patch.email = email
-  if (phone && !findByAddress({ phone })) { if (found.phone) patch.additionalPhones = [...found.additionalPhones, phone]; else patch.phone = phone }
-  else if (email && found.email && !findByAddress({ email })) patch.additionalEmails = [...found.additionalEmails, email]
+  if (phone && !anybody({ phone })) { if (found.phone) patch.additionalPhones = [...found.additionalPhones, phone]; else patch.phone = phone }
+  else if (email && found.email && !anybody({ email })) patch.additionalEmails = [...found.additionalEmails, email]
   return Object.keys(patch).length ? updateContact(found.id, patch) : found
 }
-const isHere = (id: string) => !!db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, 'widget'), eq(messages.providerId, id))).get()
-  || !!db.select({ id: activities.id }).from(activities).where(and(eq(activities.type, 'website_message'), sql`json_extract(${activities.meta}, '$.id') = ${id}`)).get()
+const isHere = (id: string) => withDeleted(() => !!db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, 'widget'), eq(messages.providerId, id))).get()
+  || !!db.select({ id: activities.id }).from(activities).where(and(eq(activities.type, 'website_message'), sql`json_extract(${activities.meta}, '$.id') = ${id}`)).get())
 
 /** Takes in one message from the public page. Safe to repeat. It runs as the person, so automations and agents see who wrote. */
 export function takeWidget(e: WidgetEvent, at: number) {
   if (isHere(e.id)) return
   const phone = normalizePhone(e.phone), email = normalizeEmail(e.email), yes = !!phone && !!(e.agreed?.info || e.agreed?.marketing)
   runAs({ actor: 'contact', depth: 0 }, () => db.transaction(() => {
-    const knew = phone ? findByAddress({ phone }) : null, contact = personOf(e, email, phone)
+    const had = phone ? anybody({ phone }) : null, contact = personOf(e, email, phone), knew = had && !isDeleted(had.id) ? had : null
     if (phone && e.agreed) noteAsked(contact.id, knew?.id, e.agreed, { at, how: e.own ? 'join' : 'website', phone, page: e.page })
     const has = !!phone && [contact.phone, ...contact.additionalPhones].includes(phone), blocked = contact.dnd.all || contact.dnd.sms
     // Where they can be answered: by text when they agreed to it, else by email.
     const channel = has && ((yes && !blocked) || !email) ? 'sms' as const : 'email' as const
     if (!e.message) {
       logActivity({ type: 'website_message', title: `Signed up for texts on ${place(e.page)}`, contactId: contact.id, createdAt: at, meta: { id: e.id } })
-      return notify(`${contact.name} signed up for texts`, { body: place(e.page), link: `/contacts/${contact.id}`, group: 'sign_ups', who: contact.name })
+      return notify(`${contact.name} signed up for texts`, { body: place(e.page), link: `/contacts/${contact.id}`, group: 'sign_ups', who: contact.name, kind: 'message', about: contact.id, to: contact.assignedId ? [contact.assignedId] : { kind: 'everyone' } })
     }
     // A number that cannot be one, or that somebody else has here, is still something they wanted to say.
     const body = e.phone && !has ? `${e.message}\n\nPhone: ${e.phone}` : e.message

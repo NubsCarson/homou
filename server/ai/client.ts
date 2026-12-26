@@ -1,20 +1,25 @@
 import { TZDate } from '@date-fns/tz'
 import { startOfMonth } from 'date-fns'
-import { and, eq, gte, sum } from 'drizzle-orm'
+import { and, eq, gte, sql, sum, type SQL } from 'drizzle-orm'
 import type { z } from 'zod'
 import type { AiStatus } from '../../shared/ai.ts'
-import { COMPANIES, COMPANY, companyOf, isTier, type AiProblem, type CompanyKey, type ModelChoice, type ModelErrorData, type ModelsView } from '../../shared/models.ts'
+import { FIRST_ID } from '../../shared/team.ts'
+import { COMPANIES, COMPANY, companyOf, isTier, type AiProblem, type ClaudeSignIn, type CompanyKey, type ModelChoice, type ModelErrorData, type ModelsView } from '../../shared/models.ts'
 import type { Agent, AgentToolSetting, AiRun } from '../../shared/types.ts'
-import { aiRuns, db } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { aiRuns, db, withDeleted } from '../db/index.ts'
+import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError, notConnected } from '../lib/errors.ts'
 import { otherKey } from '../lib/keys.ts'
 import { getAccount, getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { notify } from '../services/activity.ts'
-import { anyConnected, cannotUseTools, driverFor, isConnected, keeping, modelsView, modeOf, runName, setProblem, stateOf, stillOn, target, type Target } from './companies.ts'
-import { ClaudeProblem, price, signedIn, viaKey, viaSignin, type Driver, type ModelRequest } from './models.ts'
+import { alone, memberOf, team } from '../services/members.ts'
+import { aiChanged, anyConnected, cannotUseTools, driverFor, isConnected, keeping, modelsView, modeOf, runName, setProblem, stateOf, stillOn, target, whyOff, type Target } from './companies.ts'
+import { findClaudeCode } from './claude-code.ts'
+import { loginState, openLogin, stopLogin } from './claude-login.ts'
+import { childEnv, ClaudeProblem, emptyFolder, price, signedIn, viaKey, viaSignin, type Driver, type ModelRequest } from './models.ts'
 import { costOf } from './providers/drive.ts'
-import { basePrompt } from './voice.ts'
+import { basePrompt, whoAsks } from './voice.ts'
+import { asking, toMaker } from './whose.ts'
 
 export type { ModelTier } from './models.ts'
 export type AskOptions = {
@@ -34,20 +39,21 @@ export type AgentRunOptions = { task?: string; contactId?: string | null; opport
 type AiSettings = { mode: 'signin' | 'key' | null; keyHint: string | null; paused: boolean; disclosure: string; monthlyCapUsd: number; problem: AiStatus['problem'] }
 const DEFAULTS: AiSettings = { mode: null, keyHint: null, paused: false, disclosure: 'Sent by our AI assistant.', monthlyCapUsd: 20, problem: null }
 export const aiSettings = (): AiSettings => ({ ...DEFAULTS, ...getSetting<Partial<AiSettings>>('ai') })
-export const saveAiSettings = (patch: Partial<AiSettings>) => { setSetting('ai', { ...aiSettings(), ...patch }); changed('ai') }
+export const saveAiSettings = (patch: Partial<AiSettings>) => { setSetting('ai', { ...aiSettings(), ...patch }); aiChanged() }
 
 /** `connected`: any AI company at all, because each of them can do everything. `mode` is about Claude alone. */
-export const claudeStatus = (): { connected: boolean; mode: 'signin' | 'key' | null } => ({ connected: anyConnected(), mode: aiSettings().mode })
-/** There is an AI to work with, whichever it is. */
-export const claudeReady = anyConnected
+export const claudeStatus = (): { connected: boolean; mode: 'signin' | 'key' | null } => ({ connected: anyConnected(), mode: modeOf('claude') as 'signin' | 'key' | null })
+/** There is an AI at all, whichever it is. Whether it works for everybody is another question (`assertReady`). */
+export const claudeReady = () => anyConnected(FIRST_ID)
 
-let signin: { at: number; found: Promise<boolean> } | null = null, seen = false
-/** Looks for a sign-in to Claude Code on this computer. Starting Claude Code takes a few seconds, so a yes is remembered and a no is checked again after a while. */
-export async function signinAvailable() {
-  if (!signin || Date.now() - signin.at > 30_000 && !await signin.found) signin = { at: Date.now(), found: signedIn() }
-  const found = await signin.found
-  if (found !== seen) { seen = found; changed('ai') }
-  return found
+let signin: { at: number; found: Promise<ClaudeSignIn | null> } | null = null, seen: ClaudeSignIn | 'looking' | null = 'looking'
+/** Looks for a sign-in to Claude Code on this computer. Starting Claude Code takes a few seconds, so a yes is remembered and a no is checked again after a while, or right away when somebody asks for it. */
+export async function signinAvailable(anew = false) {
+  if (!signin || anew || Date.now() - signin.at > 30_000 && await signin.found !== 'here') signin = { at: Date.now(), found: signedIn() }
+  const mine = signin, found = await mine.found
+  // A look that began before the last one knows less.
+  if (mine === signin && found !== seen) { seen = found; changed('ai') }
+  return found === 'here'
 }
 const problemOf = (company: CompanyKey): AiProblem | null => (company === 'claude' ? aiSettings().problem : stateOf(company)?.problem ?? null)
 /** The owner has already been told that one of them does not answer. */
@@ -57,18 +63,25 @@ const remember = (company: CompanyKey, problem: AiProblem | null) => { if (compa
 export function models(): ModelsView {
   const { mode, keyHint, problem } = aiSettings()
   if (mode !== 'signin' && !signin) void signinAvailable()
-  return modelsView({ keyHint, signin: mode === 'signin' || seen ? 'here' : null, problem: stillOn(problem) }, monthStart())
+  return modelsView({ keyHint, signin: mode === 'signin' ? 'here' : seen, login: loginState(), problem: stillOn(problem) }, monthStart())
 }
 
+/** How AI is for whoever asks. What it costs all together and how it is connected is only for owners: a teammate sees their own part. */
 export async function aiStatus(): Promise<AiStatus> {
-  const { mode, keyHint, paused, disclosure, monthlyCapUsd } = aiSettings()
+  const { mode, keyHint, paused, disclosure, monthlyCapUsd } = aiSettings(), who = asking(), me = memberOf(who)
   let first: Target | null = null
   try { first = target() } catch { /* The one that was chosen is gone. The list of models says so. */ }
-  return { connected: anyConnected(), mode, signinAvailable: mode === 'signin' || await signinAvailable(), keyHint, paused, disclosure, monthlyCapUsd, spentThisMonthUsd: spentThisMonth(), problem: first && stillOn(problemOf(first.company)) }
+  const same = { connected: anyConnected(), why: whyOff(), paused, disclosure, problem: first && stillOn(problemOf(first.company)) }
+  if (me?.role !== 'owner') return { ...same, mode: null, signinAvailable: false, keyHint: null, monthlyCapUsd: me?.aiCapUsd ?? 0, spentThisMonthUsd: spentByPerson(who), people: [] }
+  const people = alone() ? [] : team().filter(p => p.id !== FIRST_ID && p.status !== 'left' && p.status !== 'leaving').map(p => ({ id: p.id, capUsd: p.aiCapUsd, spentUsd: spentByPerson(p.id) }))
+  return { ...same, mode, signinAvailable: mode === 'signin' || await signinAvailable(), keyHint, monthlyCapUsd, spentThisMonthUsd: spentThisMonth(), people }
 }
 export const monthStart = () => startOfMonth(new TZDate(Date.now(), getAccount().timezone)).getTime()
-/** What was billed. For one agent it is what its use is worth, so its limit also holds while the owner's Claude plan covers the bill. */
-export const spentThisMonth = (agentId?: string) => Number(db.select({ usd: sum(agentId ? aiRuns.valueUsd : aiRuns.costUsd) }).from(aiRuns).where(and(gte(aiRuns.createdAt, monthStart()), agentId ? eq(aiRuns.agentId, agentId) : undefined)).get()?.usd ?? 0)
+const spent = (what: typeof aiRuns.costUsd | typeof aiRuns.valueUsd, which?: SQL) => Number(asCrm(() => withDeleted(() => db.select({ usd: sum(what) }).from(aiRuns).where(and(gte(aiRuns.createdAt, monthStart()), which)).get()))?.usd ?? 0)
+/** What was billed, for everybody together, whoever wants to know. For one agent it is what its use is worth, so its limit also holds while the owner's Claude plan covers the bill. */
+export const spentThisMonth = (agentId?: string) => (agentId ? spent(aiRuns.valueUsd, eq(aiRuns.agentId, agentId)) : spent(aiRuns.costUsd))
+/** What one teammate used: what they asked, and what their agents and automations did. */
+export const spentByPerson = (id: string) => spent(aiRuns.costUsd, sql`coalesce(${aiRuns.memberId}, (select member_id from agents a where a.id = ${aiRuns.agentId})) = ${id}`)
 
 /** What is wrong with a pasted key, as far as its shape says. Checked here, so a password or another key pasted by mistake is not sent to anyone. */
 function wrongKey(key: string): string | null {
@@ -78,49 +91,72 @@ function wrongKey(key: string): string | null {
   if (/^sk-ant-oat/.test(key)) return 'That is the sign-in of Claude Code and not an API key. Use your Claude sign-in instead, or make an API key.'
   return /^sk-ant-[\w-]+$/.test(key) ? null : 'That is not a whole Claude API key. Make a new one and copy all of it, it starts with sk-ant-.'
 }
+const tryOut = (driver: Driver) => callModel({ system: 'Answer with one word.', prompt: 'Say ready.', model: 'fast', driver: fake ?? driver })
+const NOT_ONLINE = 'Your Claude sign-in only works while the CRM runs on your own computer. Online it takes an API key.'
 /** Tries the connection with one tiny question and only saves it when that works. */
 export async function connect(input: { mode: 'signin' } | { mode: 'key'; key: string }) {
+  if (process.env.CRM_HOST && input.mode === 'signin') throw new AppError(NOT_ONLINE, { code: 'connect_failed' })
   const wrong = input.mode === 'key' && wrongKey(input.key)
   if (wrong) throw new AppError(wrong, { code: 'connect_failed' })
-  try {
-    await callModel({ system: 'Answer with one word.', prompt: 'Say ready.', model: 'fast', driver: fake ?? (input.mode === 'key' ? viaKey(input.key) : viaSignin) })
-  } catch (err) {
+  try { await tryOut(input.mode === 'key' ? viaKey(input.key) : viaSignin) } catch (err) {
     // While a key is being pasted, sending someone to Settings for a new one makes no sense.
     throw err instanceof AppError ? new AppError(input.mode === 'key' && err.code === 'not_connected' ? 'Anthropic does not accept this key. Copy all of it again, or make a new one.' : err.message, { code: 'connect_failed', data: err.data }) : err
   }
+  use(input)
+}
+function use(input: { mode: 'signin' } | { mode: 'key'; key: string }) {
   keeping(() => {
     if (input.mode === 'key') setSecret('ai_key', input.key); else removeSetting('ai_key')
     saveAiSettings({ mode: input.mode, keyHint: input.mode === 'key' ? input.key.slice(-4) : null, problem: null })
   })
+  stopLogin()
 }
-export const disconnect = () => keeping(() => {
+/** Has Claude Code open the page where somebody signs in, and connects once they did. When somebody did by hand meanwhile, it only connects. */
+export async function signInToClaude() {
+  if (process.env.CRM_HOST) throw new AppError(NOT_ONLINE)
+  if (await signinAvailable(true)) try { await tryOut(viaSignin); return use({ mode: 'signin' }) } catch (err) { if ((err as AppError).code !== 'not_connected') throw err }
+  const program = await findClaudeCode()
+  if (!program) throw new AppError('Claude Code is not on this computer. The Claude app alone is not enough.')
+  await openLogin(program, { cwd: emptyFolder(), env: childEnv() }, async () => {
+    if (!await signinAvailable(true)) throw new Error('Nobody is signed in to Claude Code on this computer yet.')
+    await connect({ mode: 'signin' })
+  })
+}
+/** Looks again. Whoever was in the middle of signing in, and did it by hand, does not have to click once more. */
+export async function lookAgain() {
+  const found = await signinAvailable(true), going = loginState()?.state
+  if (found && (going ? going !== 'trying' : aiSettings().problem?.code === 'signin')) await connect({ mode: 'signin' })
+}
+export const disconnect = () => { stopLogin(); return keeping(() => {
   removeSetting('ai_key')
   saveAiSettings({ mode: null, keyHint: null, problem: null })
-})
+}) }
 
-function assertMoneyLeft(now = 0) {
-  const { monthlyCapUsd } = aiSettings()
-  if (monthlyCapUsd && spentThisMonth() + now >= monthlyCapUsd) throw new AppError(`AI has used the $${monthlyCapUsd} you allow per month. Raise the limit in Settings to carry on.`, { status: 429, code: 'ai_limit' })
+/** `who`: whose own limit counts besides the one for everybody. */
+function assertMoneyLeft(who: string, now = 0) {
+  const { monthlyCapUsd } = aiSettings(), p = who === FIRST_ID ? null : memberOf(who), { actor, by } = currentActor(), you = actor === 'me' && by === who
+  if (monthlyCapUsd && spentThisMonth() + now >= monthlyCapUsd) throw new AppError(p?.role === 'member' && you ? `AI has used the $${monthlyCapUsd} your team allows per month. Ask an owner to raise the limit.` : `AI has used the $${monthlyCapUsd} you allow per month. Raise the limit in Settings to carry on.`, { status: 429, code: 'ai_limit' })
+  if (p?.aiCapUsd != null && spentByPerson(who) + now >= p.aiCapUsd) throw new AppError(`${you ? 'You have' : `${p.name || 'A teammate'} has`} used the $${p.aiCapUsd} of AI ${you ? 'you' : 'they'} may use per month. An owner can raise the limit.`, { status: 429, code: 'ai_limit' })
 }
-/** Throws when AI should not run right now, or when this one model cannot. Work nobody is waiting for also holds back while a plan limit lasts. */
-export function assertReady({ background, model }: { background?: boolean; model?: ModelChoice } = {}): Target {
+/** Throws when AI should not run right now, or when this one model cannot. Work nobody is waiting for also holds back while a plan limit lasts. `who`: whose question it is. */
+export function assertReady({ background, model, who = asking() }: { background?: boolean; model?: ModelChoice; who?: string } = {}): Target {
   const { paused } = aiSettings()
-  if (!anyConnected()) throw notConnected('claude')
+  if (!anyConnected(who)) { const why = background ? whyOff(who, false) : whyOff(who); throw why ? new AppError(why, { status: 409, code: 'not_connected', data: { company: COMPANIES.find(isConnected) ?? null, model: null } }) : notConnected('claude') }
   if (paused) throw new AppError('AI is paused. Turn it back on in Settings.', { status: 423, code: 'ai_paused' })
-  const goal = target(model)!, problem = background ? stillOn(problemOf(goal.company)) : null
+  const goal = target(model, who)!, problem = background ? stillOn(problemOf(goal.company)) : null
   // What runs on this computer costs nothing, so it may go on.
-  if (modeOf(goal.company) !== 'local') assertMoneyLeft()
+  if (modeOf(goal.company) !== 'local') assertMoneyLeft(who)
   if (problem?.until) throw new AppError(problem.message, { status: 429, code: 'ai_limit', data: { company: goal.company, model: goal.id, until: problem.until } satisfies ModelErrorData })
   return goal
 }
 /** Throws when an agent has used up its own month. The owner hears it once per month and limit, because from then on nothing it does is there to see. */
-export function assertWithinCap({ id, name, monthlyCapUsd }: Agent) {
+export function assertWithinCap({ id, name, monthlyCapUsd, memberId }: Agent) {
   if (!monthlyCapUsd || spentThisMonth(id) < monthlyCapUsd) return
   const message = `${name} has used the $${monthlyCapUsd} of AI it may use per month`
   const told = getSetting<Record<string, string>>('ai_cap_told') ?? {}, now = `${monthStart()}:${monthlyCapUsd}`
   if (told[id] !== now) {
     setSetting('ai_cap_told', { ...told, [id]: now })
-    notify(`${name} has stopped until next month`, { body: `${message}. Raise its limit if it should carry on now.`, link: `/agents/${id}` })
+    notify(`${name} has stopped until next month`, { body: `${message}. Raise its limit if it should carry on now.`, link: `/agents/${id}`, ...toMaker(memberId) })
   }
   throw new AppError(message, { status: 429, code: 'ai_limit', data: 'agent' })
 }
@@ -152,20 +188,22 @@ async function inTurn<T>(line: Line, signal: AbortSignal | undefined, fn: () => 
 export type Usage = { inputTokens: number; outputTokens: number; costUsd: number; valueUsd: number }
 export type CallOptions = Pick<ModelRequest, 'system' | 'prompt' | 'files' | 'schema' | 'tools' | 'onText'> & Partial<Pick<ModelRequest, 'effort' | 'maxTurns' | 'signal'>> & {
   model?: ModelChoice
+  /** Whose question it is, by id. Left out: whoever asks right now. */
+  who?: string
   urgent?: boolean; timeoutMs?: number; driver?: Driver; onUsage?: (usage: Usage) => void
   /** Throws when this call may no longer be made once it is its turn. */
   check?: () => void
 }
 
 /** The one place a model is called from, whichever company it is of. Turns every known failure into a message for the owner and remembers it for the status screen. It never takes another model than the one that was asked for. */
-export async function callModel({ urgent = true, timeoutMs = 120_000, driver, onUsage, model = 'smart', effort = 'low', check = () => { assertReady({ background: !urgent, model }) }, ...options }: CallOptions) {
+export async function callModel({ urgent = true, timeoutMs = 120_000, driver, onUsage, model = 'smart', who = asking(), effort = 'low', check = () => { assertReady({ background: !urgent, model, who }) }, ...options }: CallOptions) {
   let timeout: AbortSignal | undefined, before: AiProblem | null = null, goal: Target | null = null
   const company = () => goal?.company ?? 'claude', about = (until?: number | null): ModelErrorData => ({ company: company(), model: goal?.id ?? null, ...(until !== undefined && { until }) })
   try {
     const reply = await inTurn(urgent ? 'urgent' : 'background', options.signal, async () => {
       options.signal?.throwIfAborted()
       // A lot can change while a call waits in line: AI is paused, or the calls before it used up the limit.
-      if (!driver) { check(); goal = target(model) }
+      if (!driver) { check(); goal = target(model, who) }
       const mode = driver ? null : modeOf(company()), spec = goal?.spec, tier = goal?.tier ?? (isTier(model) ? model : 'smart')
       const send = driver ?? fake ?? (goal && spec ? driverFor(goal) : mode === 'key' ? viaKey(getSetting<string>('ai_key') ?? '') : viaSignin)
       if (spec && !spec.can.tools && options.tools?.length) throw cannotUseTools(spec.name)
@@ -173,7 +211,7 @@ export async function callModel({ urgent = true, timeoutMs = 120_000, driver, on
       const usage: ModelRequest['usage'] = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
       // Only thinking counts, not the time spent in line. This computer is not as fast as theirs.
       timeout = AbortSignal.timeout(mode === 'local' ? Math.max(timeoutMs, 10 * 60_000) : timeoutMs)
-      try { return await send({ maxTurns: options.schema ? 4 : 1, ...options, effort, model: tier, usage, goOn: () => { if (mode === 'key') assertMoneyLeft(usage.usd) }, signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout }) }
+      try { return await send({ maxTurns: options.schema ? 4 : 1, ...options, effort, model: tier, usage, goOn: () => { if (mode === 'key') assertMoneyLeft(who, usage.usd) }, signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout }) }
       finally {
         // Saved before the next in line gets its turn, so its limit check counts this one.
         const valueUsd = usage.usd ?? (spec ? spec.price ? costOf(spec.price, usage) : 0 : price(tier, usage))
@@ -204,8 +242,10 @@ function problemError({ code, message }: ClaudeProblem, data: ModelErrorData) {
 
 // ---- The log every call goes into ----
 
+/** It says whose it is: who asked, or who made the automation. An agent that works by itself has nobody, because it sees more than they do. */
 export function openRun(values: Pick<AiRun, 'kind'> & Partial<AiRun>) {
-  const run = db.insert(aiRuns).values(values).returning().get()
+  const who = asking(), memberId = values.agentId ? null : who !== FIRST_ID ? who : values.kind === 'workflow' ? null : currentActor().by
+  const run = db.insert(aiRuns).values({ memberId, ...values }).returning().get()
   changed('ai-runs')
   return run
 }
@@ -216,7 +256,7 @@ export function saveRun(id: string, patch: Partial<AiRun>) {
 }
 /** Adds to what the run used before, because a run that waited for a yes calls the model more than once. */
 export function addUsage(id: string, usage: Usage) {
-  const run = db.select().from(aiRuns).where(eq(aiRuns.id, id)).get()
+  const run = withDeleted(() => db.select().from(aiRuns).where(eq(aiRuns.id, id)).get())
   if (run) saveRun(id, { inputTokens: run.inputTokens + usage.inputTokens, outputTokens: run.outputTokens + usage.outputTokens, costUsd: run.costUsd + usage.costUsd, valueUsd: run.valueUsd + usage.valueUsd })
 }
 
@@ -226,7 +266,7 @@ async function ask({ system, prompt, model = 'smart', kind, title, contactId, sc
   assertReady({ background: kind === 'workflow', model })
   const run = openRun({ kind, title, contactId, prompt, model: runName(model) })
   try {
-    const call = () => callModel({ system: [basePrompt(), system].filter(Boolean).join('\n\n'), prompt, model, schema, effort, timeoutMs, urgent: kind !== 'workflow', onUsage: u => addUsage(run.id, u) })
+    const call = () => callModel({ system: [basePrompt(), system].filter(Boolean).join('\n\n'), prompt: kind === 'workflow' ? prompt : [whoAsks(), prompt].filter(Boolean).join('\n\n'), model, schema, effort, timeoutMs, urgent: kind !== 'workflow', onUsage: u => addUsage(run.id, u) })
     let reply = await call(), data: unknown
     if (schema) {
       let parsed = schema.safeParse(reply.data)

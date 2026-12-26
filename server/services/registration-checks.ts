@@ -9,6 +9,7 @@ import { getAccount } from '../lib/settings.ts'
 import { cloudUrl } from '../providers/cloud.ts'
 import { getWeb, sameSite, takeApart, whyNot } from '../providers/web.ts'
 import type { SiteFacts } from '../providers/site-reader.ts'
+import { isForm } from './site-check.ts'
 import { legalOf, showsLink, showsPhone, tradeOf } from './registration-texts.ts'
 
 /** What reviewers look at, looked at first. Each one stops the sending unless it says "warn". */
@@ -32,7 +33,7 @@ const DENIED = /\b(not|never|no|nor|without|don['’]t|won['’]t)\b/i
 const affiliates = (text: string) => text.split(/(?<=[.!?;])\s+/).find(s => AFFILIATE.test(s) && !DENIED.test(s))
 const FORBIDDEN = /\b(sex(ual)? (toys?|services?)|strip club|hemp|delta.?8|hookah|cigarettes?|rifles?|pistols?|silencers?|lotter(y|ies)|raffles?|slot machines?|sportsbook|title loans?|cash advances?|short.term loans?|forex|stock (tips|alerts)|penny stocks?|student loan forgiveness|debt (settlement|reduction)|fix your credit|work from home|multi.?level|mlm|oxycodone|xanax|adderall)\b/i
 const ALCOHOL = /\b(alcohol\w*|liquor|whiskey|vodka|beers?|wines?|cocktails?|brewer(y|ies)|winer(y|ies))\b/i
-const OFFERS = /\b(\d+ ?%|percent|off|offers?|discounts?|deals?|sale|special|save|promo\w*|free|coupon|new times|book yours|limited)\b|\[(offer|discount|deal|promotion)/i
+const OFFERS = /\b(\d+ ?%|percent|off|offers?|discounts?|deals?|sale|special|save|promo\w*|free|coupon|new times|book yours|limited(?! to))\b|\[(offer|discount|deal|promotion)/i
 const ENGLISH = new Set('the to and you your for of is on at reply we in with a an or by from this that are be can get our text texts texting message messages stop help if as it their who people them'.split(' '))
 const isEnglish = (text: string) => { const w = text.toLowerCase().match(/\p{L}+/gu) ?? []; return !w.length || (w.filter(x => ENGLISH.has(x)).length / w.length > 0.14 && (text.match(/[^\p{Script=Latin}\p{N}\p{P}\p{S}\s]/gu)?.length ?? 0) < text.length * 0.02) }
 const PARKED = /\b(domain (name )?(is|may be) for sale|buy this domain|this domain is parked|parked (free|domain)|coming soon|under construction|website is not yet available)\b/i
@@ -49,6 +50,16 @@ async function open(address: string): Promise<Page> {
   } catch (err) { if (err instanceof AppError) return { problem: err.message }; throw err }
 }
 const broken = (p: Page | null): p is { problem: string } => !!p && 'problem' in p
+
+/** A form of another service stands in a frame. Reviewers see it as part of the page, so it is read as part of it. */
+async function withFrame(page: Page): Promise<Page> {
+  if (broken(page) || !page.facts || page.facts.phoneBoxes.length) return page
+  for (const address of page.facts.frames.filter(isLink).slice(0, 5)) {
+    const inside = await open(address)
+    if (!broken(inside) && inside.facts?.phoneBoxes.length) return { ...page, text: `${page.text} ${inside.text}`, facts: { ...inside.facts, links: [...page.facts.links, ...inside.facts.links] } }
+  }
+  return page
+}
 
 /** Looks at everything once. `facts`: how people agree in the chat form, null while that is not online. `site`: what was found on the website just now. */
 export async function runChecks(f: RegistrationForm, t: RegistrationTexts, facts: OptInFacts | null, site: SiteCheck | null, part1Known: boolean): Promise<RegistrationCheck[]> {
@@ -73,7 +84,7 @@ export async function runChecks(f: RegistrationForm, t: RegistrationTexts, facts
   add('english', 'Everything is in English', foreign && `Reviewers only read English. Look at ${foreign[0]}.`, foreign?.[2])
   const nameless = t.samples.findIndex(s => !names(s, legal) && !names(s, trade) && !names(s, core(trade)) && !names(s, core(legal))), endless = t.samples.findIndex(s => !HAS.stop.test(s))
   add('samples', 'Every sample names your business and has STOP', nameless >= 0 ? `Sample ${nameless + 1} doesn't name your business.` : endless >= 0 ? `Sample ${endless + 1} doesn't say how to stop.` : null, own('samples'), { ...(endless >= 0 && nameless < 0 && { copy: 'Reply STOP to opt out.' }) })
-  const sells = t.samples.map(s => OFFERS.test(s)), kind = kindOf(f), both = ['LOW_VOLUME', 'MIXED'].includes(kind), first = both && t.samples.length > 1 && sells.every(Boolean) ? 'Both samples are offers. Make one a reminder or an answer.' : both && !sells.some(Boolean) ? 'There is no offer in the samples. Make the first one an offer.' : kind === 'MARKETING' && !sells.some(Boolean) ? 'Neither sample is an offer.' : !both && !['MARKETING', 'SOLE_PROPRIETOR'].includes(kind) && sells.some(Boolean) ? `Sample ${sells.indexOf(true) + 1} looks like an offer, and "${useCaseLabel(kind)}" may not have any.` : null
+  const sells = t.samples.map(s => OFFERS.test(s)), kind = kindOf(f), both = ['LOW_VOLUME', 'MIXED'].includes(kind) && (chat || every.some(([, text]) => OFFERS.test(text))), first = both && t.samples.length > 1 && sells.every(Boolean) ? 'Both samples are offers. Make one a reminder or an answer.' : both && !sells.some(Boolean) ? 'There is no offer in the samples. Make the first one an offer.' : kind === 'MARKETING' && !sells.some(Boolean) ? 'Neither sample is an offer.' : !both && !['MARKETING', 'SOLE_PROPRIETOR'].includes(kind) && sells.some(Boolean) ? `Sample ${sells.indexOf(true) + 1} looks like an offer, and "${useCaseLabel(kind)}" may not have any.` : null
   const samplesAt = list.length
   if (first) warn('fit', 'The samples fit the kind of campaign', first, own('samples'))
   else add('fit', 'The samples fit the kind of campaign', null)
@@ -84,7 +95,7 @@ export async function runChecks(f: RegistrationForm, t: RegistrationTexts, facts
 
   // ---- What is online ----
   const [home, form, privacy, terms] = await Promise.all([
-    isLink(t.website) ? open(t.website) : null, isLink(t.formUrl) ? open(t.formUrl) : null, isLink(t.privacyUrl) ? open(t.privacyUrl) : null, isLink(t.termsUrl) ? open(t.termsUrl) : null,
+    isLink(t.website) ? open(t.website) : null, isLink(t.formUrl) ? open(t.formUrl).then(withFrame) : null, isLink(t.privacyUrl) ? open(t.privacyUrl) : null, isLink(t.termsUrl) ? open(t.termsUrl) : null,
   ])
   const website = at('texts', 'website'), blind = !!home && !broken(home) && !!home.facts?.drawnByScript, homeText = home && !broken(home) ? home.text : ''
   add('opens', 'Your website opens for everyone', !home ? 'There is no website address yet.' : broken(home) ? `${home.problem}.` : PARKED.test(home.text) && home.text.length < 3_000 ? 'It looks like a page that is not finished yet.' : home.text.length < 600 && /\b(sign in|log ?in|password)\b/i.test(home.text) ? 'It asks for a sign-in.' : !sameSite(home.url, new URL(t.website)) && domainOf(home.url.href).split('.').at(-2) !== domainOf(t.website).split('.').at(-2) ? `It leads to ${domainOf(home.url.href)}, another address. Enter that one if it is yours.` : null, website)
@@ -99,8 +110,8 @@ export async function runChecks(f: RegistrationForm, t: RegistrationTexts, facts
     else add('reach', 'Your address and phone number are on your website', null)
   }
 
-  const shot = !!form && !broken(form) && !form.facts, seen = form && !broken(form) ? form.facts : null, formAt = chat ? website : at('wording', 'formUrl'), hidden = !!seen?.drawnByScript, ways = f.ways, needsForm = chat || !ways.length || ways.some(w => ['form', 'qr'].includes(w))
-  const lookYourself = 'The CRM can\'t look into a picture or a page drawn by a script. Look at it yourself:'
+  const shot = !!form && !broken(form) && !form.facts, seen = form && !broken(form) ? form.facts : null, formAt = chat ? website : at('wording', 'formUrl'), hidden = !!seen && (seen.drawnByScript || (!seen.phoneBoxes.length && seen.loads.some(isForm))), ways = f.ways, needsForm = chat || !ways.length || ways.some(w => ['form', 'qr'].includes(w))
+  const lookYourself = 'The CRM can\'t look into a picture, a page drawn by a script or this form of another service. Look at it yourself:'
   if (form && !broken(form) && (shot || hidden) && !chat) warn('form', 'The form opens and asks for a phone number', `${lookYourself} it has to show the field for the phone number and the box.`, formAt)
   else add('form', 'The form opens and asks for a phone number', !form ? (chat ? (cloudUrl() ? 'The website chat is turned off. Turn it on.' : `${needText('website_chat')}.`) : 'There is no link to it yet.') : broken(form) ? `${form.problem}.` : needsForm && seen && !seen.phoneBoxes.length && !(chat && isOurs(seen, facts)) ? 'There is no field for a phone number on that page.' : null, chat && !facts ? widget : formAt)
 
@@ -177,7 +188,7 @@ async function readByClaude(f: RegistrationForm, t: RegistrationTexts, list: Reg
   const found = await askJson({
     kind: 'other', title: 'Check of the text registration', schema: z.object({ samples: verdict, affiliates: verdict, topics: verdict }),
     system: `You check a US business texting registration (A2P 10DLC) the way a carrier's reviewer does. Say no only when you are sure, and explain it in plain words without jargon.
-- samples: do the sample texts fit the kind of campaign and the description? For a mixed campaign, one is an offer and one a reminder or an answer. Square brackets such as [First name] are fine.
+- samples: do the sample texts fit the kind of campaign and the description? When a mixed campaign speaks of offers, one is an offer and one a reminder or an answer. Without offers it needs none. Square brackets such as [First name] are fine.
 - affiliates: does the wording suggest that numbers come from or go to affiliates, partners or bought lists? Saying that this does not happen is good.
 - topics: is it about something carriers never carry: adult content, hate, alcohol, guns, tobacco, cannabis, prescription drugs, gambling, sweepstakes, crypto, stock tips, advertising loans, debt collection for others, debt relief, credit repair, or selling through a network?`,
     prompt: [`Kind: ${useCaseLabel(kindOf(f))}`, `Business: ${inline(legalOf(f))}`, fence('Description', t.description, 4_100), ...t.samples.map((s, i) => fence(`Sample ${i + 1}`, s)), fence('How people agree', t.flow, 2_100)].join('\n'),

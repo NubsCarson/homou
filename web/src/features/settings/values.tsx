@@ -37,15 +37,15 @@ export function ValueSettings() {
     api.del<UsedBy>(`/values/${v.id}`).then(r => toast(`Deleted "${v.name}"`, { description: stillUsed(r) ?? 'Messages that use it will show a blank there.', duration: 10_000, action: { label: 'Undo', onClick: () => void api.post('/values', { name: v.name, value: v.value, key: v.key }).catch(showError) } }), putBack('values'))
   }
   const add = (e: FormEvent) => { e.preventDefault(); if (name.trim()) create.mutate() }
-  if (isPending) return <div className="space-y-2"><Skeleton className="h-20" /><Skeleton className="h-20" /></div>
+  if (isPending) return <div className="cols-104 gap-2"><Skeleton className="h-20" /><Skeleton className="h-20" /></div>
   return (
     <div className="space-y-4">
-      <form onSubmit={add} className="flex gap-2">
+      <form onSubmit={add} className="flex max-w-2xl gap-2">
         <Input aria-label="New custom value" placeholder="New value, like Booking link or Holiday hours" value={name} onChange={e => setName(e.target.value)} />
         <Button type="submit" variant="outline" disabled={!name.trim() || create.isPending}><Plus />Add value</Button>
       </form>
       {values?.length ? (
-        <ul className="divide-y rounded-lg border">
+        <ul className="cols-104 overflow-hidden rounded-lg border *:-mr-px *:-mb-px *:border-r *:border-b">
           {values.map(v => (
             <li key={v.id} className="space-y-1 p-2">
               <div className="flex items-center gap-1"><NameInput value={v.name} label={`Name of ${v.name}`} onSave={n => patch(v, { name: n })} className="font-medium" /><CopyTag tag={`custom_values.${v.key}`} /><Button variant="ghost" size="icon-xs" aria-label={`Delete ${v.name}`} title="Delete" className="shrink-0 text-muted-foreground" onClick={() => remove(v)}><Trash2 /></Button></div>

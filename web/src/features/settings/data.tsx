@@ -1,12 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useConfirm } from '@/components/app/confirm'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { Deleted } from '@/features/deleted/deleted'
+import { tellApp, useAppAbout } from '@/features/leads/app'
+import { useOnline } from '@/features/needs/sleep'
 import { Stored } from '@/features/needs/stored'
 import { useGo, useNeed } from '@/features/needs/use-need'
 import { playOpening } from '@/features/opening/play'
@@ -14,7 +17,8 @@ import { useSetup } from '@/features/setup/first-run'
 import { api, showError } from '@/lib/api'
 import { dateTime, fileSize } from '@/lib/format'
 import { START_IT } from '@/lib/keys'
-import { useAccount, usePref, type Account } from '@/lib/queries'
+import { useAccount, useMe, usePref, useTeam, type Account } from '@/lib/queries'
+import { StoredOnline } from './data-place'
 import { DesktopApp } from './desktop-app'
 import { Group } from './group'
 
@@ -30,17 +34,28 @@ async function startedAfter(before: number) {
 }
 export function DataSettings() {
   const { data: account } = useAccount()
+  const me = useMe()
   if (!account) return <div className="space-y-6"><Skeleton className="h-40" /><Skeleton className="h-40" /></div>
+  // The rest is about the CRM itself and the computer it runs on.
+  if (me && me.role !== 'owner') return <Deleted />
   return (
     <div className="space-y-8">
+      <Deleted />
       <Practice account={account} />
       <Sample account={account} />
       <Backups dataDir={account.dataDir} />
+      <Along />
       <DesktopApp />
       <Checklist />
       <Again />
     </div>
   )
+}
+
+/** Only in the app people download. The app asks for the folder, and once more before it changes anything (desktop/inside.ts). */
+function Along() {
+  const app = useAppAbout(), online = useOnline()
+  return app && !online && <Group id="along" title="A CRM you had before" description="Used the CRM from a folder on this computer? Everything in it is copied into this app. What is here now is put aside in a folder next to it." actions={<Button variant="outline" size="sm" onClick={() => void tellApp({ do: 'bring' })}>Take your data along</Button>}>{null}</Group>
 }
 
 /** Only there once it was hidden, so it can be found again. */
@@ -71,7 +86,7 @@ function Practice({ account }: { account: Account }) {
           </dl>
         )}
       </div>
-      <p className="mt-3 text-[13px] text-pretty text-muted-foreground">With practice mode on, texts and emails are saved in the conversation and marked as practice, but never leave this computer. It only covers what is not connected yet: once Twilio or Google is connected, what you send there goes out for real. What you scheduled for practice stays practice. Sample contacts always get practice messages.</p>
+      <p className="mt-3 text-[13px] text-pretty text-muted-foreground">With practice mode on, texts and emails are saved in the conversation and marked as practice, but not sent. It only covers what is not connected yet: once Twilio or Google is connected, what you send there goes out for real. What you scheduled for practice stays practice. Sample contacts always get practice messages.</p>
     </Group>
   )
 }
@@ -89,8 +104,25 @@ function Sample({ account }: { account: Account }) {
   )
 }
 
+/** Everything of an online CRM in one file, back on a computer. */
+function UseCopy() {
+  const confirm = useConfirm(), qc = useQueryClient(), input = useRef<HTMLInputElement>(null), [busy, setBusy] = useState(false)
+  const go = async (file: File) => {
+    if (!await confirm({ title: 'Go on with this copy?', action: 'Use it', description: 'Everything is as it was when you downloaded it. What is here now is saved as a backup first. Automations, agents and planned messages wait until you turn them on again, because some of it may have gone out since.' })) return
+    setBusy(true)
+    try { const before = await startedAt(); await api.post('/host/use-copy', file); await startedAfter(before); await qc.invalidateQueries(); toast.success('Everything from the copy is here') } catch (err) { showError(err) }
+    setBusy(false)
+  }
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <p className="min-w-52 flex-1 text-[13px] text-pretty text-muted-foreground">Downloaded a copy while your CRM ran online? It works here too.</p>
+      <input ref={input} type="file" accept=".homou" hidden aria-label="A downloaded copy" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void go(file) }} />
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => input.current?.click()}>{busy && <Spinner />}Use a downloaded copy</Button>
+    </div>
+  )
+}
 function Backups({ dataDir }: { dataDir: string }) {
-  const qc = useQueryClient(), confirm = useConfirm(), { data: setup } = useSetup()
+  const qc = useQueryClient(), confirm = useConfirm(), { data: setup } = useSetup(), team = useTeam().length > 1, online = useOnline()
   const [busy, setBusy] = useState(false)
   const { data } = useQuery({ queryKey: ['backups'], queryFn: () => api.get<Backup[]>('/backups') })
   const now = async () => {
@@ -100,7 +132,7 @@ function Backups({ dataDir }: { dataDir: string }) {
   }
   const ask = async (b: Backup) => {
     const when = dateTime(b.createdAt).replace(/^(To|Ye)/, start => start.toLowerCase())
-    if (await confirm({ title: `Go back to ${when}?`, action: 'Go back', description: `Everything is as it was then, and what you added or changed since is gone. How it is now is saved as a backup first, so you can change your mind. Automations, agents and planned messages stay on hold until you turn them on again. What was waiting back then, first emails to a list too, may have gone out since and would go out a second time.${setup?.connected.supabase ? ' Supabase keeps what it has now, and you choose under Connections which of the two to go on with.' : ''}` })) await goBack(b, `Everything is as it was ${when}`)
+    if (await confirm({ title: `Go back to ${when}?`, action: 'Go back', description: `Everything is as it was then, and what you added or changed since is gone. How it is now is saved as a backup first, so you can change your mind. Automations, agents and planned messages stay on hold until you turn them on again. What was waiting back then, first emails to a list too, may have gone out since and would go out a second time.${team ? ' Who is in your team, and what each may do, stays as it is today.' : ''}${setup?.connected.supabase ? ' Supabase keeps what it has now, and you choose under Connections which of the two to go on with.' : ''}` })) await goBack(b, `Everything is as it was ${when}`)
   }
   const goBack = async (b: Backup, done: string, undo = true) => {
     setBusy(true)
@@ -126,11 +158,14 @@ function Backups({ dataDir }: { dataDir: string }) {
         <div>
           <p className="mb-1.5 text-[13px] font-medium">Where your data lives</p>
           <Stored className="mb-2.5" />
+          {online ? <StoredOnline /> : <>
           <div className="flex items-center gap-1 rounded-md border bg-muted/40 py-1 pr-1 pl-3">
             <code className="min-w-0 flex-1 truncate text-xs" title={dataDir}>{dataDir}</code>
             <Button variant="ghost" size="icon-xs" aria-label="Copy the folder path" title="Copy" onClick={() => navigator.clipboard.writeText(dataDir).then(() => toast('Copied'))}><Copy /></Button>
           </div>
           <p className="mt-1.5 text-[13px] text-pretty text-muted-foreground">Everything is in this folder on your computer, with backups in the "backups" folder inside it. A backup covers your records, not the files you uploaded. For a full copy elsewhere, copy the whole folder, including the hidden .key file in it. Without that file, everything you connected has to be connected again.</p>
+          <UseCopy />
+          </>}
         </div>
       </div>
     </Group>

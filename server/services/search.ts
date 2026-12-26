@@ -30,14 +30,16 @@ export const inOrder = (name: SQLiteColumn) => sql`name_order(${name})`
 const clean = (parts: unknown[]) => parts.filter(Boolean).join(' · ')
 const person = sql.raw(`coalesce(nullif(trim(c.first_name || ' ' || c.last_name), ''), c.email, c.phone, 'Unnamed')`)
 
+/** The dates come from the index, so large emails are never read just to sort them. What is deleted drops out right after that. Where every row that is read is counted, it would count twice. */
+const BY_INDEX = process.env.CRM_HOST !== 'cloudflare'
 /** Everything that contains all the typed words, best matches first. Plain SQL, so it keeps up with typing. */
 export function search(query: string, limit = 6): SearchHit[] {
   const q = query.trim().toLowerCase()
   if (q.length < 2) return []
-  const like = (text: string) => `%${text.replace(/[\\%_]/g, '\\$&')}%`
-  const has = (column: string, text = q) => sql`${sql.raw(column)} like ${like(text)} escape '\\'`
+  const like = (text: string) => `%${text.slice(0, 40)}%`
+  const has = (column: string, text = q) => sql`instr(lower(${sql.raw(column)}), ${text}) > 0`
   const words = (column: string) => sql.join(fold(q).split(/\s+/).map(word => has(`fold(${column})`, word)), sql` and `)
-  const starts = (column: string) => sql`(fold(${sql.raw(column)}) like ${like(fold(q)).slice(1)} escape '\\') desc`
+  const starts = (column: string) => sql`(substr(fold(${sql.raw(column)}), 1, ${sql.raw(String([...fold(q)].length))}) = ${fold(q)}) desc`
   const all = <T = Record<string, any>>(query: SQL) => db.all<T & Record<string, any>>(query)
   const digits = q.replace(/\D/g, '')
   const byPhone = digits.length >= 3 && !/[a-z]/.test(q) ? sql` or c.phone like ${like(digits)} or c.additional_phones like ${like(digits)}` : sql``
@@ -72,10 +74,9 @@ export function search(query: string, limit = 6): SearchHit[] {
     // An empty list of agents is one that was removed and can still be brought back.
     ...all(sql`select id, title, kind, json_extract(agent_ids, '$[0]') agentId, (select name from agents a where a.id = json_extract(k.agent_ids, '$[0]')) agent from knowledge k where (agent_ids is null or json_array_length(agent_ids) > 0) and ${words(`(title || ' ' || substr(body, 1, 5000))`)} order by ${starts('title')}, title limit ${limit}`)
       .map((r): SearchHit => ({ type: 'knowledge', id: r.id, title: r.title, subtitle: clean([{ note: 'Note', link: 'Link', file: 'File', repo: 'Code' }[r.kind as string], r.agentId ? r.agent : 'For every agent']), link: r.agentId ? `/agents/${r.agentId}?tab=setup&section=knowledge&source=${r.id}` : `/settings/knowledge?source=${r.id}` })),
-    // The dates come from the index, so large emails are never read just to sort them.
-    ...all(sql`select m.id, m.body, m.subject, m.channel, m.direction, i.conversation_id conversationId, i.created_at at, ${person} person
-        from (select rowid r, conversation_id, created_at from messages indexed by messages_conversation where conversation_id > '') i cross join messages m on m.rowid = i.r join contacts c on c.id = m.contact_id
-        where m.channel != 'call' and (${has('m.body')} or ${has('m.subject')}) order by i.created_at desc limit ${limit}`)
+    ...all(sql`select m.id, m.body, m.subject, m.channel, m.direction, ${BY_INDEX ? sql`i.conversation_id` : sql`m.conversation_id`} conversationId, ${BY_INDEX ? sql`i.created_at` : sql`m.created_at`} at, ${person} person
+        from ${BY_INDEX ? sql`(select rowid r, conversation_id, created_at from all_messages indexed by messages_conversation where conversation_id > '') i cross join messages m on m.rowid = i.r` : sql`messages m`} join contacts c on c.id = m.contact_id
+        where ${BY_INDEX ? sql`` : sql`m.conversation_id > '' and `}m.channel != 'call' and (${has('m.body')} or ${has('m.subject')}) order by at desc limit ${limit}`)
       .map((r): SearchHit => ({ type: 'message', id: r.id, title: around(r.body.toLowerCase().includes(q) || !r.subject ? r.body : r.subject), subtitle: r.channel === 'comment' ? `Your comment about ${r.person}` : `${r.channel === 'sms' ? 'Text' : 'Email'} ${r.direction === 'in' ? 'from' : 'to'} ${r.person}`, link: `/conversations/${r.conversationId}`, at: r.at })),
     ...all(sql`select n.id, n.body, n.contact_id contactId, n.company_id companyId, n.opportunity_id opportunityId, n.created_at at, ${person} person from notes n left join contacts c on c.id = n.contact_id where ${has('n.body')} order by n.created_at desc limit ${limit}`)
       .map((r): SearchHit => ({ type: 'note', id: r.id, title: around(r.body), subtitle: r.contactId ? `Note about ${r.person}` : 'Note', at: r.at, link: r.contactId ? `/contacts/${r.contactId}` : r.companyId ? `/companies/${r.companyId}` : r.opportunityId ? `/opportunities?deal=${r.opportunityId}` : '/contacts' })),

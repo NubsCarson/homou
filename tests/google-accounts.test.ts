@@ -28,7 +28,7 @@ const ann = fake.add('ann@one.test'), amy = fake.add('amy@one.test'), bob = fake
 const two = fake.strict('two.test')
 let n = 0
 const person = () => createContact({ name: 'Maya Chen', email: `maya${++n}@client.test` })
-const json = async (method: string, path: string, body?: unknown) => (await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json() as Promise<any>
+const json = async (method: string, path: string, body?: unknown) => (await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' })).json() as Promise<any>
 const list = (): Promise<MailboxView[]> => json('GET', '/mailboxes')
 const boxOf = async (who: FakeAccount) => (await list()).find(m => m.email === who.email)!
 const settle = async () => { await eventsSettled(); await calendarIdle(); await eventsSettled() }
@@ -255,7 +255,7 @@ it('lets the booking page look at the calendars of the account that gets the app
     expect(await json('POST', '/cloud/connect', { token: cloudflare.addToken([cloudflare.addAccount()]) })).toMatchObject({ connected: true, calendarLive: false })
     const link = new URL((await json('POST', '/cloud/calendar')).url)
     expect([link.searchParams.get('client_id'), link.searchParams.get('login_hint')]).toEqual([APP.id, cat.email])
-    const end = (who: FakeAccount, at: URL) => app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(fake.approve(at.href, who))}`, { headers: { host: 'localhost:4747' } })
+    const end = (who: FakeAccount, at: URL) => app.request(`http://localhost:4747/api/google/callback?${new URLSearchParams(fake.approve(at.href, who))}`, { headers: { host: 'localhost:4747' } }, { door: 'home' })
     expect((await end(ann, link)).headers.get('location')).toBe('/settings/connections?calendar=error&why=wrong_account#cloud')
     expect((await end(cat, new URL((await json('POST', '/cloud/calendar')).url))).headers.get('location')).toBe('/settings/connections?calendar=live#cloud')
     expect(await json('GET', '/cloud/status')).toMatchObject({ calendarLive: true })

@@ -1,13 +1,14 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { MACHINE } from '../../shared/calls.ts'
 import { POSITIVE, type AutomationStats, type PeopleStats, type StatsRange } from '../../shared/campaigns.ts'
-import { between } from '../../shared/metrics.ts'
+import { between, type TeammateStats } from '../../shared/metrics.ts'
 import type { WorkflowStep } from '../../shared/types.ts'
 import { db } from '../db/index.ts'
 import { getAccount, getSetting } from '../lib/settings.ts'
 import { getWorkflow } from '../workflows/runs.ts'
 import { PERSON_STATUS, REACHED } from '../workflows/status.ts'
 import { checkDates, creditsOf, dayAt, HOUR, outcomesOf, REAL, reportOne, spanOf, type Credit, type Span } from './email-report.ts'
+import { alone } from './members.ts'
 import { STOP } from './messages.ts'
 import { NOT_LISTED, sections } from './step-sections.ts'
 
@@ -19,7 +20,7 @@ const ANSWER = 30 * 24 * HOUR
 const rows = <T>(query: SQL) => db.all<T>(query)
 type Row = { step: string; [n: string]: string | number }
 
-export function automationStats(workflowId: string, { from, to, before }: StatsRange = {}): AutomationStats {
+export function automationStats(workflowId: string, { from, to, before }: StatsRange = {}): AutomationStats & { teammates?: TeammateStats[] } {
   const w = getWorkflow(workflowId), { timezone } = getAccount(), now = Date.now(), ranged = !!(from || to), credited = creditsOf(w.id), practice = w.practice ? 1 : 0, real = (m: string) => sql.raw(REAL(practice, m))
   // One end is enough: up to today, or from the day the first one started.
   if (ranged) {
@@ -36,6 +37,20 @@ export function automationStats(workflowId: string, { from, to, before }: StatsR
       from workflow_people p left join workflow_runs r on r.id = p.run_id where p.workflow_id = ${w.id}`)[0], ...outcomesOf(credited, over),
   })
 
+  /** By whose they are now. Nothing while you work alone, or while nobody in it is anybody's. */
+  const byTeammate = (): TeammateStats[] => {
+    if (alone()) return []
+    const whose = new Map(rows<{ id: string; who: string | null }>(sql`select c.id, c.assigned_id who from contacts c where c.id in (select contact_id from workflow_people where workflow_id = ${w.id})`).map(c => [c.id, c.who]))
+    const mine = Map.groupBy(credited, c => whose.get(c.person) ?? null), out = new Map<string | null, TeammateStats>()
+    const at = (memberId: string | null) => out.get(memberId) ?? out.set(memberId, { memberId, people: 0, answered: 0, sent: 0, meetings: 0, won: 0, wonCents: 0 }).get(memberId)!
+    for (const { who, ...n } of rows<{ who: string | null; people: number; answered: number }>(sql`select c.assigned_id who, count(*) filter (where ${within('p.started_at')}) people, count(*) filter (where ${within('p.first_answer_at')}) answered from workflow_people p join contacts c on c.id = p.contact_id where p.workflow_id = ${w.id} group by 1`)) Object.assign(at(who), n)
+    for (const [who, own] of mine) { const { meetings, won, wonCents } = outcomesOf(own, span); Object.assign(at(who), { meetings, won, wonCents }) }
+    for (const { who, n } of rows<{ who: string; n: number }>(sql`select who, count(*) n from (
+      select s.member_id who, s.sent_at at from email_sends s where s.workflow_id = ${w.id} and s.sent_at > 0 and s.practice = ${practice} union all select m.member_id, m.created_at from ${outgoing} and m.status <> 'failed') where who is not null and ${within('at')} group by 1`)) at(who).sent = n
+    const all = [...out.values()].filter(t => t.people || t.answered || t.sent || t.meetings || t.won)
+    return all.some(t => t.memberId) ? all.sort((a, b) => Number(!a.memberId) - Number(!b.memberId) || b.wonCents - a.wonCents || b.meetings - a.meetings || b.answered - a.answered || b.people - a.people) : []
+  }
+
   // ---- Step by step ----
 
   const draft = sections(w.draft)
@@ -48,10 +63,11 @@ export function automationStats(workflowId: string, { from, to, before }: StatsR
   }
   const creditAt = (channel: Credit['channel'], stepId: string) => { const { meetings, won, wonCents } = outcomesOf(credited.filter(c => c.channel === channel && (c.stepId ?? '') === stepId), span); return { meetings, won, wonCents } }
 
-  const outgoing = sql`messages m where m.workflow_id = ${w.id} and m.channel = 'sms' and m.direction = 'out' and m.status in ('sent', 'delivered', 'failed') and ${real('m')}`
+  // Texts that went out stay counted, also with somebody who was deleted since.
+  const outgoing = sql`all_messages m where m.workflow_id = ${w.id} and m.channel = 'sms' and m.direction = 'out' and m.status in ('sent', 'delivered', 'failed') and ${real('m')}`
   const sent = byStep(rows<Row>(sql`select coalesce(m.step_id, '') step, count(*) filter (where m.status <> 'failed') sent, count(distinct case when m.status <> 'failed' then m.contact_id end) people, count(*) filter (where m.status = 'delivered') delivered, count(*) filter (where m.status = 'failed') failed from ${outgoing} and ${within('m.created_at')} group by 1`))
   /** Every text from someone who got one of these, with the last text they had been sent by then, whoever wrote it. */
-  const replies = rows<{ step: string; person: string; body: string }>(sql`select coalesce(o.step_id, '') step, i.contact_id person, i.body from messages i join messages o on o.id = (select x.id from messages x where x.contact_id = i.contact_id and x.channel = 'sms' and x.direction = 'out' and x.status in ('sent', 'delivered') and ${real('x')} and x.created_at <= i.created_at order by x.created_at desc, x.rowid desc limit 1)
+  const replies = rows<{ step: string; person: string; body: string }>(sql`select coalesce(o.step_id, '') step, i.contact_id person, i.body from all_messages i join all_messages o on o.id = (select x.id from all_messages x where x.contact_id = i.contact_id and x.channel = 'sms' and x.direction = 'out' and x.status in ('sent', 'delivered') and ${real('x')} and x.created_at <= i.created_at order by x.created_at desc, x.rowid desc limit 1)
     where i.contact_id in (select m.contact_id from ${outgoing}) and i.channel = 'sms' and i.direction = 'in' and ${real('i')} and ${within('i.created_at')} and o.workflow_id = ${w.id} and i.created_at - o.created_at <= ${ANSWER}`)
   const whoSaid = (step: string, stop: boolean) => new Set(replies.filter(r => r.step === step && STOP.test(r.body) === stop).map(r => r.person)).size
   const texts = lines(draft.texts, rows<Row>(sql`select coalesce(m.step_id, '') step from ${outgoing} group by 1 order by min(m.created_at)`).map(r => r.step), (_, i) => `Text ${i + 1}`, 'Earlier texts')
@@ -80,9 +96,10 @@ export function automationStats(workflowId: string, { from, to, before }: StatsR
   const email = reportOne(w, { from, to, before })
   // One that was skipped because it had gone out before says which one that was.
   const reasons = rows<{ why: string; n: number }>(sql`select l.detail why, count(distinct l.run_id) n from workflow_logs l join workflow_runs r on r.id = l.run_id and not r.test where l.workflow_id = ${w.id} and l.type = 'send_email' and l.status = 'skipped' and l.output is null and l.detail is not null and ${within('l.created_at')} group by l.step_id, l.detail order by n desc`)
+  const teammates = byTeammate()
   return {
     practice: w.practice, since: older ? since : null, now: { waiting: many('waiting'), going: many('active', 'paused'), over: many('replied', 'done', 'bounced', 'unsubscribed', 'stopped', 'failed'), failed: many('failed'), leftOut: rows<{ n: number }>(sql`select count(*) n from workflow_people where workflow_id = ${w.id} and run_id is null and left_out is not null`)[0].n },
     people: people(span), previous: ranged ? people(spanOf(before!.from, before!.to, timezone)) : null, email: email.steps.length ? email : null,
-    unsent: reasons.length ? { emails: reasons.reduce((sum, r) => sum + r.n, 0), why: reasons[0].why.replace(/^Skipped: |\.$/g, ''), same: reasons.every(r => r.why === reasons[0].why) } : null, texts, calls, tasks, other,
+    unsent: reasons.length ? { emails: reasons.reduce((sum, r) => sum + r.n, 0), why: reasons[0].why.replace(/^Skipped: |\.$/g, ''), same: reasons.every(r => r.why === reasons[0].why) } : null, texts, calls, tasks, other, ...(teammates.length ? { teammates } : {}),
   }
 }

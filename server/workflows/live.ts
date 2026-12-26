@@ -2,14 +2,14 @@ import { isDeepStrictEqual } from 'node:util'
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm'
 import type { ChangeCheck } from '../../shared/campaigns.ts'
 import type { Workflow, WorkflowGraph, WorkflowRun, WorkflowStep } from '../../shared/types.ts'
-import { db, workflowLogs, workflowRuns } from '../db/index.ts'
+import { db, withDeleted, workflowLogs, workflowRuns } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { atWork, goingRuns, moveRun } from './engine.ts'
 import { after, isAhead, locate } from './graph.ts'
 import { dropApproval, getRun, getVersion, getWorkflow, isPaced, saveRun, stepTitle, varsOf } from './runs.ts'
 import { waitEnd } from './steps.ts'
 
-/** "Make changes live" for the people who are in the middle of an automation: they go on by the new steps from where they stand. */
+/** "Make changes live" for the people who are in the middle of an automation: they go on by the new steps from where they stand. So does somebody who was deleted, for when they are brought back. */
 
 /** The step itself when it is still there, or else the next one after it that is. Null: nothing is left for them. */
 function standsAt(old: WorkflowGraph, now: WorkflowGraph, stepId: string | null): string | null {
@@ -26,13 +26,13 @@ function waitAgain(w: Workflow, run: WorkflowRun, step: WorkflowStep) {
   return null
 }
 /** The sending hours changed, so waits in days end at another time. Whoever is paused is looked at when they carry on. */
-export function rewait(workflowId: string) {
+export const rewait = (workflowId: string) => withDeleted(() => {
   const w = getWorkflow(workflowId)
   for (const run of goingRuns(and(eq(workflowRuns.workflowId, workflowId), eq(workflowRuns.status, 'waiting'), sql`${workflowRuns.resumeAt} is not null and json_extract(${workflowRuns.vars}, '$.state.until') is not null`))) {
     const step = locate(getVersion(run.versionId)!.graph, run.stepId ?? '')?.step, until = step && waitAgain(w, run, step), vars = varsOf(run)
     if (until != null && until !== run.resumeAt) saveRun(run.id, { resumeAt: until, vars: { ...vars, state: { ...vars.state, until } } })
   }
-}
+})
 
 /** Puts a run that nothing is working on right now on another version. `finished`: when nothing they still had to do is left, they go on with what is new. */
 export function place(run: WorkflowRun, versionId: string, finished: boolean) {
@@ -85,7 +85,7 @@ function goOn(run: WorkflowRun, versionId: string) {
 }
 
 /** Everyone in it goes on by this version. `finished`: also the ones who were through, when there is something new for them. */
-export function moveAll(workflowId: string, versionId: string, finished: boolean) {
+export const moveAll = (workflowId: string, versionId: string, finished: boolean) => withDeleted(() => {
   const { graph } = getVersion(versionId)!, before = finished ? withMore(workflowId, graph) : []
   // Nothing changed about the step that most people stand at, so they only change the version, all at once.
   for (const { from, stepId } of db.all<{ from: string; stepId: string }>(sql`select distinct version_id "from", step_id stepId from workflow_runs where workflow_id = ${workflowId} and test = 0 and status = 'waiting' and version_id <> ${versionId} and step_id is not null`)) {
@@ -95,7 +95,7 @@ export function moveAll(workflowId: string, versionId: string, finished: boolean
   for (const run of goingRuns(and(eq(workflowRuns.workflowId, workflowId), ne(workflowRuns.versionId, versionId)))) moveRun(run, versionId, finished)
   for (const id of before) goOn(getRun(id)!, versionId)
   changed('workflows', 'workflow-runs')
-}
+})
 
 /** What "Make changes live" means for the people who are in it. */
 export function changesOf(id: string): ChangeCheck {

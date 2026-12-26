@@ -1,9 +1,12 @@
 import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { AgentView } from '@shared/ai'
+import type { SendAs } from '@shared/team'
 import type { AgentScope } from '@shared/types'
 import { MultiSelect } from '@/components/app/multi-select'
 import { Switch } from '@/components/ui/switch'
+import { PeopleSelect, PersonAvatar, usePeople } from '@/components/app/person'
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { SendFrom, useCanPick } from '@/features/phone/numbers'
 import { useWorkflows } from '@/features/workflows/data'
 import { cn } from '@/lib/utils'
@@ -31,8 +34,40 @@ export function AgentVoice({ agent, onChange }: { agent: AgentView; onChange: (p
     <div className="space-y-5">
       <Pick label="Tone" options={TONES} value={agent.tone} onChange={tone => onChange({ tone })} note={tone.value ? tone.example : <>Writes the way you described under <Link to="/settings/business#about" className="font-medium text-foreground underline-offset-4 hover:underline">Your business</Link>.</>} />
       <Pick label="Length" options={LENGTHS} value={agent.length} onChange={length => onChange({ length })} note={length.example} />
-      {texts && <div><label htmlFor={id} className="mb-1.5 block text-[13px] font-medium">Send texts from</label><SendFrom key={agent.id} id={id} value={fromNumbers} onChange={next => onChange({ scope: next ? { ...scope, fromNumbers: next } : scope })} /></div>}
+      <InTheTeam agent={agent} onChange={onChange} />
+      {texts && (scope.sendAs?.kind ?? 'usual') === 'usual' && <div><label htmlFor={id} className="mb-1.5 block text-[13px] font-medium">Send texts from</label><SendFrom key={agent.id} id={id} value={fromNumbers} onChange={next => onChange({ scope: next ? { ...scope, fromNumbers: next } : scope })} /></div>}
     </div>
+  )
+}
+
+/** Who its messages come from, and who hears when it needs a person. Only with a team. */
+function InTheTeam({ agent, onChange }: { agent: AgentView; onChange: (patch: AgentPatch) => unknown }) {
+  const { team, callIt } = usePeople(), id = useId(), { sendAs = { kind: 'usual' }, ...scope } = agent.scope, { handTo } = agent
+  if (!team.length) return null
+  const uses = (...names: string[]) => agent.tools.some(t => names.includes(t.name) && t.mode !== 'off')
+  const pick = (v: string) => { const as: SendAs = v === 'assigned' ? { kind: v, otherwise: 'usual' } : { kind: 'member', id: v, otherwise: 'usual' }; void onChange({ scope: v === 'usual' ? scope : { ...scope, sendAs: as } }) }
+  return (
+    <>
+      {uses('send_sms', 'send_email') && (
+        <div>
+          <label htmlFor={id} className="mb-1.5 block text-[13px] font-medium">Its messages come from</label>
+          <Select value={sendAs.kind === 'member' ? sendAs.id : sendAs.kind} onValueChange={pick}>
+            <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="usual">The number and mailbox they know</SelectItem><SelectItem value="assigned">Whoever has the contact</SelectItem><SelectSeparator />
+              {team.filter(p => p.status === 'active' || p.status === 'invited' || (sendAs.kind === 'member' && p.id === sendAs.id)).map(p => <SelectItem key={p.id} value={p.id}><PersonAvatar id={p.id} />{callIt(p.id) === 'You' ? 'You' : p.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          {sendAs.kind !== 'usual' && <p className="mt-1.5 text-[13px] text-pretty text-muted-foreground">With their name, from their number and mailbox. Whoever has none sends the usual way.</p>}
+        </div>
+      )}
+      {uses('notify_owner') && (
+        <div>
+          <p className="mb-1.5 text-[13px] font-medium">Tells when it needs a person</p>
+          <PeopleSelect aria-label="Whom it tells" placeholder="Whoever has the contact" value={handTo?.kind === 'everyone' ? 'everyone' : handTo?.kind === 'members' ? handTo.ids : []} onChange={v => void onChange({ handTo: v === 'everyone' ? { kind: 'everyone' } : v.length ? { kind: 'members', ids: v } : null })} />
+        </div>
+      )}
+    </>
   )
 }
 

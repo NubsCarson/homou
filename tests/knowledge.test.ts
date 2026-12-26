@@ -30,7 +30,7 @@ import { deleteFile, saveFile } from '../server/services/files.ts'
 import { addKnowledge, agentKnowledge, companyKnowledge, cut, cutCode, getKnowledge, knowledgeSettled, listKnowledge, namesCode, pace, refreshDue, removeKnowledge, searchKnowledge, startKnowledge, syncKnowledge, withoutCopies } from '../server/services/knowledge.ts'
 import { receiveMessage } from '../server/services/messages.ts'
 
-const req = async (method: string, url: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: res.status, data: await res.json() } }
+const req = async (method: string, url: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${url}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door: 'home' }); return { status: res.status, data: await res.json() } }
 const pathsOf = (id: string) => db.selectDistinct({ path: knowledgeChunks.path }).from(knowledgeChunks).where(eq(knowledgeChunks.sourceId, id)).all().map(c => c.path)
 const read = async (k: KnowledgeView) => { await knowledgeSettled(); return getKnowledge(k.id) }
 const para = (about: string) => `<p>${`${about} is explained here in enough words for a reader to call it an article. `.repeat(4)}</p>`

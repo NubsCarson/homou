@@ -6,6 +6,7 @@ import { heldBack } from '../services/consent.ts'
 import { findContact } from '../services/contacts.ts'
 import type { ContextIds } from '../services/context.ts'
 import { listMessages } from '../services/conversations.ts'
+import { alone, nameOf } from '../services/members.ts'
 import { listFields } from '../services/fields.ts'
 import { neverEmail } from '../services/never-email.ts'
 import { findOpportunity, listOpportunities } from '../services/opportunities.ts'
@@ -18,6 +19,9 @@ export type ContextParts = { conversation?: boolean; notes?: boolean; knowledge?
 
 export const money = (cents: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: getAccount().currency, maximumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100)
 export const contactLink = (c: { id: string; name: string }) => `[${inline(c.name).replace(/[[\]]/g, '')}](/contacts/${c.id})`
+
+/** Whose it is, at the end of a line. Nothing while you work alone. */
+export const assignedTo = (id: string | null) => (alone() ? '' : id ? `, assigned to ${inline(nameOf(id))}` : ', unassigned')
 
 /** One line per message, oldest first. What they wrote is fenced, what the business wrote is not. */
 export function conversationText(messages: MessageView[], name: string) {
@@ -62,7 +66,7 @@ function describePerson(c: ContactView) {
   const fields = listFields('contact').filter(f => c.custom[f.key] != null && c.custom[f.key] !== '').map(f => `${f.name}: ${inline(c.custom[f.key], 500)}`)
   const details = [c.jobTitle && `Job: ${c.jobTitle}`, c.companyName && `Company: ${c.companyName}`, (c.city || c.state) && `Place: ${[c.city, c.state].filter(Boolean).join(', ')}`, c.source && `Came from: ${c.source}`, ...fields].filter(Boolean)
   return [
-    `Contact: ${contactLink(c)} (contactId ${c.id}), ${c.type}, added ${when(c.createdAt)}`,
+    `Contact: ${contactLink(c)} (contactId ${c.id}), ${c.type}, added ${when(c.createdAt)}${assignedTo(c.assignedId)}`,
     `Phone: ${formatPhone(c.phone) || 'none'}. Email: ${inline(c.email) || 'none'}.`,
     c.tags.length && `Tags: ${c.tags.map(t => inline(t.name)).join(', ')}`,
     no.length && `They asked you not to ${no.join(' or ')}.`,

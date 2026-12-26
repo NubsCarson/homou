@@ -2,9 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, Sparkles } from 'lucide-react'
 import { useDeferredValue, useRef, useState } from 'react'
 import { needOfTag } from '@shared/needs'
+import type { SendAs } from '@shared/team'
 import type { ContactView, WorkflowStep } from '@shared/types'
 import { stepDef } from '@shared/workflows'
 import { ContactPicker } from '@/components/app/contact'
+import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Spinner } from '@/components/ui/spinner'
@@ -34,9 +36,16 @@ function textLength(text: string) {
 /** Only known once it runs, so these show their name instead of a value. */
 const LATER = /\{\{\s*((?:steps|opportunity|appointment|calendar|message)\.[\w.-]+)\s*(?:\|[^}]*)?\}\}/g
 
+/** "Your name" in a text that goes out as a teammate is theirs. */
+function inTheirName(body: string, sendAs: SendAs | undefined, assignedId: string | null | undefined, nameOf: (id: string) => string) {
+  if (sendAs?.kind === 'assigned') return assignedId ? body.replace(/\{\{\s*user\./g, '{{assigned.') : body
+  if (sendAs?.kind !== 'member') return body
+  const name = nameOf(sendAs.id)
+  return body.replace(/\{\{\s*user\.(first_name|name)\s*(\|[^}]*)?\}\}/g, (_, key) => (key === 'name' ? name : name.split(' ')[0]))
+}
 /** How a text will look for one real person. */
 export function TextPreview({ step }: { step: WorkflowStep }) {
-  const { graph, names } = useBuilder(), { contact, choose } = usePreviewContact(), { body = '' } = step.config
+  const { graph, names } = useBuilder(), { contact, choose } = usePreviewContact(), { nameOf } = usePeople(), body = inTheirName(step.config.body ?? '', step.config.sendAs, contact?.assignedId, nameOf)
   const named = body.replace(LATER, (_: string, path: string) => `[${tagLabel(path, graph, names)}]`), wanted = useDeferredValue(named), blank = !wanted.trim()
   const { data } = useQuery({ queryKey: ['contacts', 'preview', contact?.id, wanted], enabled: !!contact && !blank, placeholderData: old => old, gcTime: 30_000, queryFn: () => fillTags(contact!.id, [wanted]).then(r => ({ text: r.texts[0], missing: r.missing })) })
   if (blank || !data || !contact) return null

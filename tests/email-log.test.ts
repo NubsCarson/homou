@@ -4,9 +4,10 @@ import { db, emailEvents, emailSends, messages } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { eventsSettled, onEvent, type CrmEvent } from '../server/lib/bus.ts'
 import { setSetting } from '../server/lib/settings.ts'
-import { createContact, deleteContacts, mergeContacts } from '../server/services/contacts.ts'
+import { createContact, mergeContacts } from '../server/services/contacts.ts'
 import { answeredBy, noteEvent, noteSent, sweepUnsent } from '../server/services/email-log.ts'
 import { cancelScheduled, practiceReply, receiveMessage, retryMessage, sendMessage } from '../server/services/messages.ts'
+import { deleteContacts, eraseDeleted } from '../server/services/trash.ts'
 
 seed(); setSetting('practice_mode', true)
 const events: CrmEvent[] = []
@@ -45,6 +46,10 @@ describe('what counts as sent', () => {
     noteEvent(sent.id, { type: 'reply', ref: 'del:1' })
     const before = totals()
     deleteContacts([c.id]); sweepUnsent()
+    expect(totals()).toEqual(before)
+    // It is still theirs, in case they come back.
+    expect(sendOf(failed.id)).toBeDefined()
+    await eraseDeleted([c.id]); sweepUnsent()
     expect(totals()).toEqual(before)
     expect(sendOf(sent.id)).toMatchObject({ contactId: c.id, repliedAt: expect.any(Number) })
     expect(sendOf(failed.id)).toBeUndefined()

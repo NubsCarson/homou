@@ -8,38 +8,45 @@ const LIST = ['dashboards', 'list']
 /** Everything about the pages themselves comes with the list, so moving between them shows the next one straight away. */
 export const useDashboards = () => useQuery({ queryKey: LIST, queryFn: () => saving.then(() => api.get<Dashboard[]>('/dashboards')) })
 export const useCatalog = () => useQuery({ queryKey: ['reports', 'catalog'], queryFn: () => api.get<SourceInfo[]>('/dashboards/catalog'), placeholderData: old => old })
-const dataKey = (id: string, range: string) => ['reports', 'dashboard', id, range]
-const loadData = (id: string, range: string) => ({ queryKey: dataKey(id, range), queryFn: () => api.get<Record<string, WidgetData>>(`/dashboards/${id}/data${qs({ range })}`) })
+const dataKey = (id: string, range: string, who?: string) => ['reports', 'dashboard', id, range, who]
+const loadData = (id: string, range: string, who?: string) => ({ queryKey: dataKey(id, range, who), queryFn: () => api.get<Record<string, WidgetData>>(`/dashboards/${id}/data${qs({ range, who })}`) })
 /** Has the numbers ready before the page is opened. `search` holds dates that stay chosen from page to page. */
-export function prefetchData(d: Dashboard, search: string) {
+export function prefetchData(d: Dashboard, search: string, who?: string) {
   const q = new URLSearchParams(search)
-  void queryClient.prefetchQuery(loadData(d.id, q.get('from') ? customRange(q.get('from')!, q.get('to') ?? '') : q.get('range') ?? d.range))
+  void queryClient.prefetchQuery(loadData(d.id, q.get('from') ? customRange(q.get('from')!, q.get('to') ?? '') : q.get('range') ?? d.range, who))
 }
 /** While other dates load, the numbers of before stay. Numbers of another page never do. */
-export const useDashboardData = (id: string, range: string, enabled: boolean) => useQuery({
-  ...loadData(id, range), enabled, placeholderData: (old, query) => (query?.queryKey[2] === id ? old : undefined),
+export const useDashboardData = (id: string, range: string, enabled: boolean, who?: string) => useQuery({
+  ...loadData(id, range, who), enabled, placeholderData: (old, query) => (query?.queryKey[2] === id ? old : undefined),
 })
 /** The numbers for a widget that is being made or changed. */
 export const usePreview = (q: { query?: Query; type: WidgetType }, range: string) => useQuery({ queryKey: ['reports', 'preview', q, range], queryFn: () => api.post<WidgetData>('/dashboards/run', { ...q, range }), enabled: !!q.query?.measures.length, placeholderData: old => old, gcTime: 60_000 })
 
 const put = (id: string, change: (d: Dashboard) => Dashboard) => queryClient.setQueryData<Dashboard[]>(LIST, old => old?.map(d => (d.id === id ? change(d) : d)))
-type Patch = Partial<Pick<Dashboard, 'name' | 'description' | 'range' | 'widgets'>>
+type Patch = Partial<Pick<Dashboard, 'name' | 'description' | 'range' | 'widgets'>> & { shared?: boolean }
 /** Changes go out one after the other, and the list is only read again after the last one, so an older version never comes back on screen. */
 let saving: Promise<unknown> = Promise.resolve()
 /** On screen first. What the server refuses is put back. */
 export function saveDashboard(id: string, patch: Patch): Promise<boolean> {
   void queryClient.cancelQueries({ queryKey: LIST })
-  put(id, d => ({ ...d, ...patch }))
-  const job = saving.then(() => api.patch<Dashboard>(`/dashboards/${id}`, patch)).then(() => true, err => { putBack('dashboards')(err); return false })
+  const was = queryClient.getQueryData<Dashboard[]>(LIST)?.find(d => d.id === id), { shared, ...rest } = patch
+  put(id, d => ({ ...d, ...rest, ...(shared ? { memberId: null } : {}) }))
+  // Which version of the page this was changed on, so nobody writes over what a teammate just did.
+  const job = saving.then(() => api.patch<Dashboard>(`/dashboards/${id}`, { ...patch, ...(patch.widgets ? { openedAt: was?.editedAt ?? 0 } : {}) })).then(() => true, err => { if ((err as { code?: string }).code === 'stale' && was) offerCopy(err as Error, was, patch); else putBack('dashboards')(err); return false })
   saving = job
   return job
 }
-export function seedData(id: string, range: string, widgetId: string, data: WidgetData) { queryClient.setQueryData<Record<string, WidgetData>>(dataKey(id, range), old => ({ ...old, [widgetId]: data })) }
+function offerCopy(err: Error, d: Dashboard, patch: Patch) {
+  void queryClient.invalidateQueries({ queryKey: LIST })
+  toast(err.message, { duration: 15_000, description: 'You see that version now. Yours was not saved.', action: { label: 'Keep mine as a copy', onClick: () => void createDashboard({ ...d, ...patch, id: undefined, name: `${d.name} copy`, memberId: undefined, position: undefined }).then(made => toast(`Saved as "${made.name}"`), showError) } })
+}
+export function seedData(id: string, range: string, widgetId: string, data: WidgetData, who?: string) { queryClient.setQueryData<Record<string, WidgetData>>(dataKey(id, range, who), old => ({ ...old, [widgetId]: data })) }
 
 type New = Partial<Omit<Dashboard, 'widgets'>> & { name: string; widgets?: Omit<Widget, 'id'>[] }
 export async function createDashboard(input: New): Promise<Dashboard> {
-  const { id, name, description, range, widgets, position } = input
-  const made = await api.post<Dashboard>('/dashboards', { id, name, description, range, widgets, position })
+  // One that comes back is as it was: everybody's, or only one's own.
+  const { id, name, description, range, widgets, position, memberId } = input
+  const made = await api.post<Dashboard>('/dashboards', { id, name, description, range, widgets, position, ...(id && memberId === null ? { shared: true } : {}) })
   queryClient.setQueryData<Dashboard[]>(LIST, old => [...(old ?? []).filter(d => d.id !== made.id), made].sort((a, b) => a.position - b.position))
   return made
 }

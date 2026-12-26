@@ -53,16 +53,16 @@ export function TagSettings() {
   const typed = search.trim()
   const taken = tags?.some(t => t.name.toLowerCase() === typed.toLowerCase())
   const add = (e: FormEvent) => { e.preventDefault(); if (typed && !taken) create.mutate(typed) }
-  if (isPending) return <div className="space-y-2">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-11" />)}</div>
+  if (isPending) return <div className="cols-104 gap-2">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-11" />)}</div>
   const shown = tags!.filter(t => t.name.toLowerCase().includes(typed.toLowerCase()))
   return (
     <div className="space-y-4">
-      <form onSubmit={add} className="flex gap-2">
+      <form onSubmit={add} className="flex max-w-2xl gap-2">
         <Input aria-label="Find or add a tag" placeholder={tags!.length ? 'Find a tag, or type a new one' : 'New tag, like VIP or Newsletter'} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setSearch('') }} />
         <Button type="submit" variant="outline" disabled={!typed || taken || create.isPending}><Plus />Add tag</Button>
       </form>
       {!tags!.length ? <EmptyState icon={TagIcon} title="No tags yet" description="Tags group people any way you like. Lists and automations can then use them." /> : !shown.length ? <p className="py-6 text-center text-muted-foreground">No tag called "{typed}" yet. Press Enter to add it.</p> : (
-        <ul className="divide-y rounded-lg border">
+        <ul className="cols-104 overflow-hidden rounded-lg border *:-mr-px *:-mb-px *:border-r *:border-b">
           {shown.map(t => (
             <li key={t.id} className="flex h-11 items-center gap-1 px-2">
               <ColorPicker name={t.name} value={t.color} onChange={color => patch(t, { color })} />

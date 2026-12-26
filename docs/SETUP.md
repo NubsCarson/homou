@@ -8,6 +8,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 - [Supabase](#supabase)
 - [Google, with one or many inboxes](#google-with-one-or-many-inboxes)
 - [Cloudflare](#cloudflare)
+- [Vercel](#vercel)
 - [Booking links](#booking-links)
 - [Website chat](#website-chat)
 - [Automations and cold email](#automations-and-cold-email)
@@ -16,6 +17,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 - [Who gets texts](#who-gets-texts)
 - [GitHub](#github)
 - [Find leads](#find-leads)
+- [Run it online](#run-it-online)
 - [Test it](#test-it)
 - [Practice mode](#practice-mode)
 - [Backups](#backups)
@@ -32,7 +34,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 | Booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts one small page online, and the CRM stays on your computer |
 | Suggested replies, Ask AI, agents, everything AI writes | with an [AI](#claude) |
 | The same data on several computers of yours | with [Supabase](#supabase) |
-| Teammates on their own computers, and everything going on while this one is off | needs the whole CRM online, which is not there yet |
+| Teammates on their own computers, and everything going on while this one is off | by [running it online](#run-it-online), on your own account at Cloudflare or Vercel |
 
 Whatever is missing says so when you use it, with why, the price and a button that leads there. **Settings > Connections** shows what each one adds and what you have already.
 
@@ -55,7 +57,7 @@ For alerts about new messages and reminders, click the bell at the top left, the
 
 Writes replies, runs your agents, answers questions about your data. Go to **Settings > Connections > Claude**.
 
-- **Your Claude sign-in:** click **Use my Claude sign-in**. It shares the limits of the plan you already pay for. No such button? Install [Claude Code](https://code.claude.com), type `claude` in a terminal, sign in, then click **Check again**.
+- **Your Claude sign-in:** click **Use my Claude sign-in**. It shares the limits of the plan you already pay for. It says **Sign in to Claude**? Click that, and say yes on the page that opens. It says that it needs Claude Code? Install [it](https://code.claude.com), because the Claude app alone is not enough, then click **Check again**.
 - **An API key:** paid by use, better when agents work all day.
 
 Then say what your business does under **Settings > Your business**, and add what AI should know under **Company knowledge**: notes, links, files. Every agent can also have knowledge of its own.
@@ -88,10 +90,11 @@ Keeps all your data in a database of your own, and the same on every computer yo
 
 Go to **Settings > Connections > Supabase**.
 
-1. **Open Supabase** and choose **Generate new token**. Give it the five permissions the CRM lists. No account yet? Make a free one first.
-2. Paste the token and click **Show my projects**. It is used to set things up and never saved.
-3. Pick a project, or make a new one from there.
-4. Click **Create tables**. They go into a part of their own called `crm`. Nothing else in the project is read or changed.
+1. **Make a project.** The free plan is enough, and an account takes only your email, no GitHub. Let Supabase generate the database password, you will not need it.
+2. **Get a token** for that project: choose **Generate new token**, pick only that project, and allow the six things the CRM lists.
+3. Paste the token and click **Show my projects**. It is used to set things up and never saved.
+4. Pick the project.
+5. Click **Create tables**. They go into a part of their own called `crm`. Nothing else in the project is read or changed. To see them in Supabase's Table Editor, choose `crm` instead of `public` there, or click **Open the tables** in the CRM.
 
 **On a second computer:** start a new copy of the CRM, connect it to the same project and choose **Use it here**. Everything comes over. Your sign-ins do not, because they never leave the computer they were made on, so connect Claude, Google and Twilio there again if you want to work from it.
 
@@ -105,24 +108,39 @@ Changed the same thing on two computers at once? The later change stays, and the
 
 ## Google, with one or many inboxes
 
-Email and calendar, free. Google wants everyone who connects a program like this to make a small app of their own there. You do it once, in about 10 minutes, and every inbox signs in with it.
+Email and calendar, free. Google wants everyone who connects a program like this to make a small app of their own there. You do it once, in about 15 minutes, and every inbox signs in with it.
 
-Go to **Settings > Connections > Google**. Each step there has a button that opens the right page.
+Go to **Settings > Connections > Google**. Every click is written down there, in Google's own words, with a button to copy everything you have to type.
 
-1. **Turn on Gmail and Calendar.** Sign in with the account that should own the app. Google wants 2-Step Verification switched on for it first. Make a project when Google asks, with any name.
-2. **Name it.** Choose **Get started**, type any name without "Google" in it, and pick your own email address where it asks for one. Under Audience pick **External**, so that every account can use it, and finish with **Create**.
-3. **Publish it.** Choose **Publish app** and confirm. Otherwise everyone is signed out after 7 days. What Google says there about verification does not matter for an app of your own.
-4. **Make the sign-in.** Pick **Web application**, add the address the CRM shows you, choose **Create**, then **Download JSON**. Google shows the secret only this once.
-5. **Bring it here.** Drop that file into the CRM.
-6. **Connect your account.** Google says the app is not verified. That is your own app: choose **Advanced**, then go on. Tick every box and choose **Allow**.
+**Let your AI agent do it:** choose **Copy the instructions** and paste them into an AI that can use your own browser, such as Claude or ChatGPT with their extension for Chrome. It does the clicking. You sign in, say yes to Google's rules and download the file, so the AI never sees the secret in it.
 
-Repeat step 6 for every inbox, also in other Google Workspaces. For many at once, paste them all under **Automations > Mailboxes > Paste a list**. Only your own Gmail? Choose the shorter way at the top.
+**Or do it yourself:**
+
+1. **Open the right project.** Check the account at the top right and the project at the top left. Google likes to open another one. Make a project called Homou if there is none. Google wants 2-Step Verification switched on for the account first.
+2. **Turn on Gmail and Calendar.**
+3. **Give it a name.** Under Audience pick **External**, so that every account can use it.
+4. **Add a home page and a privacy policy.** Google publishes nothing without them. You can use the ones of Homou, `https://homou.io` and `https://homou.io/privacy`, or your own.
+5. **Publish it.** Otherwise everyone is signed out after 7 days. What Google says there about verification does not matter for an app of your own.
+6. **Get the file for Homou.** Add the address the CRM shows you, under **Authorized redirect URIs**. Google gives out the file only this once.
+7. **Bring the file here.** Drop it into the CRM.
+8. **Connect your own account.** The button leads to **Settings > My profile**, where your own email and calendar stand. Google says the app is not verified. That is your own app: choose **Advanced**, then go on. Tick every box and choose **Allow**.
+9. **Say whose emails come in:** only people in your contacts, or everybody. Then whoever you email with from now on becomes a contact, and newsletters are always skipped. You can change it at the account at any time.
+
+**When the address of your CRM changes,** because you put it online or give it a domain, Google has to know the new one too, next to the old one. Accounts that are connected go on, but no other one can be connected before that. A yellow note under **Settings > Connections > Google** has each click and the address to copy, until you say that you added it.
+
+Every inbox signs in the same way, also from other Google Workspaces, and each one asks step 9 once:
+
+- **Your own**, one or several: **Settings > My profile**. With a team everybody connects theirs there, and nobody else can open it.
+- **Shared ones** such as info@: **Settings > Connections > Google**. The whole team can write from them.
+- **Many for automations:** **Automations > Mailboxes**, where **Paste a list** takes all of them at once.
+
+Only your own Gmail? Choose the shorter way at the top.
 
 **A Workspace says no?** Its admin has to allow your app once, for all its inboxes: in Google Admin under **Manage app access**, choose **Configure new app**, paste your client ID and pick **Trusted**. The CRM shows the link and the ID when it happens.
 
 An app that Google has not checked itself takes 100 accounts in total. Need more? Make a second app.
 
-It brings in the last 90 days of email with people who are already in your CRM. Email from anyone else stays out, unless you turn that on.
+It brings in the last 90 days of email with people who are already in your contacts. Whoever else writes comes in from then on, if you chose everybody. A teammate's own account brings in nothing from before.
 
 ## Cloudflare
 
@@ -135,6 +153,18 @@ Puts your booking links, website chat and email open tracking online. Customers 
 What runs there cannot reach into your CRM. It knows your booking times and random codes for links. What people book or write there waits until the CRM collects it.
 
 **Right times while the computer is off:** click **Allow** on the same card, and your booking page looks at Google Calendar by itself.
+
+**Your whole CRM** can run there too: **Host it on Cloudflare** on the same card, see [Run it online](#run-it-online).
+
+## Vercel
+
+The other place your whole CRM can run, see [Run it online](#run-it-online). Vercel has no database, so your data is kept in your own Supabase. Connect [Supabase](#supabase) first, then Vercel.
+
+1. Go to **Settings > Connections > Vercel** and click **Open Vercel**. The card says what to choose there.
+2. Create the token, copy it, paste it into the CRM and click **Connect**. That alone costs nothing and moves nothing.
+3. Click **Host it on Vercel**.
+
+It costs more than Cloudflare. The card says how much before you click.
 
 ## Booking links
 
@@ -170,7 +200,7 @@ You can also add people by hand to any automation, at any time.
 
 **Cold email, step by step**
 
-1. Connect the inboxes under **Automations > Mailboxes**. Use domains you bought for this, never the one your business runs on.
+1. Connect the inboxes under **Automations > Mailboxes**. Use domains you bought for this, never the one your business runs on. The switch in front of each one is only about automations: off, you still write from it by hand, and its email still comes in.
 2. Look at the check next to each one: SPF, DKIM and DMARC. Without them most emails land in spam.
 3. Make an automation for a list of people: write the emails, add the people, set the days and hours.
 4. Choose **Try it in practice** first. A day takes a minute and nothing leaves the computer.
@@ -188,12 +218,12 @@ Texts, calls and voicemail. Paid. $1.15 a month for the number, about 1 cent a t
 
 1. Go to **Settings > Connections > Twilio** and click **Create a Twilio account**.
 2. In Twilio, upgrade from the trial. It asks who you are, for your address, a card and a first amount to load. A trial account does not work here.
-3. Copy **Account SID** and **Auth Token** from Twilio's first page, paste both into the CRM and click **Connect**.
+3. On Twilio's first page click **Workbench** at the bottom. Under **Overview** copy the **Account SID** and the **Auth Token**. You do not need an API key. Paste both into the CRM and click **Connect**.
 4. **Settings > Phone numbers** opens. Use a number you have at Twilio, or search for a new one and click **Buy**. Nothing is bought before that click, and you can get as many as you like.
 
 People can call and text you right away. **You can call US and Canadian phones once Twilio has verified who you are.** That is free, happens on Twilio's own site and takes one to three days. **Texts to US numbers need registration first**, or phone companies block them. Click **Start registration** on the same page: the CRM asks for everything, checks it the way a reviewer does, sends it to Twilio and follows it until it is approved. The check of your ID happens on Twilio's own site. If Twilio does not take registrations from the CRM on your account, you send yours there too, with every line ready to copy. Buying a number needs no approval, only texting the US does. Plan one to three days for Twilio to verify your business, then up to a week for the review.
 
-Calls ring in the browser while the CRM is open. When nobody answers, or it is closed, callers get voicemail.
+Calls ring in the browser while the CRM is open. When nobody answers, or it is closed, callers get voicemail. They can ring your own phone as well, see below.
 
 ## Phone numbers
 
@@ -201,8 +231,12 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 
 - **Get another one:** click **Get a number** and search by area code, city or a word. The button says what it costs.
 - **Default:** people who do not know any of your numbers yet hear from this one. Everyone else hears from the number they know. You can pick another one next to the message box, in a step of an automation or for an agent.
-- **For each number:** a name, whether it rings or goes straight to voicemail, and its own greeting.
-- **No longer needed?** **Stop using it here** keeps it at Twilio, which still charges for it. **Give it back** ends that, and you may not get the same number again.
+- **For each number:** click it for a name, whose it is, who rings, and its own greeting. When somebody else gets the number, that greeting does not go along.
+- **Recording and transcripts**, for each number: off at first. Recording is a quarter of a cent a minute, a transcript 2.4 cents. Twilio also keeps every recording and voicemail, for a twentieth of a cent a minute each month: 1,000 minutes are 50 cents a month. The CRM has a copy of its own, so you can delete them at Twilio. A computer voice tells the other side, because in many places everybody on the call has to agree. For transcripts Twilio wants you to accept its AI terms once, and the switch leads there. You find both in the dialer and in the conversation.
+- **A greeting in your own voice:** click **Record your own** or **Add a file**, listen, then **Use it**. Callers hear it with the CRM closed too.
+- **Ring my own phone too:** off at first, because Twilio charges for the second call. You press 1 to take a call, so the voicemail of your phone never gets a customer. It works once Twilio has verified who you are, like every call to a US or Canadian phone.
+- **Hand a call over** in the call window: ask a teammate first while the customer hears music, or hand it over right away. If nobody takes it, it comes back to you, and then to voicemail.
+- **No longer needed?** Open it and click the three dots. **Stop using it here** keeps it at Twilio, which still charges for it. **Give it back to Twilio** ends that, and you may not get the same number again.
 
 ## Who gets texts
 
@@ -233,6 +267,37 @@ Most of them forbid being shown inside a web page, so in a normal browser they o
 **Exports:** when you export a list as a CSV file, the app catches it and offers to add the people to an automation or to your contacts. In a browser, drop the file on the page, or turn on **Watch my Downloads folder**. It only opens new CSV files, and only keeps the ones with people in them.
 
 After an update of the CRM, run `npm run app` again.
+
+## Run it online
+
+Then your CRM goes on with this computer off, and your team signs in from anywhere. It runs on **your own account** at Cloudflare or Vercel, and you can bring it back whenever you like.
+
+1. Connect your account under **Settings > Connections**, at [Cloudflare](#cloudflare) (recommended) or [Vercel](#vercel).
+2. Click **Host it on Cloudflare**. What it costs stands there before anything happens.
+3. Choose a password and turn on six digits from your phone, in the same window. At this computer nobody asked you for that, online everybody signs in like that. Teammates set up both when they open their link.
+
+That is all. You can go on working while it is prepared. Then it closes on this computer, everything is copied and counted on both sides, and it opens online under an address of its own. That takes a few minutes, longer with many files.
+
+**Your own domain,** such as `crm.example.com`: open Homou on the computer you put it online from and click **Use your own domain**. At Cloudflare you pick one of the domains in your account, at Vercel you type it and enter the record the page shows. The page looks by itself until it works. Then everything leads there: links, invitations and booking links. The address from before still leads to it.
+
+**Afterwards**
+- The app opens your CRM online. In a browser it is at its own address, for you and for your team.
+- This computer does nothing by itself any more, so nothing goes out twice. It may be off. Keep it all the same: only from there you can update your online CRM, change its domain, bring it back, or get in again without your password.
+- Mailboxes, your phone number and Supabase go on without a new sign-in. **First thing to do there:** tell Google the new address, or no other Google account can be connected. Each click is under **Settings > Connections > Google**. The same goes for a domain of your own that you add later.
+- Your booking page stays where it is.
+- Not online: AI through the sign-in on your computer (it takes an API key there), and lists that come in by themselves from your Downloads folder. Lead platforms still open inside the app on the computer you put it online from.
+
+**An update of the app** brings your online CRM along. It stops for a minute or two for that, and when the update changes how the data is kept, it is tried on a copy first.
+
+**To bring it back,** open Homou on the computer you put it online from. In the app, Settings > Connections leads to the page of this computer. In a browser it is `http://localhost:4747`. There, click **Bring it back to this computer**. Everything that happened online comes along. A locked copy stays at the company until you remove it.
+
+**A copy to keep:** once it runs online, there is **Download a copy** under Data and backup in Settings > Connections, with everything in one file. Homou on a computer can go on with it under Settings > Data.
+
+**Lost your password or your phone online?** The same page has **Choose a new password** at its end. In the app, the sign-in page leads there. After the new password it asks for the six digits anew.
+
+Something interrupted it? It goes on by itself, every minute while Homou is open and when it starts again. Only one of the two ever does the work. If this computer goes away in the middle of an update, your online CRM goes on by itself after about ten minutes with what it has.
+
+**The token ran out?** Your CRM goes on. The page asks for a new one when there is an update to bring.
 
 ## Test it
 
@@ -287,6 +352,7 @@ What you added after that backup is gone. Automations, agents and planned messag
 - **It asks for a newer Node:** get it from https://nodejs.org, then start again.
 - **AI does something you do not want:** Settings > Connections > Claude > **Pause all AI**.
 - **A connection stops working:** its card under Settings > Connections says why and what to click. **Test it** finds out more.
+- **Emails do not come in:** the inbox says whose do as long as there are none. **Change** next to it leads to the account. **Left-out emails** in the menu at the top of the inbox has the newsletters.
 - **Texts do not arrive:** look at the number under Settings > Phone numbers. It is probably not registered yet.
 - **Somebody got no reminder by text:** look at **Texts** on their page. They probably did not agree to texts.
 - **Emails of an automation do not go out:** open it. The top says what it is waiting for.
