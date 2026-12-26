@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 
 const ROOT = path.resolve(import.meta.dirname, '..'), HERE = path.join(ROOT, 'host/cloudflare')
@@ -27,7 +28,7 @@ export const swap = (packages, files) => ({ name: 'stand-ins', setup(b) {
   })
   // The page for bookings is made ready here, because there are no files to make it of where the program runs.
   b.onLoad({ filter: /[\\/]cloud[\\/]build\.ts$/ }, async a => {
-    const { buildPage, COMPATIBLE } = await import(a.path)
+    const { buildPage, COMPATIBLE } = await import(String(pathToFileURL(a.path)))
     return { loader: 'js', contents: `export const COMPATIBLE = ${JSON.stringify(COMPATIBLE)}, buildPage = () => (${JSON.stringify(buildPage())})` }
   })
   // Every file keeps the place it has in this folder, as if the folder were called /app.

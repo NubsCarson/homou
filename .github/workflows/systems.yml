@@ -27,6 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: ${{ fromJSON(inputs.system == 'windows' && '["windows-latest"]' || inputs.system == 'linux' && '["ubuntu-latest"]' || '["windows-latest", "ubuntu-latest"]') }}
+        part: ${{ fromJSON(inputs.only && '["1/1"]' || '["1/4", "2/4", "3/4", "4/4"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -46,7 +47,7 @@ jobs:
         run: npm run build
       - name: Tests
         shell: bash
-        run: npm test -- $ONLY
+        run: npm test -- $ONLY --shard=${{ matrix.part }}
         env:
           ONLY: ${{ inputs.only }}
 
