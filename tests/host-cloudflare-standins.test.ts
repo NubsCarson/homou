@@ -122,7 +122,8 @@ it('says in plain words that the free plan is used up for today', () => {
   try { expect(() => db.prepare('select 12345').get()).toThrow(expect.objectContaining({ status: 503, message: expect.stringMatching(/midnight UTC/) })) } finally { place.storage.sql.exec = before }
 })
 
-describe('files without a disk', () => {
+// They only ever run on Linux, with its kind of folders.
+describe.skipIf(process.platform === 'win32')('files without a disk', () => {
   it('come in pieces and go out from anywhere', async () => {
     const shelf = await import('../host/cloudflare/shelf.ts'), whole = Buffer.from(Array.from({ length: 2_600_000 }, (_, i) => (i * 31) % 251))
     for (let at = 0; at < whole.length; at += 700_001) shelf.write('a', at, whole.subarray(at, at + 700_001))

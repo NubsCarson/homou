@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 /**
  * Stands in for Cloudflare or Vercel: a company that keeps programs running and passes requests on to them. It has a slow upload, forgets answers, is down for a
@@ -21,7 +22,7 @@ const freePort = () => new Promise<number>(done => { const s = net.createServer(
 
 function start() {
   if (!app) return
-  const { PATH, HOME, TMPDIR } = process.env, mine = child = spawn(process.execPath, ['--import', path.join(app.program, 'tests/host-sink.ts'), 'server/host/serve.ts'], {
+  const { PATH, HOME, TMPDIR } = process.env, mine = child = spawn(process.execPath, ['--import', String(pathToFileURL(path.join(app.program, 'tests/host-sink.ts'))), 'server/host/serve.ts'], {
     cwd: app.program, stdio: ['ignore', fs.openSync(path.join(dir, 'online.log'), 'a'), fs.openSync(path.join(dir, 'online.log'), 'a')],
     // A server of a company is nowhere near the business and runs on UTC.
     env: { PATH, HOME, TMPDIR, SINK: process.env.SINK, COMPANY: `http://localhost:${port}/__cf`, SUPABASE: process.env.SUPABASE, QUIET: process.env.QUIET, FROM: 'online', TZ: 'UTC', CRM_PORT: String(app.port), CRM_DATA_DIR: path.join(dir, app.id), CRM_DOORS: 'team', CRM_CLIENT_IP: 'x-visitor', CRM_UNDO_MS: '0', ...app.env } as NodeJS.ProcessEnv,

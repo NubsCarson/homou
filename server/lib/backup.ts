@@ -7,6 +7,7 @@ import { refuseNewer } from '../db/update.ts'
 import { AppError } from './errors.ts'
 import { holdIn } from './hold.ts'
 import { BACKUP_DIR, DATA_DIR, DB_FILE } from './paths.ts'
+import { replaceFile } from './replace.ts'
 
 const KEEP = 14
 /** How people get in. An old copy must never let somebody back in who left. */
@@ -103,7 +104,7 @@ export function finishPutBack() {
   if (!waiting && !anew) return
   if (waiting) {
     for (const end of ['-wal', '-shm']) fs.rmSync(DB_FILE + end, { force: true })
-    fs.renameSync(NEXT, DB_FILE)
+    replaceFile(NEXT, DB_FILE)
   }
   if (startsAgain && !inApp && !process.env.CRM_HOST) process.execve!(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env)
 }

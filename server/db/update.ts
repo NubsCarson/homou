@@ -4,6 +4,7 @@ import Database from 'better-sqlite3'
 import { format } from 'date-fns'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { BACKUP_DIR } from '../lib/paths.ts'
+import { replaceFile } from '../lib/replace.ts'
 import { campaignsToAutomations } from './campaigns-to-automations.ts'
 
 /**
@@ -92,7 +93,7 @@ function saveCopy(db: Database.Database, file: string) {
   const copy = new Database(`${to}.part`, { readonly: true })
   try { if (copy.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('The copy could not be read') } finally { copy.close() }
   fs.chmodSync(`${to}.part`, 0o600)
-  fs.renameSync(`${to}.part`, to)
+  replaceFile(`${to}.part`, to)
   return to
 }
 

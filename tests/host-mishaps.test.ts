@@ -211,7 +211,7 @@ describe('running online, when something goes wrong', () => {
     await eventually('it comes back', () => { const n = w.note(); return n.phase === 'fetching' && n.pack!.parts > 0 })
     await w.kill()
     const from = Date.now()
-    for (const at of [3_000, 6_000]) { await sleep(from + at - Date.now()); await w.company('kill'); await sleep(1_000); expect((await olive('GET', '/api/me')).status).toBe(503) }
+    for (const at of [3_000, 6_000]) { await sleep(from + at - Date.now()); await w.company('kill'); await sleep(200); expect(await eventually('it is up again', async () => { const { status } = await olive('GET', '/api/me'); return status === 502 ? null : status })).toBe(503) }
     await sleep(from + 9_500 - Date.now())
     // Taken home and not updated, so it does not go on without being told to.
     expect((await olive('GET', '/api/contacts')).status).toBe(503)

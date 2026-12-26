@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { start as startObject, type Running } from '../host/cloudflare/tests/start.ts'
@@ -133,7 +134,7 @@ export async function wholeWorld(dir: string, host: HostKey, fill: Record<string
   // The door of Vercel runs in here.
   globalThis.fetch = (to, init) => { const url = new URL(to instanceof Request ? to.url : String(to)); return ['localhost', '127.0.0.1'].includes(url.hostname) ? real(to, init) : internet(new Request(to, { ...init, ...(init?.body ? { duplex: 'half' } : {}) } as RequestInit)) }
   vercel.unpack = true
-  vercel.more = { INTERNET, CRM_UNDO_MS: '0', NODE_OPTIONS: `--import ${path.join(ROOT, 'tests/whole-net.ts')}` }
+  vercel.more = { INTERNET, CRM_UNDO_MS: '0', NODE_OPTIONS: `--import ${pathToFileURL(path.join(ROOT, 'tests/whole-net.ts'))}` }
 
   // ---- The computer ----
 

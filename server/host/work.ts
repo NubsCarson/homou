@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { HomePhase, HostKey } from '../../shared/host.ts'
 import { beginDuty, duty } from '../lib/duty.ts'
 import { DATA_DIR, DB_FILE, FILES_DIR } from '../lib/paths.ts'
+import { replaceFile } from '../lib/replace.ts'
 import type { Cursor } from './pack.ts'
 
 /**
@@ -50,7 +51,7 @@ export const home = () => known
 export function saveHome(patch: Partial<Home>) {
   const next = { ...known, ...patch }, fd = fs.openSync(`${FILE}.part`, 'w', 0o600)
   try { fs.writeSync(fd, JSON.stringify(next)); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
-  fs.renameSync(`${FILE}.part`, FILE)
+  replaceFile(`${FILE}.part`, FILE)
   known = next
 }
 /** Why it stands still. A full disk is a reason as well, so it is known also when it cannot be written down. */
@@ -81,10 +82,10 @@ export function land() {
   if (known.phase !== 'landing') return
   if (fs.existsSync(NEXT_DB)) {
     for (const end of ['-wal', '-shm']) fs.rmSync(DB_FILE + end, { force: true })
-    fs.renameSync(NEXT_DB, DB_FILE)
+    replaceFile(NEXT_DB, DB_FILE)
   }
   if (fs.existsSync(NEXT_FILES)) {
-    for (const name of fs.readdirSync(NEXT_FILES)) fs.renameSync(path.join(NEXT_FILES, name), path.join(FILES_DIR, name))
+    for (const name of fs.readdirSync(NEXT_FILES)) replaceFile(path.join(NEXT_FILES, name), path.join(FILES_DIR, name))
     fs.rmdirSync(NEXT_FILES)
   }
   saveHome({ phase: 'here', pack: null, problem: null, since: Date.now() })
