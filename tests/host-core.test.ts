@@ -149,6 +149,7 @@ describe('the move, with real programs', () => {
     expect((await owner('POST', '/api/contacts', { firstName: 'Nora', lastName: 'Online', email: 'nora@example.com' })).status).toBe(200)
     const kept = plain(path.join(w.dir, 'company/app-1/crm.db'))
     expect(kept.prepare(`select count(*) n from settings where secret = 1 and key = 'github_token'`).get()).toEqual({ n: 1 })
+    expect(kept.prepare(`select count(*) n from settings where key glob 'bluebox*'`).get()).toEqual({ n: 0 })
     kept.close()
     // An owner who lost the password gets a new way in from this computer.
     const { link } = (await w.ask('POST', '/host/way-in', {})).body
@@ -172,6 +173,7 @@ describe('the move, with real programs', () => {
     await sleep(8_000)
     const after = plain(path.join(w.data, 'crm.db'))
     expect(after.prepare(`select id, first_name, email from contacts where first_name <> 'Nora' order by id`).all()).toEqual(people)
+    expect(after.prepare(`select value ->> '$.url' url from settings where key = 'bluebox'`).get()).toEqual({ url: 'http://127.0.0.1:1' })
     expect(after.pragma('quick_check', { simple: true })).toBe('ok')
     if (process.env.LOOK) console.log(await counted(w, after), w.arrived.map(a => [a.from, Math.round((a.at - w.arrived[0].at) / 100) / 10].join(' ')).join(', '))
     expect(await counted(w, after)).toMatchObject({ all: 24, twice: 0, lost: [], failed: 0 })

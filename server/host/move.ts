@@ -28,7 +28,7 @@ import { bringAlong } from '../sync/engine.ts'
 import { link, RENEW, SECRET, type Lent, type Link } from '../sync/state.ts'
 import { hostOf, hosts } from './index.ts'
 import { VERSION, type Begin, type End } from './online.ts'
-import { aboutOf, differs, markOf, readPart, setKeys, START, sumOf, writePart, type About, type Cursor } from './pack.ts'
+import { aboutOf, differs, markOf, readPart, setKeys, START, STAYS_HERE, sumOf, writePart, type About, type Cursor } from './pack.ts'
 import { useCopy } from './copy.ts'
 import * as shelf from './shelf.ts'
 import type { Made } from './types.ts'
@@ -311,6 +311,7 @@ async function fetchAll(id: string, since: number, file = NEXT_DB, withFiles = t
       // Only online it had that address, and whoever signed in did so there.
       if (home().before) db!.prepare(`update settings set value = ? where key = 'team_address'`).run(JSON.stringify(home().before)); else db!.exec(`delete from settings where key = 'team_address'`)
       for (const t of ['sessions', 'sign_in_steps']) db!.exec(`delete from ${t}`)
+      for (const own of sqlite.prepare(`select key, value, secret, updated_at from settings where ${STAYS_HERE}`).all()) db!.prepare('insert or replace into settings (key, value, secret, updated_at) values (@key, @value, @secret, @updated_at)').run(own)
       db!.exec('drop table host_state')
       noteReturn(db!, home().pack!.by ?? null)
     })()

@@ -1,13 +1,20 @@
+import Database from 'better-sqlite3'
 import { eq } from 'drizzle-orm'
+import fs from 'node:fs'
+import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BlueboxCall, BlueboxStatus, Dialed } from '../shared/calls.ts'
 import type { ConnectionCard, ConnectionTest } from '../shared/connections.ts'
 import { app } from '../server/app.ts'
-import { calls, contacts, db, files, messages, tasks } from '../server/db/index.ts'
+import { calls, contacts, db, files, messages, sqlite, tasks } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
+import { DATA } from '../server/db/update.ts'
+import { aboutOf, differs, readPart, START, writePart, type Cursor } from '../server/host/pack.ts'
+import { emptyAt } from '../server/host/update.ts'
 import { eventsSettled, onEvent, runAs, type CrmEvent } from '../server/lib/bus.ts'
 import type { Door } from '../server/lib/door.ts'
 import { duty } from '../server/lib/duty.ts'
+import { DATA_DIR } from '../server/lib/paths.ts'
 import { ruleOf } from '../server/lib/rights.ts'
 import { getSetting, removeSetting, setSetting } from '../server/lib/settings.ts'
 import { lookAfterBluebox, takeBackFromBluebox } from '../server/providers/bluebox-calls.ts'
@@ -114,6 +121,17 @@ describe('it stays on this computer', () => {
       expect(isLocalSetting(key), key).toBe(true)
       expect(shareSetting({ key, value: { url: 'http://127.0.0.1:4290' }, secret: 0 }), key).toBeNull()
     }
+  })
+  it('keeps its settings out of a copy that goes to a host, and both sides still count the same', async () => {
+    await connect()
+    const to = emptyAt(path.join(DATA_DIR, 'hosted.db'), DATA), there = path.join(DATA_DIR, 'hosted-files'), keys = (d: Database.Database | typeof sqlite) => d.prepare('select key from settings order by key').pluck().all()
+    fs.mkdirSync(there, { recursive: true })
+    to.exec('delete from settings')
+    for (let at: Cursor | null = START; at;) { const part = readPart(sqlite, at); writePart(to, part.body, {}, () => {}, there); at = part.next }
+    expect(keys(sqlite)).toContain('bluebox')
+    expect(keys(to)).toEqual(keys(sqlite).filter(k => !String(k).startsWith('bluebox')))
+    expect(differs({ ...aboutOf(sqlite), files: 0, bytes: 0 }, { ...aboutOf(to, there), files: 0, bytes: 0 })).toBeNull()
+    to.close()
   })
   it('is not there when the CRM runs online', async () => {
     await connect()
