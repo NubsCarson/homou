@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, ne, or, sql } from 'drizzle-orm'
 import type { ContactView, FileRow, Message } from '../../shared/types.ts'
 import { calls, contacts, conversationMarks, conversations, db, emailSends, messages, withDeleted } from '../db/index.ts'
 import { changed, runAs } from '../lib/bus.ts'
@@ -54,7 +54,7 @@ function findPerson(address: string): ContactView | null {
 }
 const byGmailId = (id: string) => and(eq(messages.provider, 'gmail'), eq(messages.providerId, refOf(id)))
 const isStored = (id: string) => withDeleted(() => db.select({ id: messages.id }).from(messages).where(byGmailId(id)).get()) != null
-const FROM_US = and(eq(messages.channel, 'email'), eq(messages.direction, 'out'), eq(messages.provider, 'gmail'))
+const FROM_US = and(eq(messages.channel, 'email'), eq(messages.direction, 'out'), ne(messages.provider, 'practice'))
 
 async function bytesOf(mailId: string, part: Part) {
   const data = part.body?.data ?? (part.body?.attachmentId ? (await call<{ data: string }>(`${urls.gmail}/messages/${mailId}/attachments/${part.body.attachmentId}`)).data : '')
@@ -98,7 +98,7 @@ const answers = (mail: Mail) => [...new Set([...idsIn(header(mail.payload, 'In-R
  * on the indexes for threads and message ids, instead of reading through everything from Gmail. `after` only looks at what was stored since.
  */
 const related = (messageIds: string[], threadId: string, after = 0) => withDeleted(() => db.select().from(messages).where(and(
-  sql`+${messages.provider} = 'gmail'`, after ? sql`${messages}.rowid > ${after}` : undefined, or(eq(messages.threadId, threadId), messageIds.length ? inArray(messages.rfcMessageId, messageIds) : undefined),
+  sql`+${messages.channel} = 'email'`, sql`+${messages.provider} <> 'practice'`, after ? sql`${messages}.rowid > ${after}` : undefined, or(eq(messages.threadId, threadId), messageIds.length ? inArray(messages.rfcMessageId, messageIds) : undefined),
 )).orderBy(desc(messages.createdAt)).all())
 const lastRow = () => db.get<{ n: number | null }>(sql`select max(rowid) n from ${messages}`)?.n ?? 0
 

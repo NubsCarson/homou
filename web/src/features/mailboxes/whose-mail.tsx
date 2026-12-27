@@ -10,7 +10,7 @@ import { mayEdit, patchMailbox, placeOf } from './data'
 
 /** Whose emails a mailbox brings in. Asked once right after it is connected, and changed at the account in the same words. */
 const RULES = [
-  { value: 'known', label: 'Only people in my contacts', text: 'Everybody else stays in Gmail. Add somebody as a contact, and their email comes in too.', done: 'Only email with people in your contacts comes in' },
+  { value: 'known', label: 'Only people in my contacts', text: 'Everybody else stays in your inbox. Add somebody as a contact, and their email comes in too.', done: 'Only email with people in your contacts comes in' },
   { value: 'all', label: 'Everybody who writes to me', text: 'From now on, everybody you email with becomes a contact. Newsletters are always skipped.', done: 'Email from everybody who writes to you comes in' },
 ] as const
 const QUESTION = 'Whose emails come into Homou?'

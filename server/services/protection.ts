@@ -59,13 +59,14 @@ export function freeAt(m: Pick<Mailbox, 'id' | 'gapMin' | 'gapExtra' | 'restUnti
 type Known = Mailbox & Pick<MailboxView, 'connected' | 'fix'>
 /** What keeps it from sending until someone does something about it, to follow after "which". */
 export const stopped = (m: Pick<Known, 'connected' | 'paused' | 'pausedReason' | 'fix'>) =>
-  !m.connected ? 'is not connected any more' : m.paused ? (m.pausedReason ? 'paused itself, because too many of its emails came back' : 'is paused') : m.fix === 'sign_in' ? 'needs you to sign in again' : m.fix ? 'has a problem you can fix under Mailboxes' : null
+  !m.connected ? 'is not connected any more' : m.paused ? (m.pausedReason ? 'paused itself, because too many of its emails came back' : 'is paused') : m.fix === 'sign_in' ? 'needs you to sign in again' : m.fix === 'credentials' ? 'needs its login updated under Mailboxes' : m.fix ? 'has a problem you can fix under Mailboxes' : null
+const providerLabel = (provider?: string) => (provider === 'resend' ? 'Resend' : provider === 'smtp' ? 'your mail server' : 'Google')
 /** Whether this mailbox may send an email of an automation right now. If not, `why` follows after "which", and `until` is when that ends by itself. `own` is the pace of the automation. */
 export function canSendNow(m: Known & Pick<MailboxView, 'sentToday' | 'limitToday'>, now = Date.now(), own?: Pace | null): { ok: boolean; why: string | null; until: number | null } {
   const no = (why: string, until: number | null = null) => ({ ok: false, why, until })
   const stop = stopped(m)
   if (stop) return no(stop)
-  if ((m.restUntil ?? 0) > now) return no(`rests until ${sayWhen(m.restUntil!, now)}, because Google says it sent too much`, m.restUntil)
+  if ((m.restUntil ?? 0) > now) return no(`rests until ${sayWhen(m.restUntil!, now)}, because ${providerLabel(m.provider)} says it sent too much`, m.restUntil)
   if (m.sentToday >= m.limitToday) return no(`has sent all it may today`, startOfDay(now, getAccount().timezone, 1))
   const free = freeAt(m, own)
   return free > now ? no((resting.get(m.id) ?? 0) > now ? 'could not be reached just now' : 'waits a few minutes between two emails', free) : { ok: true, why: null, until: null }

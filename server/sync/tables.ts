@@ -17,7 +17,7 @@ export const LOCAL_COLUMNS: Record<string, string[]> = { knowledge: ['status', '
  * Settings that belong to one computer: how far it read Google, Twilio and Cloudflare, and what it watches. Written as SQLite globs.
  * Anything saved with setSecret stays here in any case.
  */
-export const LOCAL_SETTINGS = ['google', 'google:*', 'google_*', 'phone', 'phone_sync', 'phone_texting', 'phone_pictures', 'registration', 'cloud', 'cloud_*', 'github', 'github_*', 'ai_companies', 'ai_plan_*', 'ai_host', 'knowledge_seen:*', 'supabase', 'supabase_*', '*downloads*', 'first_run', 'team_address', 'held_*']
+export const LOCAL_SETTINGS = ['google', 'google:*', 'google_*', 'mailbox_secret_*', 'mailbox_state_*', 'phone', 'phone_sync', 'phone_texting', 'phone_pictures', 'registration', 'cloud', 'cloud_*', 'github', 'github_*', 'ai_companies', 'ai_plan_*', 'ai_host', 'knowledge_seen:*', 'supabase', 'supabase_*', '*downloads*', 'first_run', 'team_address', 'held_*']
 /** Parts of a setting that say how this computer is connected. The rest of it is shared. */
 export const LOCAL_FIELDS: Record<string, string[]> = { ai: ['mode', 'keyHint', 'problem'] }
 /** Two of these under the same name are different things, so the second one gets another name. Anything else made twice becomes one. */
@@ -101,7 +101,7 @@ export function fromWire(t: Table, row: Wire): Wire {
 const globs = LOCAL_SETTINGS.map(g => new RegExp(`^${g.replaceAll('*', '.*')}$`))
 export const isLocalSetting = (key: string) => globs.some(g => g.test(key))
 /** Sign-ins are saved with setSecret. This catches one that was saved as a plain setting by mistake. */
-export const looksSecret = (value: unknown) => /\b(sk-ant-|(?:sk-|xai-|gsk_|pplx-)[\w-]{20}|sbp_|sb_secret_|gh[opsur]_|github_pat_|GOCSPX-|ya29\.|1\/\/0[\w-]{20}|cfut_|SK[0-9a-f]{32}|eyJ[\w-]{10,}\.eyJ)/.test(JSON.stringify(value) ?? '')
+export const looksSecret = (value: unknown) => /\b(sk-ant-|(?:sk-|xai-|gsk_|pplx-|re_|whsec_)[\w-]{20}|sbp_|sb_secret_|gh[opsur]_|github_pat_|GOCSPX-|ya29\.|1\/\/0[\w-]{20}|cfut_|SK[0-9a-f]{32}|eyJ[\w-]{10,}\.eyJ)/.test(JSON.stringify(value) ?? '')
 /** What of a setting may leave, or null when all of it stays. */
 export function shareSetting(row: Wire): Wire | null {
   const key = String(row.key), mine = LOCAL_FIELDS[key]

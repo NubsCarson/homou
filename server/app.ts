@@ -55,7 +55,8 @@ app.use('*', async (c, next) => {
     if (['cross-site', 'same-site'].includes(c.req.header('sec-fetch-site') ?? '')) return c.text('Forbidden', 403)
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
       const origin = c.req.header('origin')
-      if (c.req.header('x-crm') !== '1' || (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:'))))) return c.text('Forbidden', 403)
+      const inboundWebhook = /^\/api\/in\/email\/[^/]+$/.test(c.req.path) && !origin
+      if ((!inboundWebhook && c.req.header('x-crm') !== '1') || (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:'))))) return c.text('Forbidden', 403)
     }
   }
   await next()

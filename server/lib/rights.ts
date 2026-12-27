@@ -84,6 +84,8 @@ GET /mailboxes/* any
 PATCH /mailboxes/protection admin
 PUT /mailboxes/wanted admin
 PATCH /mailboxes admin
+POST /mailboxes/connect owner prove
+PATCH /mailboxes/:id/credentials own|ours prove
 DELETE /mailboxes/:id* own|ours prove
 * /mailboxes/:id* own|ours
 GET /leads/app home
@@ -213,6 +215,7 @@ export const can = (who: Pick<Person, 'role' | 'rights'>, right: Right) => isAdm
 const ONLY_THEIRS = `select case json_array_length(team, '$.people') when 1 then json_extract(team, '$.people[0].id') end from calendars where id = ?`
 /** Whose it is, for every line that says `own` or `ours`. A calendar for several people is nobody's own, and what was written before there was a team is the first person's. */
 const WHOSE: Record<string, string> = {
+  '/mailboxes/:id/credentials': 'select member_id from mailboxes where id = ?',
   '/mailboxes/:id*': 'select member_id from mailboxes where id = ?', '/phone/lines/:sid': 'select member_id from numbers where number = ?',
   '/phone/greetings/:who': 'with asked(who) as (select ?) select coalesce((select member_id from numbers, asked where number = who), (select id from members, asked where id = who)) from asked',
   '/templates/:id': 'select member_id from templates where id = ?', '/lists/:id': 'select member_id from smart_lists where id = ?',

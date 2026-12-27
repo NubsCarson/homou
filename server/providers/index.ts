@@ -4,8 +4,8 @@ import { duty, type Reach } from '../lib/duty.ts'
 import { needs, notConnected } from '../lib/errors.ts'
 import { claudeStatus } from '../ai/client.ts'
 import type { Outgoing } from '../services/email-dress.ts'
-import { accountIds, calendarAccounts, MAIN, mainAccount } from './google-auth.ts'
-import { google, mailbox } from './google.ts'
+import { connectedMailboxIds, mainEmailAccount, providerMailbox, providerOf, SMTP_SUPPORTED, webhookBaseUrl } from './email-adapter.ts'
+import { calendarAccounts, MAIN } from './google-auth.ts'
 import { choiceOf, inOrder } from './twilio-setup.ts'
 import { phone } from './twilio.ts'
 import { testProvider } from './test.ts'
@@ -32,9 +32,9 @@ export function myNumbers(): PhoneChoice[] {
   return reach.phones ?? (reach.phone ? [{ number: reach.phone, label: null, sms: true, voice: true, problem: null }] : [])
 }
 /** The mailbox for everyday email. */
-export const everyday = () => (duty.mine() ? null : duty.reach()?.everyday) ?? mainAccount()
+export const everyday = () => (duty.mine() ? null : duty.reach()?.everyday) ?? mainEmailAccount()
 /** The mailbox with this id, wherever it is connected. */
-export const mailSender = (id: string) => sender(id === MAIN ? google : mailbox(id), r => r.mail[id])
+export const mailSender = (id: string) => sender(providerMailbox(id), r => r.mail[id])
 
 /** Sample contacts only ever get practice messages, whatever is connected. */
 function pick(real: MessageProvider, what: 'phone' | 'google', contact: Pick<Contact, 'sample'>) {
@@ -64,10 +64,19 @@ export function providerFor(message: Pick<Message, 'channel' | 'provider' | 'mai
 /** What the UI needs to know about each connection. Never includes a secret. */
 export function connectionStatus() {
   // In a team the main one can be missing while somebody has their own.
-  const phone = phoneSender(), email = [everyday(), ...accountIds()].map(mailSender).find(m => m.connected()) ?? mailSender(everyday())
+  const phone = phoneSender(), ids = [everyday(), ...connectedMailboxIds()]
+  const activeId = ids.find(id => mailSender(id).connected()) ?? everyday()
+  const email = mailSender(activeId)
   return {
     phone: { connected: phone.connected(), number: phone.connected() ? phone.from() : null, numbers: myNumbers() },
     google: { connected: email.connected(), email: email.connected() ? email.from() : null, calendar: calendarAccounts().length > 0 },
+    email: {
+      connected: email.connected(),
+      address: email.connected() ? email.from() : null,
+      provider: email.connected() ? providerOf(activeId) : null,
+      smtpSupported: SMTP_SUPPORTED,
+      webhookBaseUrl: webhookBaseUrl(),
+    },
     claude: claudeStatus(),
     /** Any AI, whichever company it is from. */
     ai: { connected: claudeStatus().connected },

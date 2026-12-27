@@ -93,7 +93,7 @@ export function dealTo(w: Workflow, person: WorkflowPerson) {
 }
 /** The mailbox someone last wrote to, or else last heard from. Whoever is new hears from the main one. */
 function knownTo(contactId: string, all: MailboxView[]) {
-  const known = db.all<{ id: string }>(sql`select coalesce(mailbox_id, 'main') id from messages where contact_id = ${contactId} and channel = 'email' and provider = 'gmail' and status <> 'failed' order by direction = 'in' desc, created_at desc limit 50`).find(m => all.some(x => x.id === m.id))
+  const known = db.all<{ id: string }>(sql`select coalesce(mailbox_id, 'main') id from messages where contact_id = ${contactId} and channel = 'email' and provider <> 'practice' and status <> 'failed' order by direction = 'in' desc, created_at desc limit 50`).find(m => all.some(x => x.id === m.id))
   return known?.id ?? all.find(m => m.main)?.id
 }
 /** With none picked an email goes out from the one they know or the main one, but not while the owner has that one switched off for automations. */
