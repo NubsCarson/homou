@@ -42,6 +42,8 @@
 **Calls, AI and the rest**
 - Calls can ring on your mobile or any other phone: here and there at once, there when nobody answers here, or only there. If you like, only in your hours, also with your computer off.
 - You can say whose a number is, on the page of the number and on the page of a person under Team, also while you work alone.
+- Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
+- GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
 - Dictate in Ask AI: click the microphone, talk, and read it before you send it.
 - Notifications on your computer come only while you are not looking at the CRM, open the right record with a click, and can be chosen under My profile, also when you work alone.
 - Find leads, AI Agents and Automations start in the middle of the page while there is nothing in them yet.

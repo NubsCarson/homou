@@ -186,7 +186,7 @@ async function inTurn<T>(line: Line, signal: AbortSignal | undefined, fn: () => 
 }
 
 export type Usage = { inputTokens: number; outputTokens: number; costUsd: number; valueUsd: number }
-export type CallOptions = Pick<ModelRequest, 'system' | 'prompt' | 'files' | 'schema' | 'tools' | 'onText'> & Partial<Pick<ModelRequest, 'effort' | 'maxTurns' | 'signal'>> & {
+export type CallOptions = Pick<ModelRequest, 'system' | 'prompt' | 'files' | 'schema' | 'tools' | 'onText'> & Partial<Pick<ModelRequest, 'effort' | 'rush' | 'maxTurns' | 'signal'>> & {
   model?: ModelChoice
   /** Whose question it is, by id. Left out: whoever asks right now. */
   who?: string
