@@ -1,209 +1,106 @@
-import { BLUEBOX_MODES, type BlueboxConfig, type BlueboxHealth, type BlueboxMode, type BlueboxPosture, type BlueboxStatus } from '../../shared/calls.ts'
-import { changed } from '../lib/bus.ts'
-import { AppError } from '../lib/errors.ts'
-import { getSetting, setSetting } from '../lib/settings.ts'
+import { eq } from 'drizzle-orm'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { writeSaid, type BlueboxCall, type Dialed, type Said } from '../../shared/calls.ts'
+import type { Call } from '../../shared/types.ts'
+import { calls, db, seesAll } from '../db/index.ts'
+import { changed, currentActor, openTabs, runAs } from '../lib/bus.ts'
+import { AppError, notFound } from '../lib/errors.ts'
+import { formatPhone } from '../lib/phone.ts'
+import { getSetting, removeSetting, setQuietly } from '../lib/settings.ts'
+import { every } from '../lib/ticker.ts'
+import { MAX_FILE_BYTES, saveFile } from '../services/files.ts'
+import { saveCall } from '../services/messages.ts'
+import { blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot } from './bluebox.ts'
+import { logCall } from './twilio-calls.ts'
+import { isTeammate } from './twilio-sync.ts'
 
-export const DEFAULT_BLUEBOX_URL = 'http://127.0.0.1:4290'
-export const BLUEBOX_CALL_ID_RE = /^(?:call|rehearsal)-[A-Za-z0-9_-]{4,64}$/
-const POSTURES = new Set<BlueboxPosture>(['LocalSafe', 'Supervised', 'LiveAutonomous'])
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost'])
-const HEALTH_TIMEOUT_MS = 3_000
-const ACTION_TIMEOUT_MS = 10_000
-
-export const isBlueboxCallId = (sid: string | null | undefined): sid is string => !!sid && BLUEBOX_CALL_ID_RE.test(sid)
-export const isHostedOnline = () => Boolean(process.env.CRM_HOST)
-
-export function validateBlueboxUrl(raw: string): string {
-  const trimmed = typeof raw === 'string' ? raw.trim() : ''
-  if (!trimmed || trimmed.length > 200) throw new AppError('Enter a local Bluebox URL such as http://127.0.0.1:4290', { code: 'invalid_url' })
-  let parsed: URL
-  try { parsed = new URL(trimmed) } catch { throw new AppError('Enter a valid local URL such as http://127.0.0.1:4290', { code: 'invalid_url' }) }
-  if (parsed.protocol !== 'http:') throw new AppError('Bluebox URL must use http:// on this computer', { code: 'invalid_url' })
-  if (parsed.username || parsed.password) throw new AppError('Bluebox URL cannot include credentials', { code: 'invalid_url' })
-  const host = parsed.hostname.toLowerCase()
-  if (!LOOPBACK_HOSTS.has(host)) throw new AppError('Bluebox URL must point to 127.0.0.1 or localhost', { code: 'invalid_url' })
-  if (!/^\d+$/.test(parsed.port)) throw new AppError('Bluebox URL must include an explicit port, such as http://127.0.0.1:4290', { code: 'invalid_url' })
-  const port = Number(parsed.port)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new AppError('Bluebox port must be between 1 and 65535', { code: 'invalid_url' })
-  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) throw new AppError('Bluebox URL must be a bare host and port, without a path or query', { code: 'invalid_url' })
-  return `http://${host}:${port}`
+type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; unlisted?: boolean; live?: number; call?: Pick<Call, 'id' | 'contactId'> }
+const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000
+const NOT_YET = ['CallPrepared', 'CallArming', 'CallArmed']
+const open = () => getSetting<Record<string, Open>>(OPEN) ?? {}
+function keep(sid: string, call: Open | null) {
+  const { [sid]: _, ...rest } = open()
+  setQuietly(OPEN, { ...rest, ...(call && { [sid]: call }) })
+  changed('calls')
 }
 
-const safeMode = (raw: unknown): BlueboxMode => (typeof raw === 'string' && (BLUEBOX_MODES as readonly string[]).includes(raw) ? raw as BlueboxMode : 'Rehearsal')
-const safePosture = (raw: unknown): BlueboxPosture | null => (typeof raw === 'string' && POSTURES.has(raw as BlueboxPosture) ? raw as BlueboxPosture : null)
-
-export function getBlueboxConfig(): BlueboxConfig {
-  const enabled = getSetting<boolean>('bluebox_enabled') === true
-  const rawUrl = getSetting<string>('bluebox_url')
-  let url = DEFAULT_BLUEBOX_URL
-  if (typeof rawUrl === 'string' && rawUrl.trim()) {
-    try { url = validateBlueboxUrl(rawUrl) } catch { url = DEFAULT_BLUEBOX_URL }
-  }
-  const mode = safeMode(getSetting<string>('bluebox_mode'))
-  const rawVoice = getSetting<string>('bluebox_voice_id')
-  const voiceId = typeof rawVoice === 'string' && rawVoice.trim() ? rawVoice.trim() : null
-  return { enabled, url, mode, voiceId }
+export async function prepareInBluebox({ phone, contactId, practice }: Dialed): Promise<Dialed['approve']> {
+  const s = blueboxSettings(), { call, policy } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, recordRequested: s.record, ...(s.voice && { voiceId: s.voice }) })
+  const known = open(), sid = call.calls.findLast(c => c.destination === phone && c.status === 'CallPrepared' && !known[c.callId])?.callId
+  if (!sid || !SID.test(sid)) throw new AppError('Bluebox took the call, but did not say which one it is. Look for it there.', { status: 502, code: 'bluebox' })
+  keep(sid, { phone, contactId, practice, by: currentActor().by, at: Date.now(), unlisted: !contactId && isTeammate(phone) })
+  return { sid, url: consoleOf(s), note: inTheWay(policy, s.mode, phone) }
 }
 
-export const isBlueboxEnabled = () => !isHostedOnline() && getBlueboxConfig().enabled
-export const blueboxConsoleUrl = (url = getBlueboxConfig().url) => `${validateBlueboxUrl(url)}/console`
-
-export type BlueboxSettingsPatch = {
-  enabled?: boolean
-  url?: string
-  mode?: BlueboxMode
-  voiceId?: string | null
-}
-
-export function saveBlueboxSettings(patch: BlueboxSettingsPatch): BlueboxConfig {
-  if (isHostedOnline() && patch.enabled === true) {
-    throw new AppError('Bluebox only runs on this computer, not while the CRM is hosted online.', { code: 'local_only' })
-  }
-  if (patch.url !== undefined) setSetting('bluebox_url', validateBlueboxUrl(patch.url))
-  if (patch.mode !== undefined) {
-    if (!(BLUEBOX_MODES as readonly string[]).includes(patch.mode)) throw new AppError('Choose Rehearsal, MacContinuity, or Carrier')
-    setSetting('bluebox_mode', patch.mode)
-  }
-  if (patch.voiceId !== undefined) {
-    const clean = typeof patch.voiceId === 'string' ? patch.voiceId.trim() : ''
-    if (clean.length > 128) throw new AppError('Voice ID is too long')
-    setSetting('bluebox_voice_id', clean || null)
-  }
-  if (patch.enabled !== undefined) setSetting('bluebox_enabled', Boolean(patch.enabled))
-  changed('phone', 'connections')
-  return getBlueboxConfig()
-}
-
-export async function checkBlueboxHealth(urlOverride?: string): Promise<BlueboxHealth> {
-  const baseUrl = validateBlueboxUrl(urlOverride ?? getBlueboxConfig().url)
-  const consoleUrl = `${baseUrl}/console`
-  if (isHostedOnline()) {
-    return { ok: false, online: false, posture: null, killSwitch: false, daemonStatus: null, activeCalls: 0, consoleUrl, error: 'Bluebox only runs on this computer.' }
-  }
-  try {
-    const res = await fetch(`${baseUrl}/health`, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
-    })
-    if (!res.ok) {
-      return { ok: false, online: false, posture: null, killSwitch: false, daemonStatus: null, activeCalls: 0, consoleUrl, error: `Bluebox returned HTTP ${res.status}` }
-    }
-    const data = await res.json().catch(() => null) as Record<string, unknown> | null
-    if (!data || typeof data !== 'object' || (typeof data.service === 'string' && data.service !== 'bluebox')) {
-      return { ok: false, online: false, posture: null, killSwitch: false, daemonStatus: null, activeCalls: 0, consoleUrl, error: 'That address did not answer as Bluebox.' }
-    }
-    return {
-      ok: data.ok !== false,
-      online: true,
-      posture: safePosture(data.posture),
-      killSwitch: data.killSwitch === true,
-      daemonStatus: typeof data.daemonStatus === 'string' ? data.daemonStatus : null,
-      activeCalls: typeof data.activeCalls === 'number' && Number.isFinite(data.activeCalls) ? data.activeCalls : 0,
-      consoleUrl,
-    }
-  } catch {
-    return { ok: false, online: false, posture: null, killSwitch: false, daemonStatus: null, activeCalls: 0, consoleUrl }
-  }
-}
-
-export async function blueboxStatus(urlOverride?: string): Promise<BlueboxStatus> {
-  const config = getBlueboxConfig()
-  const url = urlOverride !== undefined ? validateBlueboxUrl(urlOverride) : config.url
-  const health = await checkBlueboxHealth(url)
-  return { ...config, url, available: !isHostedOnline(), health }
-}
-
-export type BlueboxStartInput = {
-  to: string
-  contactId?: string | null
-  objective?: string
-  recordRequested?: boolean
-}
-
-export type BlueboxStartResult = {
-  transport: 'bluebox_local'
-  callId: string
-  mode: BlueboxMode
-  posture: BlueboxPosture | null
-  requiresHumanApproval: true
-  consoleUrl: string
-}
-
-type BlueboxActionSnapshot = {
-  callId?: unknown
-  mode?: unknown
-  posture?: unknown
-  message?: unknown
-  error?: unknown
-  policy?: { posture?: unknown; killSwitch?: unknown }
-  call?: {
-    calls?: Array<{
-      callId?: unknown
-      destination?: unknown
-      mode?: unknown
-      status?: unknown
-    }>
-  }
-}
-
-export async function startBlueboxCall(input: BlueboxStartInput): Promise<BlueboxStartResult> {
-  if (isHostedOnline()) throw new AppError('Bluebox only runs on this computer, not while the CRM is hosted online.', { code: 'local_only' })
-  const config = getBlueboxConfig()
-  const baseUrl = validateBlueboxUrl(config.url)
-  const consoleUrl = `${baseUrl}/console`
-  const payload = {
-    destination: input.to,
-    ...(config.voiceId ? { voiceId: config.voiceId } : {}),
-    mode: config.mode,
-    recordRequested: Boolean(input.recordRequested),
-    ...(input.objective?.trim() ? { objective: input.objective.trim() } : {}),
-  }
-
-  let res: Response
-  try {
-    res = await fetch(`${baseUrl}/api/console/action`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json',
-        'x-bluebox-console': '1',
-      },
-      body: JSON.stringify({ action: 'prepareCall', payload }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(ACTION_TIMEOUT_MS),
-    })
-  } catch {
-    throw new AppError(`Bluebox is not running at ${baseUrl}. Start Bluebox on this computer, or turn it off under Settings, Connections.`, { status: 502, code: 'bluebox_offline' })
-  }
-
-  const json = await res.json().catch(() => null) as BlueboxActionSnapshot | null
-  if (!res.ok) {
-    const detail = typeof json?.message === 'string' && json.message.trim() ? json.message.trim() : `Bluebox could not prepare the call (HTTP ${res.status}).`
-    throw new AppError(detail, { status: res.status === 400 || res.status === 409 ? res.status : 502, code: 'bluebox' })
-  }
-
-  const callsList = Array.isArray(json?.call?.calls) ? json.call.calls : []
-  const matched = [...callsList].reverse().find(c => c.destination === input.to && c.status === 'CallPrepared' && isBlueboxCallId(typeof c.callId === 'string' ? c.callId : undefined))
-    ?? [...callsList].reverse().find(c => c.destination === input.to && isBlueboxCallId(typeof c.callId === 'string' ? c.callId : undefined))
-    ?? [...callsList].reverse().find(c => isBlueboxCallId(typeof c.callId === 'string' ? c.callId : undefined))
-  const callId = isBlueboxCallId(typeof json?.callId === 'string' ? json.callId : undefined)
-    ? json!.callId as string
-    : typeof matched?.callId === 'string' ? matched.callId : null
-
-  if (!callId) {
-    throw new AppError('Bluebox prepared the session without returning a call ID.', { status: 502, code: 'bluebox' })
-  }
-
-  const mode = safeMode(matched?.mode ?? json?.mode ?? config.mode)
-  const posture = safePosture(json?.policy?.posture ?? json?.posture)
+export function callInBluebox(sid: string): BlueboxCall {
+  const o = open()[sid], call = db.select().from(calls).where(eq(calls.providerSid, sid)).get()
   return {
-    transport: 'bluebox_local',
-    callId,
-    mode,
-    posture,
-    requiresHumanApproval: true,
-    consoleUrl,
+    state: o ? (o.live ? 'live' : 'waiting') : call ? 'over' : 'gone', since: o?.live ?? null,
+    call: call ? { id: call.id, status: call.status, startedAt: call.startedAt, durationSec: call.durationSec, contactId: seesAll([call.contactId]) ? call.contactId : null } : null,
   }
+}
+export async function takeBackFromBluebox(sid: string) {
+  const o = open()[sid]
+  if (!o || o.by !== currentActor().by) throw notFound('Call')
+  const there = (await lookIn()).call.calls.find(c => c.callId === sid)
+  if (there?.status === 'CallLive') throw new AppError('This call is going on already. Hang up in Bluebox.', { status: 409, code: 'over' })
+  if (there && !NOT_YET.includes(there.status)) return
+  if (there) await tellBluebox('killCall', { callId: sid })
+  keep(sid, null)
+}
+
+const asCaller = <T>(o: Open, fn: () => T) => runAs({ actor: 'me', depth: 0, by: o.by, eyes: null, looks: false }, fn)
+const logged = (sid: string, o: Open) => o.call ?? asCaller(o, () => { const { id, contactId } = logCall({ phone: o.phone, contactId: o.contactId, direction: 'out', sid, line: null, answered: true, practice: o.practice }); return { id, contactId } })
+function giveUp(sid: string, o: Open) {
+  if (o.call) asCaller(o, () => saveCall({ ...o.call!, direction: 'out', status: 'completed' }))
+  keep(sid, null)
+}
+
+async function soundOf(dataDir: string, sid: string): Promise<Buffer | null> {
+  const file = path.join(dataDir, 'recordings', `${sid}.wav`)
+  try {
+    const { size } = await fs.stat(file), sound = size > 44 && size <= MAX_FILE_BYTES ? await fs.readFile(file) : null
+    return sound?.toString('latin1', 0, 4) === 'RIFF' ? sound : null
+  } catch { return null }
+}
+async function follow(sid: string, o: Open, { call, metadata, dataDir }: Snapshot, justLooked: boolean) {
+  const there = call.calls.find(c => c.callId === sid), now = Date.now()
+  if (!there || NOT_YET.includes(there.status)) return
+  const over = there.status !== 'CallLive', failed = there.status === 'CallFailed', turns = (metadata.transcripts[sid] ?? []).map(t => ({ ...t, at: Date.parse(t.timestamp) || now }))
+  if (!over) return o.live || keep(sid, { ...o, live: now, ...(!o.unlisted && { call: logged(sid, o) }) })
+  const began = Math.min(o.live ?? now, turns[0]?.at ?? now), nobodyWasCalled = !o.live && !there.turnCount && !failed && there.status !== 'CallCompleted'
+  if (o.unlisted || nobodyWasCalled) return keep(sid, null)
+  const said = turns.filter(t => t.speaker !== 'TurnSystem' && t.text.trim()).map((t): Said => ({ at: Math.max(0, Math.round((t.at - began) / 1000)), who: t.speaker === 'TurnAgent' ? 'us' : 'them', text: t.text }))
+  const status = failed ? 'failed' : said.length && !said.some(t => t.who === 'them') ? 'no_answer' : 'completed', ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)
+  const data = there.recordingSaved ? await soundOf(dataDir, sid) : null, row = logged(sid, o)
+  const recordingFileId = data ? runAs({ actor: 'sync', depth: 99 }, () => saveFile({ name: `Call ${formatPhone(o.phone)}.wav`, mime: 'audio/wav', data, contactId: row.contactId, folder: 'Calls' }).id) : undefined
+  asCaller(o, () => saveCall({
+    ...row, direction: 'out', status, startedAt: began, durationSec: status === 'completed' ? Math.round((ended - began) / 1000) : 0, recordingFileId,
+    ...(said.length && { transcript: writeSaid(said) }),
+  }))
+  keep(sid, null)
+}
+
+let looked = 0
+export async function lookAfterBluebox() {
+  const all = Object.entries(open())
+  if (!all.length || !blueboxOn()) return
+  const found = await lookIn().catch(() => null), justLooked = Date.now() - looked < 5 * LOOK
+  if (found) looked = Date.now()
+  for (const [sid, o] of all) {
+    if (found) await follow(sid, o, found, justLooked).catch(err => console.error('[calls in Bluebox]', err))
+    if (open()[sid] && Date.now() - o.at > DAY) giveUp(sid, o)
+  }
+}
+export function disconnectBluebox() {
+  for (const [sid, o] of Object.entries(open())) giveUp(sid, o)
+  removeSetting(OPEN)
+  removeSetting('bluebox')
+}
+
+export function startBluebox() {
+  if (process.env.CRM_HOST) return
+  every(LOOK, 'calls in Bluebox', lookAfterBluebox, { everywhere: true })
+  every(30_000, 'Bluebox', () => (blueboxOn() && openTabs() ? blueboxStatus() : undefined), { everywhere: true })
 }

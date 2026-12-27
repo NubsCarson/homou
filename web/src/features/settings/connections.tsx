@@ -18,7 +18,7 @@ import { DataPlace, StoredOnline } from './data-place'
 import { VercelSettings } from './vercel'
 
 /** What is inside each card. The opening shows the same. */
-export const INSIDE: Record<ConnectionKey, ComponentType> = { ...AI_INSIDE, supabase: SupabaseSettings, google: GoogleSettings, phone: PhoneSettings, cloud: CloudSettings, vercel: VercelSettings, github: GithubSettings }
+export const INSIDE: Record<ConnectionKey, ComponentType> = { ...AI_INSIDE, supabase: SupabaseSettings, google: GoogleSettings, phone: PhoneSettings, bluebox: BlueboxSettings, cloud: CloudSettings, vercel: VercelSettings, github: GithubSettings }
 const SPLIT = '@2xl:grid-cols-[11rem_minmax(0,1fr)] @2xl:gap-x-6 @4xl:grid-cols-[14rem_minmax(0,1fr)] @4xl:gap-x-8'
 const keyIn = (hash: string) => CONNECTIONS.find(k => k === hash.slice(1))
 
@@ -61,7 +61,7 @@ export function ConnectionSettings() {
       {error && !cards && <div className="mb-6 flex items-center gap-3"><p className="flex-1 text-muted-foreground">{error.message}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button></div>}
       {/* All at once: connected ones come out of the fold and would push what is below them down. */}
       {known && <>
-        <ConnectionTopics open={open} isOn={c => (card(c.key)?.state ?? 'off') !== 'off'} needsYou={c => !!card(c.key)?.problem} split={SPLIT} about={{ data: <DataPlace /> }} above={{ data: <StoredOnline className="border-b px-4 py-3" /> }} below={{ texts: <BlueboxSettings /> }}>
+        <ConnectionTopics open={open} isOn={c => (card(c.key)?.state ?? 'off') !== 'off'} needsYou={c => !!card(c.key)?.problem} split={SPLIT} about={{ data: <DataPlace /> }} above={{ data: <StoredOnline className="border-b px-4 py-3" /> }}>
           {c => { const Inside = INSIDE[c.key]; return <ConnectionCard connection={c} card={card(c.key)} open={open === c.key} linked={linked === c.key} onToggle={() => toggle(c.key)}><Inside /></ConnectionCard> }}
         </ConnectionTopics>
         <div className="@container mt-7">

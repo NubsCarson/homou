@@ -128,7 +128,6 @@ const storeOutbound = (s: PhoneState, row: Json) => withDeleted(() => {
 })
 
 // ---- Calls ----
-const TWILIO_CALL_SID = /^CA[0-9a-zA-Z]{32}$/
 const FINISHED: Call['status'][] = ['completed', 'missed', 'voicemail', 'failed', 'busy', 'no_answer', 'canceled']
 const UNANSWERED: Record<string, Call['status']> = { busy: 'busy', 'no-answer': 'no_answer', failed: 'failed', canceled: 'canceled' }
 
@@ -144,12 +143,11 @@ async function syncCalls(s: PhoneState, full: boolean, since: number) {
   const day = new Date(Math.max(since, first) - (full ? 0 : DAY)).toISOString().slice(0, 10)
   const read = (what: 'Calls' | 'Recordings', field: string) => list(s, `${account(s)}/${what}.json?${new URLSearchParams({ [`${field}>`]: day, PageSize: full ? '500' : '50' })}`, what.toLowerCase(), () => !full)
   const legs = await read('Calls', 'StartTime')
-  const ours = legs.filter(l => TWILIO_CALL_SID.test(String(l.sid ?? '')) && !l.parent_call_sid && (lines.has(l.to) || browserOf(s, l.from)) && Date.parse(l.start_time ?? l.date_created) >= (lines.get(l.to)?.readyAt ?? first))
+  const ours = legs.filter(l => !l.parent_call_sid && (lines.has(l.to) || browserOf(s, l.from)) && Date.parse(l.start_time ?? l.date_created) >= (lines.get(l.to)?.readyAt ?? first))
   if (!ours.length) return
   const recordings = await read('Recordings', 'DateCreated')
 
   for (const call of ours) {
-    if (!TWILIO_CALL_SID.test(String(call.sid ?? ''))) continue
     const caller = browserOf(s, call.from), outbound = !!caller
     // Each call has two halves. The first one says "completed" even when nobody picked up, so the second one decides. When it rang for several there are more, and the one who picked up decides.
     const halves = legs.filter(l => l.parent_call_sid === call.sid), taken = halves.find(l => (outbound ? l.status === 'completed' : talkedTo(call, l))), other = taken ?? halves[0]

@@ -44,7 +44,7 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
   const wrapUp = phase === 'ended' || phase === 'log', asking = live.hand?.how === 'asking' && phase === 'active', back = live.hand?.how === 'back' && phase === 'connecting', asked = live.hand?.how === 'asked'
   // A teammate has it now, and says how it went.
   const theirs = wrapUp && live.hand?.how === 'given' && !!live.hand.who.memberId
-  const how = [live.practice && 'Practice, nobody is called', live.bluebox && `Bluebox · ${live.bluebox.mode}`, phase === 'ended' && !live.manual && !live.bluebox && (live.answeredAt ? `Talked for ${duration((live.endedAt! - live.answeredAt) / 1000)}` : 'Not answered'), phase === 'active' && recording && !asking && !asked && 'Recording']
+  const how = [live.practice && 'Practice, nobody is called', phase === 'ended' && !live.manual && (live.answeredAt ? `Talked for ${duration((live.endedAt! - live.answeredAt) / 1000)}` : 'Not answered'), phase === 'active' && recording && !asking && !asked && 'Recording']
   return (
     <div className={cn('space-y-4', !docked && 'p-4')}>
       {docked ? (
@@ -74,7 +74,8 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
         </div>
       )}
       {asking && <Asking live={live} first={first} controls={controls} />}
-      {(phase === 'connecting' || phase === 'ringing' || phase === 'active') && !asking && !back && (
+      {live.approve && (phase === 'connecting' || phase === 'active') && <InBluebox live={live} approve={live.approve} docked={!!docked} onCancel={controls.hangUp} />}
+      {(phase === 'connecting' || phase === 'ringing' || phase === 'active') && !asking && !back && !live.approve && (
         <div className={cn('grid grid-cols-2 gap-2', docked && 'sm:grid-cols-4')}>
           <Button variant={live.muted ? 'secondary' : 'outline'} size="sm" aria-pressed={!!live.muted} disabled={phase !== 'active'} onClick={controls.mute}>{live.muted ? <MicOff /> : <Mic />}{live.muted ? 'Muted' : 'Mute'}{docked && <Kbd className="max-md:hidden">M</Kbd>}</Button>
           {!asked && <Button variant={keypad ? 'secondary' : 'outline'} size="sm" aria-expanded={keypad} disabled={phase !== 'active' || live.practice} onClick={() => toggle('keypad')}><Grid3x3 />Keypad</Button>}
@@ -84,22 +85,6 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
       )}
       {phase === 'active' && open === 'hand' && !live.hand?.talking && !asking && <HandOver live={live} first={first} controls={controls} />}
       {phase === 'active' && !asking && keypad && <div className="space-y-2">{sent && <p aria-label="Keys pressed" className="truncate text-center font-medium tabular-nums" dir="rtl">{sent}</p>}<Keypad onPress={d => { controls.press(d); setSent(s => s + d) }} /></div>}
-      {live.bluebox && (
-        <div className="space-y-2.5 rounded-md border bg-muted/40 p-3 text-[13px]">
-          <div className="space-y-1">
-            <p className="font-medium text-foreground">{live.bluebox.mode === 'Rehearsal' ? 'Rehearsal ready in Bluebox' : 'Confirm live dial in Bluebox'}</p>
-            <p className="text-pretty text-muted-foreground">
-              {live.bluebox.mode === 'Rehearsal'
-                ? 'Prepared locally in Rehearsal mode. Open Bluebox Console to run it without placing a real call.'
-                : `Prepared in Bluebox (${live.bluebox.mode}${live.bluebox.posture ? ` · ${live.bluebox.posture}` : ''}). Open Bluebox Console to approve live dialing.`}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="truncate font-mono text-xs text-muted-foreground">{live.bluebox.callId}</span>
-            <Button size="sm" asChild><a href={live.bluebox.consoleUrl} target="_blank" rel="noreferrer">Open Bluebox Console<ExternalLink /></a></Button>
-          </div>
-        </div>
-      )}
       {wrapUp && live.unlisted && <p className="text-[13px] text-muted-foreground">This is a teammate's own phone, so nothing is kept of the call.</p>}
       {wrapUp && live.hand?.how === 'given' && <Given live={live} first={first} controls={controls} />}
       {wrapUp && !docked && !live.unlisted && (!theirs || live.taskId) && <HowItWent live={live} controls={controls} />}
@@ -107,6 +92,20 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
       {wrapUp && docked && <HowItWent live={live} controls={controls} docked={docked} />}
       {phase === 'log' && <LogActions live={live} controls={controls} />}
       {phase === 'ended' && !docked && (live.unlisted || theirs ? <div className="flex justify-end"><Button size="sm" onClick={controls.close}>Done</Button></div> : <NextSteps live={live} first={first} onDone={controls.close} />)}
+    </div>
+  )
+}
+
+function InBluebox({ live, approve: { url, note }, docked, onCancel }: { live: Live; approve: NonNullable<Live['approve']>; docked: boolean; onCancel: () => void }) {
+  const waits = live.phase === 'connecting'
+  return (
+    <div className="space-y-3">
+      <p className="text-[13px] text-pretty text-muted-foreground">{!waits ? 'The call goes on in Bluebox. Hang up there.' : live.practice ? 'Start it in Bluebox. Nobody is really called.' : 'Nobody is called before you say yes in Bluebox.'}</p>
+      {waits && note && <p className="text-[13px] text-pretty text-warning">{note}</p>}
+      <div className={docked ? 'flex flex-wrap gap-2' : 'grid grid-cols-2 gap-2'}>
+        {waits && <Button variant="outline" onClick={onCancel}>Cancel</Button>}
+        <Button asChild variant={waits ? 'default' : 'outline'} className={waits ? undefined : 'col-span-2'}><a href={url} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
+      </div>
     </div>
   )
 }
@@ -198,7 +197,7 @@ function NextSteps({ live, first, onDone }: { live: Live; first: string; onDone:
         {added ? <span className="flex items-center gap-1.5 px-1 text-[13px] text-muted-foreground"><Check className="size-4 text-success" />Task added</span>
           : <Button variant="ghost" size="sm" disabled={!live.contactId} aria-expanded={title !== null} onClick={() => setTask(title === null ? `Follow up with ${first}` : null)}><CircleCheckBig />Add task</Button>}
         <Button variant="ghost" size="sm" disabled={!live.contactId} onClick={text}><MessageSquare />Text</Button>
-        <Button size="sm" variant={live.bluebox ? 'outline' : 'default'} className="ml-auto" onClick={onDone}>Done</Button>
+        <Button size="sm" className="ml-auto" onClick={onDone}>Done</Button>
       </div>
     </>
   )

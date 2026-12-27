@@ -14,6 +14,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 - [Automations and cold email](#automations-and-cold-email)
 - [Twilio](#twilio)
 - [Phone numbers](#phone-numbers)
+- [Bluebox](#bluebox)
 - [Who gets texts](#who-gets-texts)
 - [GitHub](#github)
 - [Find leads](#find-leads)
@@ -31,6 +32,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 | Automations and planned messages | right here as [practice](#practice-mode). For real once what they send with is connected, and while this computer is on |
 | Email, Google Calendar, Meet links, invitations | with [Google](#google-with-one-or-many-inboxes) |
 | Texts, calls in the CRM, voicemail | with [Twilio](#twilio) and a phone number. Texts to US phones also need a registration, which takes a few days |
+| Calls from this computer for free, through your iPhone | with [Bluebox](#bluebox), only at this computer |
 | Booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts one small page online, and the CRM stays on your computer |
 | Suggested replies, Ask AI, agents, everything AI writes | with an [AI](#claude) |
 | Dictating in Ask AI | in Chrome, Edge, Safari and the Mac app by itself, everywhere with an API key of [OpenAI or Groq](#claude) |
@@ -239,6 +241,21 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 - **Hand a call over** in the call window: ask a teammate first while the customer hears music, or hand it over right away. If nobody takes it, it comes back to you, and then to voicemail.
 - **No longer needed?** Open it and click the three dots. **Stop using it here** keeps it at Twilio, which still charges for it. **Give it back to Twilio** ends that, and you may not get the same number again.
 
+## Bluebox
+
+[Bluebox](https://blueboxphone.com) is a free, open source app that calls from your own computer: through your iPhone on a Mac, or through a phone company of your own. It is optional, and Twilio goes on the way it is. Texts and calls to you still need Twilio.
+
+1. Get Bluebox and start it on this computer.
+2. Go to **Settings > Connections > Bluebox**. It stands under **1 more**, next to Twilio. Click **Connect**.
+3. It begins with practice, where nobody is really called. For real calls choose **Your iPhone** or **Your phone company** under **How it calls**.
+
+**Every call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. **Open Bluebox** leads there. Nobody is called before you say yes there, and the CRM cannot do that for you. For a real call, Bluebox also has to know the number and allow real calls. The call window says so when something is in the way.
+
+- **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. Calls that never began are not kept.
+- **Offer to record** is off at first. With it on, Bluebox asks you in every call, and a recording only comes here after your yes.
+- **Twilio as well?** Calls you make at this computer go through Bluebox then. In the dialer **Use your number** calls through Twilio again.
+- **Only here:** it works at the computer it runs on, not for teammates who sign in from their own and not while your CRM runs online. Its settings stay on this computer, also when you move your CRM or connect Supabase.
+
 ## Who gets texts
 
 Phone companies want a yes from everybody who gets automated texts. So automations and AI agents only text people who
@@ -310,6 +327,7 @@ Every card under **Settings > Connections** has a **Test it** button. It does wh
 | Supabase | Writes a record and a file, reads them and deletes them | Free |
 | Google | Sends yourself an email and adds an event, then removes both | Free |
 | Twilio | Your numbers, what answers your calls, your balance and your registration. Nothing rings | Free |
+| Bluebox | Whether it runs and lets calls through. Nothing rings | Free |
 | Cloudflare | Opens your page, tracks an open, books a time and cancels it | Free |
 | GitHub | Reads one file | Free |
 

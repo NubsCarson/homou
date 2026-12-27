@@ -55,7 +55,7 @@ export function CallThrough({ tasks, stamp, onExit }: { tasks: TaskView[]; stamp
   // Called in some other way today, or in here before the window was closed. How that went comes first.
   const unsaid = !mine && row?.call && !sitting.done[row.taskId] ? row.call : null
   // Without a line of its own the CRM cannot call by itself. You start each call from your own phone.
-  const connected = useConnections().data?.phone.connected, line = connected !== false || !!row?.practice
+  const { connected, bluebox } = useConnections().data?.phone ?? {}, line = connected !== false || !!bluebox || !!row?.practice
   const idle = !!row && !live && !unsaid && !offer, stuck = problem && problem.taskId === row?.taskId ? problem.text : null
 
   const dial = (more: { again?: boolean } = {}) => {

@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { RESULTS, type CallRow } from '../shared/calls.ts'
+import { RESULTS, type BlueboxCall, type CallRow } from '../shared/calls.ts'
 import type { TaskView } from '../shared/types.ts'
 import { CallThrough } from '../web/src/features/phone/call-through'
 import { PhoneProvider } from '../web/src/features/phone/phone-provider'
@@ -16,15 +16,16 @@ vi.mock('../web/src/features/phone/use-line', () => ({ useLine: () => ({ online:
 
 const SEC = 1000, HOUR = 3_600_000
 /** The server, as far as this screen knows it. */
-let rows: CallRow[], line: { connected: boolean; practice: boolean }, asked: { method: string; path: string; body: any }[], refuse: Record<string, string>, n = 0
+let rows: CallRow[], line: { connected: boolean; practice: boolean }, asked: { method: string; path: string; body: any }[], refuse: Record<string, string>, bluebox: BlueboxCall | null = null, n = 0
 const person = (name: string, more: Partial<CallRow> = {}): CallRow => ({ taskId: `t_${name}`, contactId: `c_${name}`, name: `${name} Test`, phone: `+1415555${1000 + ++n}`, opensAt: 0, zone: 'America/Los_Angeles', agreed: true, practice: true, ...more })
 const to = (method: string, path: string) => asked.filter(a => a.method === method && a.path.startsWith(path)), dialed = () => to('POST', '/phone/dial').filter(a => !refuse[a.body.taskId]).map(a => a.body.taskId)
 function answer(method: string, path: string, body: any): [number, unknown] {
   if (path.startsWith('/phone/list')) return [200, rows]
   if (path === '/phone/results') return [200, RESULTS]
   if (path === '/me') return [200, { id: 'owner', alone: true, team: [], rights: { calls: true } }]
-  if (path === '/connections') return [200, { phone: { connected: line.connected }, google: {} }]
-  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line }]
+  if (path === '/connections') return [200, { phone: { connected: line.connected, bluebox: !!bluebox }, google: {} }]
+  if (path === '/phone/bluebox/calls/call-1234-1') return [200, method === 'DELETE' ? { ok: true } : bluebox]
+  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line, ...(bluebox && { connected: true, provider: 'bluebox', approve: { sid: 'call-1234-1', url: 'http://127.0.0.1:4290/console', note: null } }) }]
   if (path.startsWith('/phone/calls?since')) return [200, dialed().map(id => ({ id: `k_${id}`, contactId: id, outcome: 'answered' }))]
   if (method === 'POST' && path === '/phone/calls') return [200, { id: `k_${body.contactId}`, contactId: body.contactId }]
   if (method === 'PATCH') { rows = rows.filter(r => r.taskId !== body.taskId); return [200, { id: path.split('/').at(-1), contactId: 'c', tasks: [{ id: body.taskId, title: 'Call', dueAt: Date.now(), completedAt: Date.now() }], before: { outcome: null } }] }
@@ -48,7 +49,7 @@ const talk = async () => { await key('Enter'); await pass(3 * SEC); await key('h
 beforeAll(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} unobserve() {} } }) })
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-  rows = []; line = { connected: false, practice: true }; asked = []; refuse = {}
+  rows = []; line = { connected: false, practice: true }; asked = []; refuse = {}; bluebox = null
   sessionStorage.clear(); queryClient.clear(); box = document.body.appendChild(document.createElement('div'))
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => { const path = url.replace('/api', ''), body = init.body ? JSON.parse(String(init.body)) : undefined; asked.push({ method: init.method ?? 'GET', path, body }); const [status, json] = answer(init.method ?? 'GET', path, body); return new Response(JSON.stringify(json), { status }) })
 })
@@ -116,4 +117,28 @@ it('does not call by itself without a number of its own', async () => {
   line = { connected: false, practice: false }
   await open([person('Ann', { practice: false })]); await pass(30 * SEC)
   expect([dialed(), timer()]).toEqual([[], expect.stringMatching(/from your own phone/)])
+})
+it('waits for the yes in Bluebox, and goes on to the next one only after that call', async () => {
+  const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'in_progress' as const, startedAt: Date.now(), durationSec: 0 }
+  line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
+  await open([person('Ann', { practice: false }), person('Ben', { practice: false })])
+  await key('Enter'); await pass(60 * SEC)
+  expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('Nobody is called before you say yes in Bluebox.')])
+  expect(box.querySelector('a[href="http://127.0.0.1:4290/console"]')?.textContent).toBe('Open Bluebox')
+  bluebox = { state: 'live', since: Date.now(), call }; await fresh()
+  expect(box.textContent).toContain('The call goes on in Bluebox. Hang up there.')
+  bluebox = { state: 'over', since: null, call: { ...call, status: 'completed', durationSec: 65 } }; await fresh()
+  expect(box.textContent).toContain('Talked for 1:05')
+  await key('1'); await pass(9 * SEC)
+  expect(to('PATCH', '/phone/calls/k_Ann').at(-1)!.body).toMatchObject({ outcome: 'answered', taskId: 't_Ann' })
+  expect(dialed()).toEqual(['t_Ann', 't_Ben'])
+})
+it('takes a call back that nobody said yes to yet, and hangs up none that goes on in Bluebox', async () => {
+  line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
+  await open([person('Ann', { practice: false })])
+  await key('Enter'); await key('h')
+  expect([to('DELETE', '/phone/bluebox/calls/').length, who(), !!button('Call Ann')]).toEqual([1, 'Ann Test', true])
+  await key('Enter')
+  bluebox = { state: 'live', since: Date.now(), call: null }; await fresh(); await key('h')
+  expect([to('DELETE', '/phone/bluebox/calls/').length, box.textContent]).toEqual([1, expect.stringContaining('Hang up there.')])
 })

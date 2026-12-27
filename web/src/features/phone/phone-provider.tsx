@@ -2,7 +2,7 @@ import type { Call as VoiceCall } from '@twilio/voice-sdk'
 import { useQuery } from '@tanstack/react-query'
 import { createContext, use, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import type { BlueboxMode, BlueboxPosture, CallResult, DialResult, Resulted } from '@shared/calls'
+import type { BlueboxCall, CallResult, Dialed, Resulted } from '@shared/calls'
 import type { Call } from '@shared/types'
 import type { HandoverView } from '@shared/views'
 import { showAlert, somebodyLooks } from '@/features/command/alerts'
@@ -46,7 +46,7 @@ export type Live = {
   manual?: boolean
   /** Nobody is called. */
   practice?: boolean
-  bluebox?: { callId: string; mode: BlueboxMode; posture: BlueboxPosture | null; requiresHumanApproval: boolean; consoleUrl: string }
+  approve?: Dialed['approve']
   taskId?: string
 }
 export type Whom = { memberId?: string; phone?: string }
@@ -257,8 +257,8 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (busy()) { setCollapsed(false); toast('You are already on a call'); return }
     if (dialing.current) return
     dialing.current = true
-    let to: DialResult
-    try { to = await api.post<DialResult>('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, taskId: target.list && target.taskId, again: target.again, tab: TAB }) } catch (err) {
+    let to: Dialed
+    try { to = await api.post<Dialed>('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, taskId: target.list && target.taskId, again: target.again, tab: TAB }) } catch (err) {
       // Next to the number that was typed, or as a message when the call was started from somewhere else.
       if (target.onRefused) target.onRefused(err as Error)
       else if (dialer) setRefused((err as Error).message)
@@ -269,30 +269,9 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (!to.connected && !to.practice) { set(null); setDialer(false); return setNoLine({ phone: to.phone, contactId: to.contactId, name, taskId: target.taskId }) }
     // Somebody called in that very moment.
     if (busy()) return holdLine(false)
-    if (to.transport === 'bluebox_local' && to.callId && to.consoleUrl) {
-      show({
-        id: crypto.randomUUID(),
-        phase: 'ended',
-        direction: 'out',
-        phone: to.phone,
-        contactId: to.contactId,
-        name,
-        of: to.of,
-        sid: to.callId,
-        callId: to.recordId ?? undefined,
-        taskId: target.taskId,
-        bluebox: {
-          callId: to.callId,
-          mode: to.mode ?? 'Rehearsal',
-          posture: to.posture ?? null,
-          requiresHumanApproval: to.requiresHumanApproval !== false,
-          consoleUrl: to.consoleUrl,
-        },
-      })
-      return
-    }
-    const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined }
+    const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined, ...(to.approve && { sid: to.approve.sid, approve: to.approve }) }
     show(next)
+    if (to.approve) return
     if (to.practice) {
       // It rings a moment and somebody picks up, so everything after that can be tried out.
       patch(next.id, { phase: 'ringing' })
@@ -310,6 +289,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     } catch (err) { holdLine(false); patch(next.id, { phase: 'failed', problem: err instanceof Error && !('code' in err) ? err.message : explain(err as { code?: number }) }) }
   }
 
+  const takeBackCall = (l: Live) => { set(null); void api.del(`/phone/bluebox/calls/${l.sid}`).catch(showError) }
   const saveNotes = async (l: Live, onContact: boolean) => { const id = l.callId ?? (await saved.current.get(l.id))?.id; if (id) await api.patch(`/phone/calls/${id}`, { notes: l.notes, onContact }) }
   const controls: PhoneControls = {
     patch, handOver, giveNow, takeBack,
@@ -322,6 +302,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
       const call = voice.current, l = current.current
       // Clicked twice: it is over already, and the card asks how it went.
       if (!busy()) return
+      if (l?.approve) return l.phase === 'active' ? void toast('Hang up in Bluebox') : takeBackCall(l)
       hungUp.current = l?.id
       if (l?.practice) {
         clearTimeout(pretend.current)
@@ -350,6 +331,17 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     },
     keepNotes: (l, onContact) => { void saveNotes(l, onContact).catch(showError) },
   }
+  const elsewhere = useQuery({ queryKey: ['calls', 'bluebox', live?.sid], queryFn: () => api.get<BlueboxCall>(`/phone/bluebox/calls/${live?.sid}`), enabled: !!live?.approve && busy() }).data
+  const followElsewhere = useEffectEvent(({ state, since, call }: BlueboxCall) => {
+    const l = current.current, kept = call && { callId: call.id, contactId: call.contactId }
+    if (!l?.approve || !busy()) return
+    if (state === 'live') patch(l.id, { phase: 'active', answeredAt: since ?? Date.now(), ...kept })
+    else if (state === 'over' && call?.status === 'failed') patch(l.id, { phase: 'failed', problem: 'Bluebox could not put the call through. Look there for the reason.', ...kept })
+    else if (state === 'over' && call) patch(l.id, { phase: 'ended', answeredAt: call.status === 'completed' ? call.startedAt : undefined, endedAt: call.startedAt + call.durationSec * 1000, ...kept })
+    else if (state === 'gone' && l.phase === 'active') patch(l.id, { phase: 'ended', endedAt: Date.now(), unlisted: true })
+    else if (state === 'gone') { set(null); toast('That call was taken back in Bluebox') }
+  })
+  useEffect(() => { if (elsewhere) followElsewhere(elsewhere) }, [elsewhere])
   // Whoever was asked first gets the customer without picking up again, so only the server knows.
   const handed = useHandover(live)
   const got = useEffectEvent(() => {
@@ -364,7 +356,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
   const waiting = live?.hand?.how === 'back' && live.phase === 'connecting', gone = waiting && handed === null, theirs = waiting && handed?.state === 'taken' && !mine
   useEffect(() => { const l = current.current; if ((gone || theirs) && l) patch(l.id, { phase: 'ended', endedAt: Date.now(), hand: theirs ? { how: 'given', who: l.hand!.who } : undefined }) }, [gone, theirs])
   // Said again and again while it goes on, so that a window that was closed in the middle holds nobody up for long.
-  const talking = !!live && ['connecting', 'ringing', 'active'].includes(live.phase) && (!!live.practice || connected)
+  const talking = !!live && ['connecting', 'ringing', 'active'].includes(live.phase) && (!!live.practice || !!live.approve || connected)
   useEffect(() => {
     if (!talking) return
     holdLine(true)

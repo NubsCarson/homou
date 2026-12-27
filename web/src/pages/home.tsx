@@ -4,9 +4,9 @@ import { ArrowUpRight, Building2, CalendarClock, Check, CheckCheck, ChevronRight
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { TOPICS } from '@shared/connections'
+import { TOPICS, type Connection } from '@shared/connections'
 import type { HomeView } from '@shared/metrics'
-import { lookUp, NEEDS } from '@shared/needs'
+import { lookUp, NEEDS, type NeedKey, type NeedStates } from '@shared/needs'
 import { FIRST_ID, type Whose } from '@shared/team'
 import type { Condition, MessageView, TaskView } from '@shared/types'
 import type { TodayView } from '@shared/views'
@@ -152,15 +152,18 @@ function PracticeNotice() {
 const TODO: Record<string, string> = { about: 'Write it', contacts: 'Add contacts', online: 'Set up' }
 /** For the steps that are not about one connection, which has a logo. */
 const STEP_ICONS: Record<string, LucideIcon> = { about: Building2, contacts: Users, ai: Sparkles, online: Globe }
-const toolsFor = (step: string) => TOPICS.find(t => t.key === step)?.cards.filter(c => !c.more && c.key !== 'vercel') ?? []
-const logosFor = (step: string) => toolsFor(step).map(c => <BrandLogo key={c.key} brand={CONNECTION_BRAND[c.key]} name={c.name} className="size-4" />)
-function StepIcon({ step }: { step: string }) {
+function toolsFor(step: string, states?: NeedStates) {
+  const cards = TOPICS.find(t => t.key === step)?.cards ?? [], usual = cards.filter(c => !c.more && c.key !== 'vercel'), there = (c: Connection) => states?.[c.key as NeedKey] === 'on', rare = cards.filter(c => c.more && there(c))
+  return rare.length && !usual.some(there) ? rare : usual
+}
+const logosFor = (step: string, states?: NeedStates) => toolsFor(step, states).map(c => <BrandLogo key={c.key} brand={CONNECTION_BRAND[c.key]} name={c.name} className="size-4" />)
+function StepIcon({ step, states }: { step: string; states?: NeedStates }) {
   const Icon = STEP_ICONS[step]
-  return Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" /> : logosFor(step)
+  return Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" /> : logosFor(step, states)
 }
 /** What it can be done with. Where there are several, their logos are here and not in front, so that all rows begin at the same place. */
-function StepTools({ step }: { step: string }) {
-  const names = toolsFor(step).map(c => c.name).join(', ')
+function StepTools({ step, states }: { step: string; states?: NeedStates }) {
+  const names = toolsFor(step, states).map(c => c.name).join(', ')
   if (!names) return null
   return STEP_ICONS[step] ? <span role="img" aria-label={names} title={names} className="ml-2.5 inline-flex translate-y-[3px] gap-1.5">{logosFor(step)}</span> : <span className="ml-2 text-[13px] text-muted-foreground">{names}</span>
 }
@@ -182,10 +185,10 @@ function Setup({ steps, first }: { steps: TodayView['setup']; first: boolean }) 
           {toolsFor(s.key).length > 0 && !toolsFor(steps[i - 1]?.key).length && <li className="col-span-full mt-1 border-t px-3 pt-2.5 pb-1 text-[13px] text-muted-foreground">Connect what you want. All of it is optional.</li>}
           <li className="flex min-h-9 flex-wrap items-center gap-2.5 rounded-md px-3 py-1">
             {s.done ? <CircleCheck className="size-4 shrink-0 text-success" aria-label="Done" /> : <Circle className="size-4 shrink-0 text-muted-foreground/60" aria-label="To do" />}
-            <StepIcon step={s.key} />
-            <span className={cn('min-w-40 flex-1', s.done && 'text-muted-foreground')}>{s.label}<StepTools step={s.key} /></span>
+            <StepIcon step={s.key} states={states} />
+            <span className={cn('min-w-40 flex-1', s.done && 'text-muted-foreground')}>{s.label}<StepTools step={s.key} states={states} /></span>
             {/* Calls work with a number alone, so it counts as done. Texts to US phones do not, and nothing else here would say so. */}
-            {s.key === 'texts' && s.done && states?.us_texts === 'off' && <Button variant="outline" size="xs" asChild><Link to={NEEDS.us_texts.to}>Register to text US phones</Link></Button>}
+            {s.key === 'texts' && states?.phone === 'on' && states.us_texts === 'off' && <Button variant="outline" size="xs" asChild><Link to={NEEDS.us_texts.to}>Register to text US phones</Link></Button>}
             {!s.done && (
               <div className="ml-auto flex gap-2.5">
                 {s.key === 'contacts' && account?.sampleLoaded === false && <Button variant="ghost" size="xs" disabled={loading} onClick={loadSample}>{loading && <Spinner />}Load sample data</Button>}

@@ -1,222 +1,82 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ExternalLink, Phone, RefreshCw, ShieldAlert } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
-import { useLocation } from 'react-router'
+import { ExternalLink } from 'lucide-react'
+import { useId, useState } from 'react'
 import { toast } from 'sonner'
 import { BLUEBOX_MODES, type BlueboxMode, type BlueboxStatus } from '@shared/calls'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { NEEDS } from '@shared/needs'
+import { useConfirm } from '@/components/app/confirm'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { useOnline } from '@/features/needs/sleep'
 import { api, showError } from '@/lib/api'
-import { cn } from '@/lib/utils'
-import { WHOLE } from './connection-topics'
+import { BLUEBOX } from '@/lib/queries'
+import { Notice, Out, Row, Steps } from './phone'
 
-const KEY = ['connections', 'bluebox']
-const MODE_LABELS: Record<BlueboxMode, string> = {
-  Rehearsal: 'Rehearsal (safe local practice)',
-  MacContinuity: 'MacContinuity (iPhone Continuity)',
-  Carrier: 'Carrier (Bluebox SIP or stream)',
+const USUAL_VOICE = 'usual'
+const HOW: Record<BlueboxMode, { name: string; note: string }> = {
+  Rehearsal: { name: 'Practice', note: 'Nobody is really called. Try out what you want to say.' },
+  MacContinuity: { name: 'Your iPhone', note: 'For a Mac with your iPhone close by. A call costs what your phone plan says.' },
+  Carrier: { name: 'Your phone company', note: 'You set up the account in Bluebox and pay that company.' },
 }
 
 export function BlueboxSettings() {
-  const location = useLocation(), qc = useQueryClient(), id = useId(), panelId = useId()
-  const [open, setOpen] = useState(() => location.hash === '#bluebox')
-  const { data: status } = useQuery({ queryKey: KEY, queryFn: () => api.get<BlueboxStatus>('/phone/bluebox'), retry: false })
-  const [url, setUrl] = useState('http://127.0.0.1:4290')
-  const [mode, setMode] = useState<BlueboxMode>('Rehearsal')
-  const [voiceId, setVoiceId] = useState('')
-  const [edited, setEdited] = useState(false)
+  const { data: s, error, refetch } = useQuery(BLUEBOX), online = useOnline()
+  if (error && !s) return <div className="flex items-center gap-3"><p className="flex-1 text-muted-foreground">{error.message}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button></div>
+  if (!s) return <Skeleton className="h-28" />
+  if (!s.here) return <p className="text-[13px] text-pretty text-muted-foreground">{online ? 'Bluebox only works while your CRM runs on your own computer.' : 'Bluebox works at the computer your CRM runs on. Open the CRM there to set it up.'}</p>
+  return s.on ? <Connected status={s} /> : <Connect usual={s.url} />
+}
 
-  useEffect(() => {
-    if (location.hash === '#bluebox') {
-      setOpen(true)
-      requestAnimationFrame(() => document.getElementById('bluebox')?.scrollIntoView({ block: 'start' }))
-    }
-  }, [location.hash])
-
-  useEffect(() => {
-    if (!status || edited) return
-    setUrl(status.url)
-    setMode(status.mode)
-    setVoiceId(status.voiceId ?? '')
-  }, [status, edited])
-
-  const sync = (next: BlueboxStatus) => {
-    qc.setQueryData(KEY, next)
-    void qc.invalidateQueries({ queryKey: ['connections', 'phone-ready'] })
-  }
-
-  const save = useMutation({
-    mutationFn: (payload: { enabled?: boolean; url?: string; mode?: BlueboxMode; voiceId?: string | null }) =>
-      api.post<BlueboxStatus>('/phone/bluebox', payload),
-    onSuccess: next => {
-      sync(next)
-      setUrl(next.url)
-      setMode(next.mode)
-      setVoiceId(next.voiceId ?? '')
-      setEdited(false)
-      toast.success('Bluebox settings saved')
-    },
-    onError: showError,
-  })
-
-  const test = useMutation({
-    mutationFn: () => api.post<BlueboxStatus>('/phone/bluebox', { test: true, url }),
-    onSuccess: next => {
-      sync(next)
-      if (next.health.online) toast.success(`Bluebox is online${next.health.posture ? ` (${next.health.posture})` : ''}`)
-      else toast.error(next.health.error ?? `Bluebox did not answer at ${next.url}`)
-    },
-    onError: showError,
-  })
-
-  const enabled = !!status?.enabled
-  const health = status?.health
-  const dirty = !!status && (url.trim() !== status.url || mode !== status.mode || voiceId.trim() !== (status.voiceId ?? ''))
-  const subtitle = enabled
-    ? health?.online
-      ? `${status.mode}${health.posture ? ` · ${health.posture}` : ''} · ${status.url}`
-      : `${status.mode} · Bluebox not reachable on this computer`
-    : 'Local iPhone Continuity, rehearsal and zero-cost transcripts on this computer.'
-
+function Connect({ usual }: { usual: string }) {
+  const id = useId(), qc = useQueryClient(), [url, setUrl] = useState('')
+  const connect = useMutation({ mutationFn: () => api.post<BlueboxStatus>('/phone/bluebox/connect', { url: url.trim() || undefined }), onError: () => {}, onSuccess: s => { qc.setQueryData(BLUEBOX.queryKey, s); toast.success('Bluebox is connected', { id: 'connected' }) } })
   return (
-    <div id="bluebox" className="scroll-mt-6 border-t">
-      <div className="group relative flex items-center gap-3 px-4 py-3 hover:bg-muted/40">
-        <span className="grid size-9 shrink-0 place-items-center rounded-lg border bg-background">
-          <Phone className="size-4 text-muted-foreground" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <h4 className="font-medium">
-              <button type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(o => !o)} className={WHOLE}>
-                Bluebox (Local Phone &amp; Rehearsal)
-              </button>
-            </h4>
-            <span className="rounded bg-muted px-1.5 text-xs whitespace-nowrap text-muted-foreground">Local</span>
-            <p className="text-xs text-muted-foreground">Free on this computer</p>
-          </div>
-          <p className="text-[13px] text-pretty wrap-anywhere text-muted-foreground">{subtitle}</p>
-        </div>
-        <div className="flex shrink-0 items-center justify-end gap-2.5 text-[13px] text-muted-foreground">
-          {status && (enabled ? (
-            <span className="flex items-center gap-1.5">
-              <span aria-hidden className={cn('size-1.5 rounded-full', health?.online ? 'bg-success' : 'bg-warning')} />
-              {health?.online ? 'Connected' : 'Offline'}
-            </span>
-          ) : (
-            <span aria-hidden className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'text-foreground group-hover:bg-accent dark:group-hover:bg-input/50')}>
-              Set up
-            </span>
-          ))}
-          <ChevronDown aria-hidden className={cn('size-4 shrink-0 transition-transform', open && 'rotate-180')} />
-        </div>
-      </div>
+    <form className="max-w-2xl space-y-4" onSubmit={e => { e.preventDefault(); connect.mutate() }}>
+      <p className="text-pretty text-muted-foreground">{NEEDS.bluebox.why} Texts and calls to you still need Twilio.</p>
+      <Steps>
+        <li><Out href="https://blueboxphone.com">Get Bluebox</Out> and start it on this computer.</li>
+        <li>Connect it here. It begins with practice, so nobody is called until you change that, and every real call waits for your yes in Bluebox.</li>
+      </Steps>
+      {connect.error && <Notice>{connect.error.message}</Notice>}
+      <Button type="submit" disabled={connect.isPending}>{connect.isPending && <Spinner />}{connect.isPending ? 'Looking for it' : 'Connect'}</Button>
+      <Collapsible>
+        <CollapsibleTrigger className="rounded text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">More options</CollapsibleTrigger>
+        <CollapsibleContent className="space-y-1.5 pt-3"><label htmlFor={id} className="block text-[13px]">Where it answers, if you changed that</label><Input id={id} type="url" placeholder={usual} value={url} onChange={e => { setUrl(e.target.value); connect.reset() }} className="max-w-xs" /></CollapsibleContent>
+      </Collapsible>
+    </form>
+  )
+}
 
-      <div id={panelId} hidden={!open}>
-        {open && (
-          <div className="space-y-4 border-t p-4">
-            {status && !status.available ? (
-              <p className="text-[13px] text-pretty text-muted-foreground">Bluebox only runs on this computer, not while the CRM is hosted online.</p>
-            ) : (
-              <>
-                <div className="flex items-center justify-between gap-4">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-medium">Use Bluebox for local calls</p>
-                    <p className="text-[13px] text-pretty text-muted-foreground">Prepares calls in local Bluebox while keeping SMS on Twilio. Live dialing always waits for your confirmation in Bluebox Console.</p>
-                  </div>
-                  <Switch
-                    aria-label="Use Bluebox for local calls"
-                    checked={enabled}
-                    disabled={save.isPending || !status}
-                    onCheckedChange={next => save.mutate({ enabled: next, url, mode, voiceId: voiceId.trim() || null })}
-                  />
-                </div>
-
-                {health && (
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border bg-muted/40 px-3 py-2.5 text-[13px]">
-                    <span className="flex items-center gap-1.5 font-medium">
-                      <span aria-hidden className={cn('size-2 rounded-full', health.online ? 'bg-success' : 'bg-muted-foreground/40')} />
-                      {health.online ? 'Bluebox online' : 'Bluebox offline'}
-                    </span>
-                    {health.online && health.posture && <span className="text-muted-foreground">Posture: <b className="font-medium text-foreground">{health.posture}</b></span>}
-                    {health.online && health.daemonStatus && <span className="text-muted-foreground">Voice: <b className="font-medium text-foreground">{health.daemonStatus}</b></span>}
-                    {health.online && <span className="text-muted-foreground tabular-nums">Active calls: <b className="font-medium text-foreground">{health.activeCalls}</b></span>}
-                    {health.online && health.killSwitch && (
-                      <span className="inline-flex items-center gap-1 font-medium text-destructive">
-                        <ShieldAlert className="size-3.5" />
-                        Kill switch engaged
-                      </span>
-                    )}
-                    {!health.online && <span className="text-muted-foreground">{health.error ?? 'Start Bluebox locally with bluebox serve.'}</span>}
-                    <Button asChild variant="outline" size="xs" className="ml-auto">
-                      <a href={health.consoleUrl} target="_blank" rel="noreferrer">Open Console<ExternalLink /></a>
-                    </Button>
-                  </div>
-                )}
-
-                <form
-                  className="max-w-xl space-y-4"
-                  onSubmit={e => {
-                    e.preventDefault()
-                    save.mutate({ url, mode, voiceId: voiceId.trim() || null })
-                  }}
-                >
-                  <Field>
-                    <FieldLabel htmlFor={`${id}-url`}>Loopback URL</FieldLabel>
-                    <Input
-                      id={`${id}-url`}
-                      value={url}
-                      placeholder="http://127.0.0.1:4290"
-                      spellCheck={false}
-                      autoComplete="off"
-                      onChange={e => { setUrl(e.target.value); setEdited(true) }}
-                    />
-                    <FieldDescription>Loopback only: http://127.0.0.1:&lt;port&gt; or http://localhost:&lt;port&gt;. Never synced to Supabase.</FieldDescription>
-                  </Field>
-
-                  <Field>
-                    <FieldLabel htmlFor={`${id}-mode`}>Calling mode</FieldLabel>
-                    <Select value={mode} onValueChange={v => { setMode(v as BlueboxMode); setEdited(true) }}>
-                      <SelectTrigger id={`${id}-mode`} className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {BLUEBOX_MODES.map(m => <SelectItem key={m} value={m}>{MODE_LABELS[m]}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                    <FieldDescription>Defaults to Rehearsal so no live phone call goes out until you choose MacContinuity or Carrier and confirm in Bluebox.</FieldDescription>
-                  </Field>
-
-                  <Field>
-                    <FieldLabel htmlFor={`${id}-voice`}>Voice ID (optional)</FieldLabel>
-                    <Input
-                      id={`${id}-voice`}
-                      value={voiceId}
-                      placeholder="Leave blank for Bluebox default voice"
-                      spellCheck={false}
-                      autoComplete="off"
-                      onChange={e => { setVoiceId(e.target.value); setEdited(true) }}
-                    />
-                  </Field>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button type="submit" size="sm" disabled={save.isPending || !dirty}>
-                      {save.isPending && <Spinner />}
-                      Save settings
-                    </Button>
-                    <Button type="button" size="sm" variant="outline" disabled={test.isPending} onClick={() => test.mutate()}>
-                      {test.isPending ? <Spinner /> : <RefreshCw />}
-                      Test connection
-                    </Button>
-                  </div>
-                </form>
-              </>
-            )}
-          </div>
-        )}
+function Connected({ status: s }: { status: BlueboxStatus }) {
+  const qc = useQueryClient(), confirm = useConfirm(), show = (next: BlueboxStatus) => { qc.setQueryData(BLUEBOX.queryKey, next) }
+  const change = useMutation({ mutationFn: (patch: Partial<Pick<BlueboxStatus, 'mode' | 'record' | 'voice'>>) => api.patch<BlueboxStatus>('/phone/bluebox', patch), onMutate: patch => show({ ...s, ...patch }), onSuccess: show, onError: err => { showError(err); show(s) } })
+  const leave = useMutation({ mutationFn: () => api.post<BlueboxStatus>('/phone/bluebox/disconnect'), onSuccess: show })
+  const disconnect = async () => { if (await confirm({ title: 'Disconnect Bluebox?', description: 'Calls go out the way they did before. The ones you made stay here, with what was said.', action: 'Disconnect' })) leave.mutate() }
+  return (
+    <div className="divide-y">
+      <Row title="How it calls" note={HOW[s.mode].note}>
+        <Select value={s.mode} onValueChange={mode => change.mutate({ mode: mode as BlueboxMode })}>
+          <SelectTrigger aria-label="How it calls" className="w-44 shrink-0 sm:w-56"><SelectValue /></SelectTrigger>
+          <SelectContent align="end">{BLUEBOX_MODES.map(m => <SelectItem key={m} value={m}>{HOW[m].name}</SelectItem>)}</SelectContent>
+        </Select>
+      </Row>
+      <Row title="Offer to record" note={s.record ? 'Bluebox asks you in every call, and records nothing without a yes. The recording then comes here.' : 'Off. What was said is written down anyway, when Bluebox hears it.'}>
+        <Switch aria-label="Offer to record" checked={s.record} onCheckedChange={record => change.mutate({ record })} />
+      </Row>
+      {s.voices.length > 0 && <Row title="Voice" note="Who speaks when Bluebox talks for you.">
+        <Select value={s.voice ?? USUAL_VOICE} onValueChange={v => change.mutate({ voice: v === USUAL_VOICE ? null : v })}>
+          <SelectTrigger aria-label="Voice" className="w-44 shrink-0 sm:w-56"><SelectValue /></SelectTrigger>
+          <SelectContent align="end"><SelectItem value={USUAL_VOICE}>The usual one</SelectItem>{s.voices.map(v => <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>)}</SelectContent>
+        </Select>
+      </Row>}
+      <div className="flex flex-wrap gap-2 pt-4">
+        <Button asChild variant="outline" size="sm"><a href={`${s.url}/console`} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
+        <Button variant="ghost" size="sm" disabled={leave.isPending} onClick={() => void disconnect()}>{leave.isPending && <Spinner />}Disconnect</Button>
       </div>
     </div>
   )

@@ -29,7 +29,7 @@ function Option({ label, note, on, onChange }: { label: string; note: string; on
 }
 /** Said before anybody is called: how many, who waits and who is left out and why. */
 function Window({ facts, open, onOpenChange, agreed, onAgreed, later, onLater, starting, onStart }: { facts: Facts | null; open: boolean; onOpenChange: (open: boolean) => void; agreed: boolean; onAgreed: (on: boolean) => void; later?: boolean; onLater?: (on: boolean) => void; starting?: boolean; onStart: () => void }) {
-  const connected = useConnections().data?.phone.connected, n = facts?.n ?? 0, pretend = facts?.practice ?? 0
+  const phone = useConnections().data?.phone, connected = phone?.bluebox || phone?.connected, n = facts?.n ?? 0, pretend = facts?.practice ?? 0
   const byHand = connected === false && pretend < n, left = facts?.left.reduce((n, x) => n + x.count, 0) ?? 0
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
