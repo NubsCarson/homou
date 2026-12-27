@@ -29,6 +29,7 @@ import * as cal from '../services/calendars.ts'
 import * as companies from '../services/companies.ts'
 import * as bulk from '../services/contact-bulk.ts'
 import * as people from '../services/contacts.ts'
+import * as csv from '../services/csv.ts'
 import * as conv from '../services/conversations.ts'
 import * as fields from '../services/fields.ts'
 import * as shelf from '../host/shelf.ts'
@@ -96,6 +97,20 @@ crm.post('/contacts/pick', async c => {
   return c.json(b.consent ? bulk.withConsent(people) : may ? people : people.map((p, i) => (i < PAGE ? p : { id: p.id })))
 })
 crm.post('/contacts/import', async c => c.json(await bulk.importMany(await body(c, z.object({ rows: z.array(input.importRow).min(1).max(50_000, 'That file has more than 50,000 people. Split it into smaller ones and import them one after the other.'), tags: z.array(z.string()), updateExisting: z.boolean(), source: z.string().max(100), to: input.giveInput }).partial({ tags: true, updateExisting: true, source: true, to: true })))))
+crm.post('/contacts/import-csv', async c => {
+  const isJsonBody = /^application\/json/i.test(c.req.header('content-type') ?? '')
+  if (isJsonBody) {
+    const b = await body(c, z.object({ csv: z.string().min(1), tags: z.array(z.string()).optional(), updateExisting: z.boolean().optional(), source: z.string().max(100).optional() }))
+    return c.json(await csv.importContactsCsv(b.csv, { tags: b.tags, updateExisting: b.updateExisting, source: b.source }))
+  }
+  const tagsList = c.req.query('tags')?.split(',').map(t => t.trim()).filter(Boolean)
+  return c.json(await csv.importContactsCsv(await c.req.text(), { tags: tagsList, updateExisting: c.req.query('updateExisting') === 'true', source: c.req.query('source') }))
+})
+crm.get('/contacts/export.csv', c => {
+  c.header('Content-Type', 'text/csv; charset=utf-8')
+  c.header('Content-Disposition', 'attachment; filename="contacts.csv"')
+  return c.body(csv.exportContactsCsv({ search: c.req.query('search'), companyId: c.req.query('companyId'), who: c.req.query('who') }))
+})
 const many = ids.extend({ channel: z.enum(['sms', 'email']), subject: z.string().max(500).optional(), body: z.string().max(20_000), html: z.string().max(500_000).optional(), fromNumbers: z.array(z.string().max(20)).max(100).optional(), offer: z.boolean().optional() })
 crm.post('/contacts/message/check', async c => c.json(bulk.checkMany(await body(c, many))))
 crm.post('/contacts/message', async c => c.json(await bulk.messageMany(await body(c, many.extend({ id: z.uuid().optional() })))))
@@ -116,8 +131,21 @@ crm.get('/contacts/:id/conversation', c => c.json(conv.getConversation(conv.ensu
 
 // Companies
 crm.post('/companies/query', async c => { const q = paged(await body(c, input.contactQuery.pick({ search: true, sort: true, dir: true, limit: true, offset: true }).extend({ cold: z.boolean().optional(), who: input.whose.optional() }))), { ids, ...rest } = companies.queryCompanies(q); return c.json(q.offset ? rest : { ...rest, ids }) })
+crm.post('/companies/import-csv', async c => {
+  const isJsonBody = /^application\/json/i.test(c.req.header('content-type') ?? '')
+  if (isJsonBody) {
+    const b = await body(c, z.object({ csv: z.string().min(1), updateExisting: z.boolean().optional() }))
+    return c.json(csv.importCompaniesCsv(b.csv, { updateExisting: b.updateExisting }))
+  }
+  return c.json(csv.importCompaniesCsv(await c.req.text(), { updateExisting: c.req.query('updateExisting') === 'true' }))
+})
+crm.get('/companies/export.csv', c => {
+  c.header('Content-Type', 'text/csv; charset=utf-8')
+  c.header('Content-Disposition', 'attachment; filename="companies.csv"')
+  return c.body(csv.exportCompaniesCsv({ search: c.req.query('search') }))
+})
 crm.get('/companies', c => c.json(companies.listCompanies({ ...q(c, 'search'), limit: num(c, 'limit') })))
-crm.get('/companies/existing', c => c.json(companies.findExistingCompanies(q(c, 'name', 'website'))))
+crm.get('/companies/existing', c => c.json(companies.findExistingCompanies(q(c, 'name', 'website', 'domain'))))
 crm.post('/companies', async c => c.json(companies.createCompany(await body(c, input.companyInput))))
 crm.get('/companies/:id', c => c.json(orDeleted(c.req.param('id'), companies.getCompany)))
 crm.patch('/companies/:id', async c => c.json(companies.updateCompany(c.req.param('id'), await body(c, input.companyInput))))
@@ -149,8 +177,8 @@ crm.delete('/pipelines/:id', c => {
   return c.json({ usedBy: asSeen(() => fields.usersOf(...ids)) })
 })
 crm.get('/stages/:id/uses', c => c.json({ usedBy: fields.usersOf(c.req.param('id')) }))
-crm.post('/opportunities/query', async c => c.json(opps.listOpportunities(await body(c, z.object({ pipelineId: z.string(), contactId: z.string(), companyId: z.string(), status: z.enum(['open', 'won', 'lost', 'abandoned']), search: z.string(), filters: input.conditionGroup, who: input.whose }).partial()))))
-crm.get('/opportunities', c => c.json(opps.listOpportunities(q(c, 'pipelineId', 'contactId', 'companyId', 'status', 'search', 'who'))))
+crm.post('/opportunities/query', async c => c.json(opps.listOpportunities(await body(c, input.opportunityQuery))))
+crm.get('/opportunities', c => c.json(opps.listOpportunities({ ...q(c, 'pipelineId', 'contactId', 'companyId', 'status', 'search', 'who'), limit: num(c, 'limit'), offset: num(c, 'offset') })))
 crm.post('/opportunities/counts', async c => c.json(opps.countOpportunities(await body(c, z.object({ status: z.enum(['open', 'won', 'lost', 'abandoned']), filters: input.conditionGroup, who: input.whose }).partial()))))
 crm.get('/opportunities/lost-reasons', c => c.json(opps.lostReasons()))
 crm.post('/opportunities', async c => c.json(opps.createOpportunity(await body(c, input.opportunityInput.extend({ contactName: z.string().max(500).optional(), companyName: z.string().max(500).optional() })))))

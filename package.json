@@ -6,6 +6,9 @@
   "license": "MIT",
   "homepage": "https://homou.io",
   "type": "module",
+  "bin": {
+    "homou": "server/mcp/cli.ts"
+  },
   "engines": {
     "node": ">=24"
   },
@@ -13,6 +16,7 @@
     "preinstall": "node scripts/prepare.mjs node",
     "prestart": "node scripts/prepare.mjs",
     "start": "node server/index.ts",
+    "mcp": "node server/mcp/cli.ts mcp",
     "app": "npm run build && node desktop/build.ts",
     "app:dev": "electron desktop/main.ts",
     "app:build": "npm run build && node scripts/build-cloudflare.mjs && electron-builder --config desktop/download.mjs --publish never",

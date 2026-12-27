@@ -76,7 +76,7 @@ Live topics: `workflows` for automations, their people and the never-email list,
 ## Never email (`server/routes/blocklist.ts`)
 | Route | Returns |
 |---|---|
-| `GET /blocklist`, `POST /blocklist` `{ values: string[] }`, `DELETE /blocklist/:id` | `Blocked[]`: addresses and whole domains that nothing automatic writes to |
+| `GET /blocklist`, `POST /blocklist` `{ values?: string[], digests?: string[], digest?: string, reason?, sticky? }`, `DELETE /blocklist/:id` | `Blocked[]`: addresses, whole domains, and SHA-256 digests that nothing automatic writes to. `reason` may also be `competitor_conflict`. When `sticky` is true, every send (even manual or approved) is stopped and `DELETE` answers 403 |
 
 `blockedAs(address)` says whether an address is on the list. `neverEmail(contactId, address)` is what `sendMessage` asks for everything the owner did not write or approve (409 `never_email`), copies included: whoever wrote or booked in the last 24 hours may get an answer, but never after they unsubscribed. An agent asks first. Automations pass everyone on the list over, also those, and "Message many" leaves them out (`blocked` in its check).
 
@@ -99,6 +99,7 @@ Live topics: `workflows` for automations, their people and the never-email list,
 | `GET /ai/runs/:id` | `AiRunView` |
 | `POST /ai/runs/:id/stop` | `{ ok: true }` |
 | `GET /ai/approvals?status=pending` | `ApprovalView[]` |
+| `POST /ai/approvals` `{ tool, input, summary?, contactId?, askedId? }` | `ApprovalView` (201). Stages a pending request for a person to approve without running the action |
 | `GET /ai/approvals/count` | `{ count }` pending |
 | `GET /ai/approvals/:id` | `ApprovalView` |
 | `PATCH /ai/approvals/:id` `{ args }` | `ApprovalView`. Edit before approving; checked against the tool's schema |
@@ -725,6 +726,52 @@ Alone nobody owns a number, so all of it is the rule from before.
 Anthropic does not allow other people's requests to go through somebody's Claude plan ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). So a plan (`mode: 'signin'`, of any company) only ever does what the first person asks at the computer itself, and what their own agents and automations do. Whatever a teammate asks or starts by hand, and every agent or automation a teammate made (`member_id`), needs a key. Without one it is off for them, with one plain line why. Nothing of the first person's stops on the day somebody joins.
 
 It goes by the person and not by the door, so the owner's questions use the plan at both doors. A model on this computer works for everybody. An agent runs on the AI of whoever started it by hand, else of whoever made it, and when a teammate's automation starts it, on theirs. `AiStatus` has `why` and `people`, `AgentView` `waits` and `why`, `ApprovalView` `askedId`, `decidedId`, `from` and `may`. `PATCH /ai/agents/:id` takes `handTo` and `scope.sendAs`.
+
+## Personal API tokens (`server/routes/tokens.ts`)
+For outside scripts and tools. Authenticate with `Authorization: Bearer hm_live_<secret>` (no cookie, CSRF header, or six-digit code needed). Tokens follow the owning teammate's rights and row visibility. With `outboundMode: 'always_ask'` (the default), a token cannot send messages directly or approve requests on `POST /ai/approvals/:id/approve` (403 `approval_required`); stage a draft on `POST /ai/approvals` instead.
+
+| Route | Returns |
+|---|---|
+| `GET /tokens` | `ApiTokenView[]` for the signed-in person (hashes are never returned) |
+| `POST /tokens` `{ name, scopes?, outboundMode?: 'always_ask' \| 'follow_user' }` | `CreatedApiToken` (201), with the full `token` shown once |
+| `DELETE /tokens/:id` | `{ ok: true }`. Revokes the token immediately |
+
+## Contact locks (`server/routes/locks.ts`)
+Short-lived locks with a monotonically increasing `fencingToken` so two people or tools do not message the same contact at once. `sendMessage` refuses with 409 `lease_held` when another owner holds an active lock on `contact:<id>`.
+
+| Route | Returns |
+|---|---|
+| `GET /locks?targetKey=&ownerId=` | Active `ContactLock[]` visible to the caller |
+| `POST /locks/acquire` `{ targetKey, ownerId?, ttlMs?, ttlSeconds? }` | `ContactLock`. 409 `lease_held` when another owner holds an active lock |
+| `POST /locks/renew` `{ targetKey, ownerId?, fencingToken?, ttlMs?, ttlSeconds? }` | `ContactLock` with extended expiry |
+| `POST /locks/release` `{ targetKey, ownerId?, fencingToken? }` | `{ ok: true, released }` |
+
+## CSV, live events, and inbound hooks (`server/routes/crm.ts`, `server/app.ts`, `server/routes/hooks.ts`)
+| Route | Returns |
+|---|---|
+| `POST /contacts/import-csv`, `POST /companies/import-csv` | Raw `text/csv` or JSON `{ csv, ... }`. Parses with PapaParse and imports rows |
+| `GET /contacts/export.csv`, `GET /companies/export.csv` | `text/csv` download (needs the `export` right) |
+| `GET /events/stream` | Server-sent events emitting JSON `{ topic, ts }` payloads |
+| `POST /hooks/:id` | `{ ok: true, id, receivedAt, contactId, payload }`. Checks `X-Hook-Secret` / `X-Hub-Signature-256` when configured in `inbound_hooks`, or valid auth |
+
+## Cloudflare sync (`server/routes/cf-sync.ts`, `server/sync/cloudflare-do.ts`)
+Optional local-first delta sync adapter for a Cloudflare `ProjectSyncDO` worker (defaults to `https://autogtm.xyz`, overridable with `url`). Derives `autogtm-v2-auth`, `autogtm-v2-e2e`, and `autogtm-v2-edge` keys with HKDF-SHA256 from `projectId` + `secretKey`, with optional `e2e1:` AES-256-GCM payload encryption.
+
+| Route | Returns |
+|---|---|
+| `GET /sync/cloudflare/config` | `{ configured, url, projectId, e2e, deviceId }` (never returns `secretKey`) |
+| `POST /sync/cloudflare/config` `{ projectId, secretKey?, url?, e2e? }` | Saved config summary |
+| `DELETE /sync/cloudflare/config` | Clears saved Cloudflare sync config |
+| `GET /sync/cloudflare/status` | Cursor, pending change count, active lock count, sticky block count, and timestamps |
+| `POST /sync/cloudflare/push` | Pushes `sync_log` deltas, sticky never-email hashes, and active locks |
+| `POST /sync/cloudflare/pull` | Pulls remote deltas, sticky suppressions, and locks into local SQLite |
+
+## Native MCP (`server/routes/mcp.ts`, `server/mcp/`)
+Zero-dependency JSON-RPC 2.0 MCP server exposing 100% of Homou over both **stdio** (`homou mcp` / `npm run mcp`) and **Streamable HTTP** (`GET /api/mcp`, `POST /api/mcp`). Every tool call runs through `/api/*` with the caller's exact `door.ts`, `rights.ts`, `eyes.ts`, `contact_locks`, sticky never-email, and `outboundMode: 'always_ask'` enforcement.
+
+- **14 tools:** `homou_companies`, `homou_contacts`, `homou_deals`, `homou_inbox`, `homou_automations`, `homou_mailboxes`, `homou_tasks_notes`, `homou_lists_fields`, `homou_calendars`, `homou_knowledge_files`, `homou_approvals`, `homou_locks_blocklist`, `homou_admin`, and `homou_request` (typed escape hatch to any `/api/*` route).
+- **2 resources:** `homou://schema/routes` and `homou://account/summary`.
+- **Client setup:** `homou connect [claude|codex|cursor|antigravity|chatgpt|all]` prints ready-to-paste client configs.
 
 ## Who tells whom
 - `sendMessage({ channel: 'email', mailboxId, origin, practice })` sends from a mailbox and remembers what the email belongs to.

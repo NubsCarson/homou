@@ -8,7 +8,7 @@ import { AppError, notFound } from '../lib/errors.ts'
 import { formatPhone } from '../lib/phone.ts'
 import { toolLacks } from '../lib/rights.ts'
 import { markSeen, notify } from '../services/activity.ts'
-import { contactsById } from '../services/contacts.ts'
+import { contactsById, getContact } from '../services/contacts.ts'
 import { mailboxEmails } from '../services/mailboxes.ts'
 import { acting, alone, eyesOf, isHere, nameOf, team } from '../services/members.ts'
 import { ai } from '../lib/ai-hooks.ts'
@@ -36,6 +36,19 @@ export function requestApproval(input: ApprovalInput): Approval {
   }
   changed('approvals', 'agents')
   return row
+}
+
+/** Stages a pending approval from an outside script or agent without running the action. */
+export function stageApproval(input: { tool: string; input?: Record<string, unknown>; args?: Record<string, unknown>; summary?: string; title?: string; contactId?: string | null; askedId?: string | null }): ApprovalView {
+  const tool = getTool(input.tool)
+  const raw = { ...(input.args ?? input.input ?? {}) }
+  if (input.contactId && raw.contactId === undefined && 'contactId' in tool.input.shape) raw.contactId = input.contactId
+  const args = parseArgs(tool, raw)
+  const contactId = input.contactId ?? (typeof args.contactId === 'string' ? args.contactId : null)
+  if (contactId) getContact(contactId)
+  const title = input.summary?.trim() || input.title?.trim() || tool.title(args)
+  const row = requestApproval({ tool: tool.name, args, title, contactId, askedId: input.askedId ?? null })
+  return approvalView(row.id)
 }
 const REVIEW = '/review'
 

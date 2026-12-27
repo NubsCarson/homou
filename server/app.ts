@@ -12,15 +12,19 @@ import { AppError } from './lib/errors.ts'
 import { ROOT } from './lib/paths.ts'
 import { aiRoutes } from './routes/ai.ts'
 import { blocklistRoutes } from './routes/blocklist.ts'
+import { cfSyncRoutes } from './routes/cf-sync.ts'
 import { cloudRoutes } from './routes/cloud.ts'
 import { connectionsRoutes } from './routes/connections.ts'
 import { crm } from './routes/crm.ts'
 import { dashboardsRoutes } from './routes/dashboards.ts'
 import { googleRoutes } from './routes/google.ts'
+import { hookRoutes } from './routes/hooks.ts'
 import { hostRoutes } from './routes/host.ts'
 import { inRoutes } from './routes/in.ts'
 import { knowledgeRoutes } from './routes/knowledge.ts'
 import { leadsRoutes } from './routes/leads.ts'
+import { lockRoutes } from './routes/locks.ts'
+import { createMcpRoutes } from './routes/mcp.ts'
 import { modelsRoutes, signedInAt } from './routes/models.ts'
 import { mailboxesRoutes } from './routes/mailboxes.ts'
 import { phoneRoutes } from './routes/phone.ts'
@@ -29,6 +33,7 @@ import { reportsRoutes } from './routes/reports.ts'
 import { setupRoutes } from './routes/setup.ts'
 import { syncRoutes } from './routes/sync.ts'
 import { meRoutes, teamRoutes } from './routes/team.ts'
+import { tokenRoutes } from './routes/tokens.ts'
 import { widgetRoutes } from './routes/widget.ts'
 import { workflowsRoutes } from './routes/workflows.ts'
 import { setupView } from './services/setup.ts'
@@ -55,7 +60,10 @@ app.use('*', async (c, next) => {
     if (['cross-site', 'same-site'].includes(c.req.header('sec-fetch-site') ?? '')) return c.text('Forbidden', 403)
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
       const origin = c.req.header('origin')
-      if (c.req.header('x-crm') !== '1' || (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:'))))) return c.text('Forbidden', 403)
+      const hasBearer = /^Bearer\s+hm_live_/i.test(c.req.header('authorization') ?? '')
+      const isHook = c.req.path.startsWith('/api/hooks/') && c.req.method === 'POST'
+      if (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:')))) return c.text('Forbidden', 403)
+      if (!hasBearer && !isHook && c.req.header('x-crm') !== '1') return c.text('Forbidden', 403)
     }
   }
   await next()
@@ -87,6 +95,20 @@ api.use('*', async (c, next) => {
 api.use('*', door)
 /** `since` tells one start from the next, `pid` and `inApp` one CRM on this computer from another. An older app or start file only knows a CRM whose name ends in "crm", so this one does. */
 api.get('/health', c => c.json({ ok: true, app: 'homou-crm', since: Math.round(performance.timeOrigin), pid: process.pid, inApp: !!process.env.CRM_APP }))
+/** Structured live stream: emits JSON { topic, ts } events for outside scripts and tools. */
+api.get('/events/stream', c => streamSSE(c, async stream => {
+  const { still, person, as } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
+  const off = onChanged(topics => {
+    const ts = Date.now()
+    for (const topic of topics) void stream.writeSSE({ id: upTo(), event: 'change', data: JSON.stringify({ topic, ts }) })
+  }, as ? undefined : person.id)
+  stream.onAbort(off)
+  const now = Date.now()
+  await stream.writeSSE({ id: upTo(), event: 'ready', data: JSON.stringify({ topic: 'ready', ts: now }) })
+  for (const topic of missed ?? []) await stream.writeSSE({ id: upTo(), event: 'change', data: JSON.stringify({ topic, ts: now }) })
+  while (!stream.aborted && still()) { await stream.writeSSE({ id: upTo(), event: 'ping', data: JSON.stringify({ topic: 'ping', ts: Date.now() }), retry: 1_000 }); await stream.sleep(25_000) }
+  off()
+}))
 /** Live updates: tells open tabs which kinds of data changed. */
 api.get('/events', c => streamSSE(c, async stream => {
   // Looking at it as somebody else, nobody can be called.
@@ -125,6 +147,11 @@ api.route('/leads', leadsRoutes)
 api.route('/setup', setupRoutes)
 api.route('/widget', widgetRoutes)
 api.route('/supabase', syncRoutes)
+api.route('/sync/cloudflare', cfSyncRoutes)
+api.route('/tokens', tokenRoutes)
+api.route('/locks', lockRoutes)
+api.route('/hooks', hookRoutes)
+api.route('/mcp', createMcpRoutes(() => app))
 api.route('/connections', connectionsRoutes)
 api.all('*', c => c.json({ error: 'Not found', code: 'not_found' }, 404))
 app.route('/api', api)

@@ -115,26 +115,46 @@ export function deletePipeline(id: string, moveTo?: string) {
 export type OpportunityInput = Partial<Omit<Opportunity, 'id' | 'createdAt' | 'updatedAt' | 'stageChangedAt' | 'closedAt'>>
 const direct = alias(companies, 'direct_company'), viaContact = alias(companies, 'contact_company')
 
-function query(where?: SQL): OpportunityView[] {
-  return db.select({
+function query(where?: SQL, page?: { limit?: number; offset?: number }): OpportunityView[] {
+  const base = db.select({
     opp: opportunities, first: contacts.firstName, last: contacts.lastName, email: contacts.email, phone: contacts.phone,
     companyId: direct.id, companyName: sql<string | null>`coalesce(${direct.name}, ${viaContact.name})`, stageName: stages.name, stageColor: stages.color, pipelineName: pipelines.name,
   }).from(opportunities)
     .innerJoin(stages, eq(stages.id, opportunities.stageId)).innerJoin(pipelines, eq(pipelines.id, opportunities.pipelineId))
     .leftJoin(contacts, eq(contacts.id, opportunities.contactId)).leftJoin(direct, eq(direct.id, opportunities.companyId)).leftJoin(viaContact, eq(viaContact.id, contacts.companyId))
-    .where(where).orderBy(asc(opportunities.position), desc(opportunities.createdAt)).all()
-    .map(r => ({ ...r.opp, companyId: r.companyId, contactName: `${r.first ?? ''} ${r.last ?? ''}`.trim() || r.email || formatPhone(r.phone) || null, contactEmail: r.email, contactPhone: r.phone, companyName: r.companyName, stageName: r.stageName, stageColor: r.stageColor, pipelineName: r.pipelineName }))
+    .where(where).orderBy(asc(opportunities.position), desc(opportunities.createdAt))
+  const rows = page ? base.limit(page.limit ?? -1).offset(page.offset ?? 0).all() : base.all()
+  return rows.map(r => ({ ...r.opp, companyId: r.companyId, contactName: `${r.first ?? ''} ${r.last ?? ''}`.trim() || r.email || formatPhone(r.phone) || null, contactEmail: r.email, contactPhone: r.phone, companyName: r.companyName, stageName: r.stageName, stageColor: r.stageColor, pipelineName: r.pipelineName }))
 }
-export type OpportunityQuery = { pipelineId?: string; contactId?: string; companyId?: string; status?: Opportunity['status']; search?: string; filters?: ConditionGroup; who?: string }
+export type OpportunityQuery = { pipelineId?: string; contactId?: string; companyId?: string; status?: Opportunity['status']; search?: string; filters?: ConditionGroup; who?: string; limit?: number; offset?: number }
 export function listOpportunities(q: OpportunityQuery = {}) {
-  const needle = q.search?.trim(), filters = forMe(q.filters)
-  return query(and(
+  const needle = q.search?.trim(), filters = forMe(q.filters), where = and(
     q.pipelineId ? eq(opportunities.pipelineId, q.pipelineId) : undefined, q.contactId ? eq(opportunities.contactId, q.contactId) : undefined,
     q.companyId ? sql`(${opportunities.companyId} = ${q.companyId} or ${contacts.companyId} = ${q.companyId})` : undefined, q.status ? eq(opportunities.status, q.status) : undefined, whoseOnly(opportunities.assignedId, q.who),
-  )).filter(o => (!needle || hasWords(`${o.name} ${o.contactName ?? ''} ${o.companyName ?? ''}`, needle)) && matches({ opportunity: opportunityRecord(o) }, filters))
+  )
+  const inSql = !needle && !filters?.conditions.length && (q.limit !== undefined || q.offset !== undefined)
+  if (inSql) return query(where, { limit: q.limit, offset: q.offset })
+  const rows = query(where).filter(o => (!needle || hasWords(`${o.name} ${o.contactName ?? ''} ${o.companyName ?? ''}`, needle)) && matches({ opportunity: opportunityRecord(o) }, filters))
+  if (q.limit === undefined && q.offset === undefined) return rows
+  const offset = q.offset ?? 0
+  return rows.slice(offset, q.limit !== undefined ? offset + q.limit : undefined)
 }
-/** How many there are in each pipeline. */
-export const countOpportunities = (q: Pick<OpportunityQuery, 'status' | 'filters' | 'who'>) => listOpportunities(q).reduce<Record<string, number>>((n, o) => { n[o.pipelineId] = (n[o.pipelineId] ?? 0) + 1; return n }, {})
+/** How many there are in each pipeline. Counts in SQL unless custom filters need to be checked row by row. */
+export function countOpportunities(q: Pick<OpportunityQuery, 'status' | 'filters' | 'who'> = {}): Record<string, number> {
+  const filters = forMe(q.filters)
+  if (filters?.conditions.length) {
+    return listOpportunities(q).reduce<Record<string, number>>((n, o) => { n[o.pipelineId] = (n[o.pipelineId] ?? 0) + 1; return n }, {})
+  }
+  const where = and(q.status ? eq(opportunities.status, q.status) : undefined, whoseOnly(opportunities.assignedId, q.who))
+  return Object.fromEntries(
+    db.select({ pipelineId: opportunities.pipelineId, n: sql<number>`count(*)` })
+      .from(opportunities)
+      .where(where)
+      .groupBy(opportunities.pipelineId)
+      .all()
+      .map(r => [r.pipelineId, r.n]),
+  )
+}
 /** Why deals were lost so far, most common first. */
 export const lostReasons = () => db.all<{ reason: string }>(sql`select ${opportunities.lostReason} reason from ${opportunities} where ${opportunities.status} = 'lost' and coalesce(${opportunities.lostReason}, '') <> '' group by 1 order by count(*) desc limit 5`).map(r => r.reason)
 export const findOpportunity = (id: string | null | undefined) => (id ? query(eq(opportunities.id, id))[0] ?? null : null)

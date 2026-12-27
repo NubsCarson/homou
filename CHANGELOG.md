@@ -1,5 +1,14 @@
 # What changed
 
+## Unreleased
+
+- **Native MCP server (`homou mcp` & `POST /api/mcp`):** zero-dependency JSON-RPC 2.0 MCP support over stdio and Streamable HTTP with 14 domain tools, `homou_request` full-API access, live schema/account resources, and `homou connect` client config output — all governed by the same rights, visibility, locks, and approval gates.
+- **Personal API tokens and approval staging:** create `hm_live_` tokens under `/api/tokens` for outside scripts and tools. Tokens follow your rights and visibility, and default to asking before sending (refusing direct sends and self-approval so drafts wait in `/review` via `POST /api/ai/approvals`).
+- **Contact locks and permanent SHA-256 never-email entries:** short-lived locks under `/api/locks` keep two people or tools from messaging the same contact at once, and permanent (`sticky`) never-email entries can store SHA-256 digests without keeping personal addresses in plain text.
+- **Faster pipeline counts, paged deals, and domain lookup:** `POST /api/opportunities/counts` counts in SQL, `POST /api/opportunities/query` accepts `limit` and `offset`, and `GET /api/companies/existing` matches companies by normalized domain using an index.
+- **Server CSV, live event stream, inbound hooks, and out-of-office fallback:** import and export contacts and companies as CSV from the server, follow `{ topic, ts }` updates on `GET /api/events/stream`, receive webhooks at `POST /api/hooks/:id`, and parse out-of-office return dates even when no AI key is connected.
+- **Optional Cloudflare sync adapter:** sync local changes, contact locks, and permanent never-email entries with a Cloudflare `ProjectSyncDO` worker (with optional end-to-end encryption), and optionally forward public unsubscribe and booking events from the `cloud/` worker.
+
 ## 1.0.1
 
 - Connecting a Google account from the app works again when your CRM runs online. It used to end with "Sign in to go on" in the browser.

@@ -267,7 +267,7 @@ GoHighLevel is the measure: whatever a team does there with users, assigned cont
 |---|---|
 | Phone menus, AI that answers calls | Each costs money per minute, on top of the phone line |
 | Steps with your own code in an automation | They could run anything on the computer |
-| A connection for other AI apps (MCP) | Ask AI and the agents do the same work inside the CRM |
+| A connection for other AI apps (MCP) | Added as a thin zero-dependency JSON-RPC 2.0 layer (`server/mcp/`, `homou mcp` stdio and `POST /api/mcp`) that dispatches every tool call through the same `door.ts`, `rights.ts`, `eyes.ts`, `contact_locks`, sticky never-email list, and `outboundMode: 'always_ask'` approval gate | Running a second permission model inside MCP: every call goes through `/api/*` so nothing can bypass RBAC or human approval |
 | Invoices and payments, social posts, reviews, courses, websites | Another product each |
 | Groups of teammates and roles of one's own | A role, what somebody sees and twelve switches say the same, and "Same as Kim" copies them |
 | Folders of automations with rights of their own | One right, "Automations and AI agents", is for all of them, and the list says who made each one. Whoever may not change them does not need to find their way around in them |

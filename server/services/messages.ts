@@ -26,7 +26,8 @@ import { dress, undress } from './email-dress.ts'
 import { answeredBy, forgetUnsent, noteAnswer, noteReply, noteSent, rememberOrigin, takeBackAnswer, type EmailOrigin } from './email-log.ts'
 import { attachFile, getFile, onItsWay, updateFile } from './files.ts'
 import { alone, eyesOf, isAdmin, memberOf, newContacts, noRight, who, standIns } from './members.ts'
-import { BLOCKED, neverEmail } from './never-email.ts'
+import { BLOCKED, isStickyBlocked, neverEmail } from './never-email.ts'
+import { assertNotLockedByOther } from './locks.ts'
 import { agentNumbers, numberFor } from './phone-numbers.ts'
 import { assertCarriersTake, confirmFirst } from './registration.ts'
 import { speakerFor, writing } from './speaker.ts'
@@ -67,6 +68,8 @@ export type SendInput = {
   seenId?: string | null
   /** Send it all the same, whoever answered since or does not see who it is about. */
   again?: boolean
+  /** Lock owner when the caller holds an active contact lock under a custom owner id. */
+  ownerId?: string
 }
 
 /** Outside email comes through here, so no pattern may take longer than one pass over it. */
@@ -135,8 +138,12 @@ function assertReachable(contact: ContactView, channel: 'sms' | 'email', to: str
 
 /** What the owner wrote or said yes to. */
 const byOwner = (source: Message['source'], id?: string) => source === 'me' || !!(id && db.select({ id: approvals.id }).from(approvals).where(and(eq(approvals.id, id), eq(approvals.status, 'approved'))).get())
-/** Nothing automatic texts somebody who did not agree to that kind of text, or emails an address on the never-email list. What the owner writes or said yes to is up to them. */
+/** Nothing automatic texts somebody who did not agree to that kind of text, or emails an address on the never-email list. Sticky entries stop every send, even by hand. */
 function assertWanted(contactId: string, channel: 'sms' | 'email', to: string, m: { cc?: string | null; bcc?: string | null; offer?: boolean }, source: Message['source'], id?: string) {
+  for (const address of addresses([to, m.cc, m.bcc].join(','))) {
+    const sticky = isStickyBlocked(address)
+    if (sticky) throw new AppError(`${address}: ${BLOCKED[sticky].toLowerCase()}, so nothing may be sent there`, { status: 409, code: 'never_email' })
+  }
   if (byOwner(source, id)) return
   if (channel === 'sms') {
     const why = heldBack(contactId, to, { offer: m.offer })
@@ -235,6 +242,7 @@ export async function sendMessage(input: SendInput): Promise<MessageView> {
   if (channel === 'email') for (const a of addresses([to, input.cc, input.bcc].join(','))) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a)) throw new AppError(`"${a}" is not an email address`)
   assertReachable(contact, channel, to, input)
   assertWanted(contact.id, channel, to, input, actor.actor, input.id)
+  assertNotLockedByOther(contact.id, input.ownerId)
   const whose = input.practice ? { sample: true } : contact
   // Nobody real gets these, so nothing has to be there or to work. What was chosen is written down all the same.
   const said = contact.sample || (input.practice && channel === 'sms') ? { memberId: input.as?.kind === 'member' ? input.as.id : me?.id ?? null, mailboxId: input.mailboxId } : speakerFor({ contactId: contact.id, channel, as: input.as, picked: channel === 'sms' ? input.fromNumbers ?? agentNumbers() : input.mailboxId, threadId: input.threadId })
@@ -295,6 +303,7 @@ export async function deliver(id: string): Promise<MessageView> {
     const contact = getContact(claimed.contactId)
     assertReachable(contact, claimed.channel, claimed.toAddress ?? '', claimed)
     assertWanted(contact.id, claimed.channel, claimed.toAddress ?? '', claimed, claimed.source, id)
+    if (claimed.scheduledAt) assertNotLockedByOther(contact.id, claimed.memberId)
     // It can turn out while the others are still waiting for their morning.
     if (isMany(claimed) && wrongNumbers(contact.id).has(`${contact.id} ${claimed.toAddress}`)) throw new AppError(wrongNumberText(claimed.toAddress!, contact.name), { status: 409, code: 'wrong_number' })
     provider = providerFor(claimed, contact)

@@ -52,11 +52,24 @@ export function getCompany(id: string): CompanyView {
   if (!row) throw notFound('Company')
   return toViews([row])[0]
 }
-const host = (url: string | null | undefined) => url?.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#]/)[0] || null
-/** Companies that may already be this one: the same name or the same website. `deleted`: it can be brought back instead of adding it again. */
-export function findExistingCompanies(q: { name?: string; website?: string }): (CompanyView & { deleted?: true })[] {
-  const name = q.name?.trim() && fold(q.name.trim().replace(/\s+/g, ' ')), site = host(q.website)
-  const like = () => companiesById(db.all<{ id: string; name: string; website: string | null }>(sql`select ${companies.id} id, fold(${companies.name}) name, ${companies.website} website from ${companies}`).filter(c => (name && c.name === name) || (site && host(c.website) === site)).map(c => c.id).slice(0, 3))
+export const normalizeDomain = (url: string | null | undefined): string | null => {
+  const bare = url?.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#:]/)[0]?.replace(/\.+$/, '') ?? ''
+  return bare || null
+}
+/** Companies that may already be this one: the same name or the same website domain. `deleted`: it can be brought back instead of adding it again. */
+export function findExistingCompanies(q: { name?: string; website?: string; domain?: string }): (CompanyView & { deleted?: true })[] {
+  const name = q.name?.trim() ? fold(q.name.trim().replace(/\s+/g, ' ')) : null, site = normalizeDomain(q.domain ?? q.website)
+  if (!name && !site) return []
+  const like = () => {
+    const conds = [
+      name ? sql`fold(${companies.name}) = ${name}` : null,
+      site ? sql`(${companies.domain} = ${site} or (${companies.domain} is null and ${companies.website} is not null and lower(${companies.website}) like ${`%${site}%`}))` : null,
+    ].filter((c): c is NonNullable<typeof c> => c !== null)
+    const where = conds.length === 1 ? conds[0] : sql`(${conds[0]} or ${conds[1]})`
+    const rows = db.all<{ id: string; name: string; domain: string | null; website: string | null }>(sql`select ${companies.id} id, fold(${companies.name}) name, ${companies.domain} domain, ${companies.website} website from ${companies} where ${where} limit 25`)
+    const ids = rows.filter(c => (name && c.name === name) || (site && (c.domain === site || normalizeDomain(c.website) === site))).map(c => c.id).slice(0, 3)
+    return companiesById(ids)
+  }
   const here = like()
   return here.length ? here : withDeleted(like).map(c => ({ ...c, deleted: true as const }))
 }
@@ -65,6 +78,8 @@ export const findCompany = (id: string | null | undefined): Company | null => (i
 function clean(input: CompanyInput) {
   const values = { ...input }
   if (input.name !== undefined && !input.name?.trim()) throw new AppError('Company needs a name')
+  if (input.domain !== undefined) values.domain = normalizeDomain(input.domain)
+  else if (input.website !== undefined) values.domain = normalizeDomain(input.website)
   if (input.email !== undefined) {
     values.email = normalizeEmail(input.email)
     if (values.email && !/^\S+@\S+$/.test(values.email)) throw new AppError(`"${input.email}" is not a valid email address`)

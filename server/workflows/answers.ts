@@ -63,6 +63,61 @@ export function guess(text: string): Interest | null {
 }
 const IS_AWAY = /out of (the )?office|vacation|holiday|on (annual |parental |maternity |paternity |sick |medical )?leave|\baway\b|\booo\b|\b(back|return\w*) (on|in|to)\b|limited access/i
 
+const MONTHS: Record<string, number> = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5,
+  jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+}
+const MONTH_NAME = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?'
+const RETURN_HINT = '(?:back(?:\\s+in(?:\\s+the)?\\s+office|\\s+at\\s+work)?|return(?:ing|s)?|resume(?:s|d)?|available(?:\\s+again)?|until|through|thru|till)'
+const WEEKDAY_OPT = '(?:(?:mon|tue(?:s)?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\\.?[,\\s]+)?'
+
+function validYmd(y: number, m: number, d: number): string | null {
+  if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) return null
+  const check = new Date(Date.UTC(y, m - 1, d))
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return null
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+}
+
+function inferYear(month: number, day: number, referenceMs: number, timezone: string): number {
+  const ref = new TZDate(referenceMs, timezone)
+  const refY = ref.getFullYear(), refM = ref.getMonth() + 1, refD = ref.getDate()
+  return month < refM || (month === refM && day < refD) ? refY + 1 : refY
+}
+
+/** Deterministic fallback for extracting an out-of-office return day as YYYY-MM-DD when no AI provider is connected. */
+export function parseOooReturnDate(text: string, referenceMs = Date.now(), timezone = 'UTC'): string | null {
+  const body = text.slice(0, 2000).replace(/[’‘]/g, "'")
+  const iso = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?(\\d{4})-(\\d{2})-(\\d{2})\\b`, 'i').exec(body)
+  if (iso) {
+    const found = validYmd(Number(iso[1]), Number(iso[2]), Number(iso[3]))
+    if (found) return found
+  }
+  const monthFirst = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?${WEEKDAY_OPT}(${MONTH_NAME})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:[,\\s]+(\\d{4}))?\\b`, 'i').exec(body)
+  if (monthFirst) {
+    const m = MONTHS[monthFirst[1].toLowerCase()], d = Number(monthFirst[2])
+    const y = monthFirst[3] ? Number(monthFirst[3]) : inferYear(m, d, referenceMs, timezone)
+    const found = validYmd(y, m, d)
+    if (found) return found
+  }
+  const dayFirst = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?${WEEKDAY_OPT}(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${MONTH_NAME})\\.?(?:[,\\s]+(\\d{4}))?\\b`, 'i').exec(body)
+  if (dayFirst) {
+    const d = Number(dayFirst[1]), m = MONTHS[dayFirst[2].toLowerCase()]
+    const y = dayFirst[3] ? Number(dayFirst[3]) : inferYear(m, d, referenceMs, timezone)
+    const found = validYmd(y, m, d)
+    if (found) return found
+  }
+  const slash = new RegExp(`\\b${RETURN_HINT}[^\\n.!?]{0,40}?${WEEKDAY_OPT}(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2,4}))?\\b`, 'i').exec(body)
+  if (slash) {
+    const m = Number(slash[1]), d = Number(slash[2])
+    const rawY = slash[3] ? Number(slash[3]) : null
+    const y = rawY === null ? inferYear(m, d, referenceMs, timezone) : rawY < 100 ? 2000 + rawY : rawY
+    const found = validYmd(y, m, d)
+    if (found) return found
+  }
+  return null
+}
+
 // ---- Labels ----
 
 const LABEL = 'campaign_interest'
@@ -191,7 +246,8 @@ async function away(w: Workflow, p: WorkflowPerson, contact: ContactView, reply:
   if (!isAway || !going()) return
   const written = format(new TZDate(reply.createdAt, timezone), 'EEEE, MMMM d yyyy')
   const read = await ask(contact, reply, sendId, z.object({ back: z.string().describe('The first day they are back, as YYYY-MM-DD. Blank when it does not say') }), `This is an automatic out-of-office reply, sent on ${written}. Find the first day this person is back at work. Never guess.`)
-  const [y, m, d] = /^(\d{4})-(\d\d)-(\d\d)$/.exec(read?.back ?? '')?.slice(1).map(Number) ?? []
+  const back = read?.back || parseOooReturnDate(`${reply.subject ?? ''}\n${reply.body.slice(0, 2000)}`, reply.createdAt, timezone) || ''
+  const [y, m, d] = /^(\d{4})-(\d\d)-(\d\d)$/.exec(back)?.slice(1).map(Number) ?? []
   if (!y) return
   // Not on the first day back, when everything that waited is in front of them.
   const after = new TZDate(y, m - 1, d + 1, timezone).getTime(), run = going()

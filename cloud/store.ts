@@ -3,7 +3,7 @@ import { TAB_ICON } from '../shared/logo.ts'
 
 export type Statement = { bind(...values: unknown[]): Statement; run(): Promise<{ meta: { changes: number } }>; all<T>(): Promise<{ results: T[] }>; first<T>(): Promise<T | null> }
 export type Database = { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<{ meta: { changes: number } }[]> }
-export type Env = { DB: Database; /** Only the CRM knows it. */ SYNC_KEY: string; /** Signs counted links. */ SIGN_KEY: string }
+export type Env = { DB: Database; /** Only the CRM knows it. */ SYNC_KEY: string; /** Signs counted links. */ SIGN_KEY: string; /** Optional local-first sync endpoint for instant unsubscribe and booking forwarding. */ EDGE_SYNC_URL?: string; EDGE_SYNC_TOKEN?: string; PROJECT_ID?: string }
 export type Ctx = { waitUntil(job: Promise<unknown>): void }
 
 /** The CRM runs these before each upload, so they must be safe to repeat. A `TABLES` list exported from booking.ts is added. */
@@ -34,6 +34,22 @@ export function tooMany(request: Request, what: string, max: number) {
 }
 
 const bytes = (s: string) => new TextEncoder().encode(s)
+const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('')
+
+/** Forwards a public unsubscribe or booking event to a configured sync worker without delaying the visitor. */
+export function forwardEdgeEvent(env: Env, ctx: Ctx, kind: 'unsubscribe' | 'booking', opts: { eventId: string; target?: string; reason?: string; payload?: Record<string, unknown> }) {
+  if (!env.EDGE_SYNC_URL || !env.EDGE_SYNC_TOKEN || !env.PROJECT_ID) return
+  const url = `${env.EDGE_SYNC_URL.replace(/\/+$/, '')}/v2/workspaces/${encodeURIComponent(env.PROJECT_ID)}/edge/events`
+  const job = (async () => {
+    const targetHash = opts.target ? hex(await crypto.subtle.digest('SHA-256', bytes(opts.target.trim().toLowerCase()))) : undefined
+    await fetch(url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.EDGE_SYNC_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ eventId: opts.eventId, kind, ...(targetHash && { targetHash }), ...(opts.reason && { reason: opts.reason }), ...(opts.payload && { payload: opts.payload }), occurredAt: Date.now() }),
+    })
+  })()
+  ctx.waitUntil(job.catch(err => console.error(String(err))))
+}
 /** Takes the same time wherever the two differ. */
 export async function same(a: string, b: string) {
   const [x, y] = (await Promise.all([a, b].map(s => crypto.subtle.digest('SHA-256', bytes(s))))).map(d => new Uint8Array(d))

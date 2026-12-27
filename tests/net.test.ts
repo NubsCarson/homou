@@ -55,6 +55,7 @@ const NOT_REACHED: Record<string, string> = {
   'POST /contacts/message/going/:id': 'Needs a send that is under way, see below', 'POST /contacts/:id/merge': 'Needs a second person of hers', 'DELETE /pipelines/:id': 'It is the only one', 'DELETE /calendars/:id': 'It is the only one',
   'POST /conversations/left-out/person': 'Needs an email in her mailbox', 'POST /conversations/:id/not-a-contact': 'Needs somebody who wrote and is not a contact yet', 'DELETE /conversations/:id/not-a-contact': 'The same', 'POST /messages/:id/retry': 'None of hers failed', 'PATCH /messages/:id': 'Only for a comment, see tests/team-fix.test.ts', 'DELETE /messages/:id': 'The same',
   'POST /workflows/runs/:runId/retry': 'None of hers failed', 'POST /workflows/:id/test-email': 'Needs Google', 'POST /mailboxes/:id/inbox-check': 'Needs Google', 'POST /ai/threads/:id/restore': 'Only right after it was deleted', 'POST /widget/check': 'Looks on the internet',
+  'DELETE /tokens/:id': 'Needs a token owned by Kim, see tests/agentic-api.test.ts', 'POST /locks/renew': 'Needs an active lock held by Kim, see tests/agentic-api.test.ts',
   read_knowledge_page: 'Needs a website that was read', read_code: 'Needs GitHub', share: 'An agent needs something to share', get_booking_link: 'Needs the public page',
 }
 
@@ -133,6 +134,11 @@ const BODIES: Record<string, (s: Records) => unknown> = {
   'POST /values': () => ({ name: 'New' }), 'PATCH /values/:id': () => ({ value: 'Other' }), 'POST /calendars': () => ({ name: 'New' }), 'PATCH /calendars/:id': () => ({ name: 'Other' }), 'PATCH /calendars/google/:id': () => ({ on: false }), 'PATCH /calendars/rules': () => ({ daysOff: [] }), 'PATCH /mailboxes/:id': () => ({ name: 'Kim' }), 'PATCH /widget': () => ({}), 'PATCH /phone/results': () => ({ results: [{ id: 'answered', name: 'Answered', then: 'done' }] }),
   'POST /widget/consent/:contactId': () => ({ how: 'On the phone', marketing: false }), 'POST /contacts/message/going/:id': () => ({ do: 'pause' }), 'POST /workflows/write': () => ({ workflowId: SHARED.workflow, stepId: SHARED.step, prompt: 'Shorter' }), 'PUT /leads/sites': () => ({ sites: [] }),
   'POST /ai/agents': () => ({ name: 'New', instructions: 'Help', trigger: { type: 'manual' } }), 'POST /ai/agents/draft': () => ({ prompt: 'Answers everybody' }), 'POST /ai/agents/:id/missed': () => ({ look: false }), 'POST /knowledge': () => ({ title: 'New', body: 'Words' }), 'PATCH /knowledge/:id': () => ({ title: 'Other' }),
+  'POST /tokens': () => ({ name: 'Script token' }), 'POST /mcp': () => ({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), 'POST /ai/approvals': s => ({ tool: 'add_note', input: { contactId: s.contact, body: 'Draft note' }, summary: 'Add a note', contactId: s.contact }),
+  'POST /locks/acquire': s => ({ targetKey: `contact:${s.contact}`, ttlSeconds: 60 }), 'POST /locks/release': s => ({ targetKey: `contact:${s.contact}` }),
+  'POST /contacts/import-csv': () => new TextEncoder().encode('first_name,last_name,email\nFile,Person,file-csv@example.com\n'),
+  'POST /companies/import-csv': () => new TextEncoder().encode('name,website\nNew CSV Works,https://csv-works.example.com\n'),
+  'POST /hooks/:id': () => new TextEncoder().encode('{}'),
 }
 /** A second body for the ones where leaving something out means all of it. */
 const ALL_OF: Record<string, unknown> = { 'POST /notifications/read': {} }
@@ -146,7 +152,7 @@ const forKim = (route: string) => { const rule = ruleOf(methodOf(route), pathOf(
 const isLook = (route: string) => methodOf(route) === 'GET' || ruleOf('POST', pathOf(route))?.mark === 'look'
 const asking = (route: string) => ruleOf(methodOf(route), pathOf(route))?.mark === 'asks'
 /** Live updates never end and only name topics. Google's own page is behind the other. */
-const NOT_WALKED = ['GET /events', 'GET /google/open']
+const NOT_WALKED = ['GET /events', 'GET /events/stream', 'GET /google/open']
 const looks = routes.filter(r => isLook(r) && !NOT_WALKED.includes(r)), changes = routes.filter(r => !isLook(r) && !asking(r))
 /** Everything it changes is taken back afterwards, so each one finds the same world. */
 async function andBack<T>(fn: () => Promise<T>): Promise<T> {

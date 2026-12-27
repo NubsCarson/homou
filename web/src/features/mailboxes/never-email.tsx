@@ -14,7 +14,7 @@ import { api, showError } from '@/lib/api'
 import { dayLabel, plural } from '@/lib/format'
 import { putBack } from '@/lib/queries'
 
-const WHY: Record<Blocked['reason'], string> = { unsubscribed: 'Asked to stop', bounced: 'Address does not work', manual: 'Added by you' }
+const WHY: Record<Blocked['reason'], string> = { unsubscribed: 'Asked to stop', bounced: 'Address does not work', manual: 'Added by you', competitor_conflict: 'Competitor conflict' }
 const SHOWN = 200, KEY = ['workflows', 'never-email']
 export const useNeverEmail = () => useQuery({ queryKey: KEY, queryFn: () => api.get<Blocked[]>('/blocklist') })
 /** "3 addresses and 2 whole companies". */

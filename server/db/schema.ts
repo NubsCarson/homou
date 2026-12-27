@@ -33,6 +33,7 @@ export const companies = sqliteTable('companies', {
   id: id(),
   name: text().notNull(),
   website: text(),
+  domain: text(),
   phone: text(),
   email: text(),
   industry: text(),
@@ -46,7 +47,7 @@ export const companies = sqliteTable('companies', {
   assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [whose('companies_assigned', t.assignedId)])
+}, t => [whose('companies_assigned', t.assignedId), index('companies_domain').on(t.domain)])
 
 export const contacts = sqliteTable('contacts', {
   id: id(),
@@ -782,9 +783,11 @@ export const emailEvents = sqliteTable('email_events', {
 export const blocklist = sqliteTable('blocklist', {
   id: id(),
   value: text().notNull().unique(),
-  reason: text({ enum: ['unsubscribed', 'bounced', 'manual'] }).notNull().default('manual'),
+  reason: text({ enum: ['unsubscribed', 'bounced', 'manual', 'competitor_conflict'] }).notNull().default('manual'),
+  digest: text(),
+  sticky: integer().notNull().default(0),
   createdAt: createdAt(),
-})
+}, t => [index('blocklist_digest').on(t.digest)])
 
 export const notifications = sqliteTable('notifications', {
   id: id(),
@@ -927,6 +930,30 @@ export const syncConflicts = sqliteTable('sync_conflicts', {
   why: text({ enum: ['newer', 'same', 'parent'] }).notNull().default('newer'),
   createdAt: createdAt(),
 }, t => [index('sync_conflicts_created').on(t.createdAt)])
+
+/** Personal API tokens for outside scripts and tools. Only the SHA-256 hash is kept. */
+export const apiTokens = sqliteTable('api_tokens', {
+  id: id(),
+  name: text().notNull(),
+  userId: text().notNull(),
+  tokenHash: text().notNull().unique(),
+  prefix: text().notNull(),
+  scopes: json<string[]>().notNull().default(['*']),
+  outboundMode: text({ enum: ['always_ask', 'follow_user'] }).notNull().default('always_ask'),
+  lastUsedAt: integer(),
+  revokedAt: integer(),
+  createdAt: createdAt(),
+}, t => [index('api_tokens_user').on(t.userId)])
+
+/** Short-lived locks so two people or tools do not write to the same contact at once. */
+export const contactLocks = sqliteTable('contact_locks', {
+  targetKey: text().primaryKey(),
+  ownerId: text().notNull(),
+  fencingToken: integer().notNull().default(1),
+  expiresAt: integer().notNull(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, t => [index('contact_locks_expires').on(t.expiresAt)])
 
 /** What happened on a computer that does not run the automations, for the one that does. */
 export const waitingEvents = sqliteTable('waiting_events', {

@@ -17,7 +17,13 @@ const LINES = `
 * /in/* open
 GET /google/callback open
 GET /google/go open
+GET /events/stream any
 GET /events any
+POST /hooks/:id any raw
+* /tokens* any
+* /locks* any
+* /mcp* any
+* /sync/cloudflare* owner
 * /me* any
 GET /team any
 * /team* admin
@@ -105,6 +111,8 @@ POST /contacts/query any look
 POST /contacts/pick any look
 POST /contacts/message/check bulk look
 * /contacts/message* bulk
+POST /contacts/import-csv import raw
+GET /contacts/export.csv export
 POST /contacts/import import
 POST /contacts/delete delete
 POST /contacts/:id/merge delete
@@ -112,6 +120,8 @@ POST /contacts/duplicates/dismiss delete
 DELETE /companies/:id delete
 DELETE /opportunities/:id delete
 POST /conversations/:id/not-a-contact delete
+POST /companies/import-csv import raw
+GET /companies/export.csv export
 POST /companies/query any look
 POST /opportunities/query any look
 POST /opportunities/counts any look

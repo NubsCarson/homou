@@ -55,8 +55,8 @@ export const RULES: Record<string, Rule> = {
   // Shown as "Busy" when the calendar is somebody else's, see look().
   google_events: 'open',
   settings: 'open', tags: 'open', custom_fields: 'open', custom_values: 'open', pipelines: e => (e.admin ? null : `id not in (${SHUT(e)})`), stages: e => (e.admin ? null : OPEN_PIPELINE(e)), calendars: 'open', google_calendars: 'open', workflows: 'open', workflow_versions: 'open',
-  agents: 'open', knowledge: 'open', knowledge_chunks: 'open', mailboxes: 'open', blocklist: 'open', members: 'open', numbers: 'open', turns: 'open',
-  member_logins: 'closed', sessions: 'closed', links: 'closed', sign_in_steps: 'closed', sign_in_tries: 'closed', audit: 'closed', assign_log: 'closed',
+  agents: 'open', knowledge: 'open', knowledge_chunks: 'open', mailboxes: 'open', blocklist: 'open', contact_locks: 'open', members: 'open', numbers: 'open', turns: 'open',
+  member_logins: 'closed', sessions: 'closed', api_tokens: 'closed', links: 'closed', sign_in_steps: 'closed', sign_in_tries: 'closed', audit: 'closed', assign_log: 'closed',
   // What was deleted: what they deleted themselves, and all of it for owners and admins. The door goes by this too, so nobody brings back or erases what is not theirs to.
   trash: e => (e.admin ? null : `coalesce(member_id, 'owner') = '${e.id}'`), silenced: 'closed',
   forgotten: 'closed', waiting_events: 'closed', sync_log: 'closed', sync_state: 'closed', sync_conflicts: 'closed', sync_files: 'closed',
@@ -93,8 +93,8 @@ export const STAYS: Record<string, string | null> = {
   notifications: `(link is null or coalesce(${LEADS_TO}, '') not in (select id from main.trash))`,
   // What went out stays counted, so reports about it are still true. Who it went to is looked up in contacts, and not found there.
   email_sends: null, email_events: null,
-  ...Object.fromEntries(['settings', 'tags', 'custom_fields', 'custom_values', 'pipelines', 'stages', 'calendars', 'google_calendars', 'google_events', 'workflows', 'workflow_versions', 'agents', 'ai_threads', 'knowledge', 'knowledge_chunks', 'mailboxes', 'blocklist',
-    'members', 'numbers', 'turns', 'smart_lists', 'dashboards', 'templates', 'member_logins', 'sessions', 'links', 'sign_in_steps', 'sign_in_tries', 'audit', 'assign_log', 'trash', 'silenced', 'forgotten', 'waiting_events', 'sync_log', 'sync_state', 'sync_conflicts', 'sync_files'].map(t => [t, null])),
+  ...Object.fromEntries(['settings', 'tags', 'custom_fields', 'custom_values', 'pipelines', 'stages', 'calendars', 'google_calendars', 'google_events', 'workflows', 'workflow_versions', 'agents', 'ai_threads', 'knowledge', 'knowledge_chunks', 'mailboxes', 'blocklist', 'contact_locks',
+    'members', 'numbers', 'turns', 'smart_lists', 'dashboards', 'templates', 'member_logins', 'sessions', 'api_tokens', 'links', 'sign_in_steps', 'sign_in_tries', 'audit', 'assign_log', 'trash', 'silenced', 'forgotten', 'waiting_events', 'sync_log', 'sync_state', 'sync_conflicts', 'sync_files'].map(t => [t, null])),
 }
 
 /** No title, link or guests of an event in a colleague's calendar. Also for people who see everything. */

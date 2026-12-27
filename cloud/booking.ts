@@ -2,7 +2,7 @@ import { CALL, guestText, MEET, phoneQuestion, type BookingDoc, type BookingEven
 import { eventIdFor, eventIsBusy, eventTimes, notWorking, openSlots, openWith, whoseTurn, type Busy, type EventTimes } from '../shared/slots.ts'
 import type { ConsentTexts } from '../shared/widget.ts'
 import { bookingHtml, peopleToChoose, type BookedView, type PageData } from './booking-page.ts'
-import { escape, event, getDoc, page, readJson, same, tooMany, type Ctx, type Env as BaseEnv } from './store.ts'
+import { escape, event, forwardEdgeEvent, getDoc, page, readJson, same, tooMany, type Ctx, type Env as BaseEnv } from './store.ts'
 import type { Links } from './widget-page.ts'
 
 type Env = BaseEnv & { /** LiveGoogle as JSON, once the owner allowed it. */ GOOGLE_CALENDAR?: string }
@@ -252,7 +252,7 @@ const fillTitle = (title: string, p: { name: string; email: string; phone: strin
 }
 
 const TAKEN = 'That time was just taken. Pick another one.'
-async function book(request: Request, env: Env, slug: string, origin: string) {
+async function book(request: Request, env: Env, ctx: Ctx, slug: string, origin: string) {
   if (tooMany(request, 'book', 20)) return BUSY_NETWORK()
   const given = await readJson<Record<string, unknown>>(request, 20_000)
   if (!given || typeof given !== 'object' || Array.isArray(given)) return problem('Something in the form did not look right. Reload the page and try again.')
@@ -298,6 +298,7 @@ async function book(request: Request, env: Env, slug: string, origin: string) {
     const row: Row = { id, token, calendar_id: cal.rules.id, start_at: startAt, end_at: endAt, status: cal.autoConfirm ? 'confirmed' : 'unconfirmed', rev: 1, person, place: placeOf(own), host: host?.id }
     const news: BookingEvent = { action: 'booked', id, rev: 1, calendarId: cal.rules.id, token, startAt, endAt, timezone, name, email, answers, title, ...(known && { known }), ...(agreed && { agreed }), ...(host && { host: host.id }), ...(chosen && { chosen: true }) }
     if (await claim(env, s, ...save(env, row), event(env, 'booking', news))) {
+      forwardEdgeEvent(env, ctx, 'booking', { eventId: `booking:${id}:1`, payload: news as unknown as Record<string, unknown> })
       // A request only goes in the calendar once the owner says yes, and the CRM does that.
       const link = cal.autoConfirm && homeOf(doc, own) ? await quietly(writeEvent(env, doc, own, { id, startAt, endAt, title, name, email, manageUrl: manageUrl(token) })) : null
       if (link) await env.DB.prepare('update bookings set place = ? where id = ?').bind(row.place = link, id).run()
@@ -325,7 +326,7 @@ async function findBooking(env: Env, s: State, token: string): Promise<Found | n
   const state = (news ? row.status === 'cancelled' : !told && now.endAt > Date.now()) ? 'cancelled' : now.startAt <= Date.now() ? 'over' : 'on'
   return { cal, now, state, row: { id: now.id, token, calendar_id: now.calendarId, start_at: now.startAt, end_at: now.endAt, status: now.status, rev: Math.max(row?.rev ?? 0, doc.seen[now.id] ?? 0), person: row?.person ?? '', place: now.place, host } }
 }
-async function change(request: Request, env: Env, token: string, origin: string) {
+async function change(request: Request, env: Env, ctx: Ctx, token: string, origin: string) {
   if (tooMany(request, 'change', 20)) return BUSY_NETWORK()
   const given = await readJson<{ action?: string; startAt?: number; timezone?: string; reason?: string }>(request, 5_000)
   let s = await load(env)
@@ -341,6 +342,7 @@ async function change(request: Request, env: Env, token: string, origin: string)
       if (found.state !== 'on' || !cal.allowCancel) return problem('This can not be cancelled here any more.', 409)
       const news: BookingEvent = { action: 'cancelled', id: row.id, rev: row.rev + 1, calendarId: row.calendar_id, reason: clean(given.reason, 500, true) }
       if (await claim(env, s, ...save(env, { ...row, status: 'cancelled', rev: row.rev + 1 }), event(env, 'booking', news))) {
+        forwardEdgeEvent(env, ctx, 'booking', { eventId: `booking:${row.id}:${row.rev + 1}`, payload: news as unknown as Record<string, unknown> })
         await quietly(changeEvent(env, doc, own, row.id, null))
         return json({ booking: view(doc, cal, now, 'cancelled', origin) })
       }
@@ -357,6 +359,7 @@ async function change(request: Request, env: Env, token: string, origin: string)
       const after = { ...row, start_at: startAt, end_at: endAt, rev: row.rev + 1, ...(other && { host: host.id, place: placeOf(asWith(cal, host)) }) }
       const news: BookingEvent = { action: 'moved', id: row.id, rev: after.rev, calendarId: row.calendar_id, startAt, endAt, timezone: zone(given.timezone, doc.timezone), ...(other && { host: host.id }) }
       if (await claim(env, s, ...save(env, after), event(env, 'booking', news))) {
+        forwardEdgeEvent(env, ctx, 'booking', { eventId: `booking:${row.id}:${after.rev}`, payload: news as unknown as Record<string, unknown> })
         // Out of one calendar and into another one is for the CRM to do.
         if (!other) await quietly(changeEvent(env, doc, own, row.id, { startAt, endAt }))
         return json({ booking: view(doc, cal, asAppointment(doc, after), 'on', origin) })
@@ -424,11 +427,11 @@ function listPage(doc: BookingDoc | null): Response | null {
   return page(doc!.business || 'Pick what suits you', `<style>nav{display:grid;gap:8px;margin-top:24px;text-align:left}nav a{display:block;padding:12px 16px;border:1px solid light-dark(#e4e4e7,#3f3f46);border-radius:10px;color:inherit;text-decoration:none}nav a:hover{background:light-dark(#fafafa,#1c1c1f)}nav a:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}nav b,nav span{display:block}nav b{font-weight:500}nav span{font-size:14px;color:light-dark(#62626b,#a1a1aa)}</style><p>What would you like to book?</p><nav>${open.map(row).join('')}</nav>`)
 }
 /** Everything under /b and /m. Null is "page not found". */
-export async function booking(request: Request, env: Env, _ctx: Ctx): Promise<Response | null> {
+export async function booking(request: Request, env: Env, ctx: Ctx): Promise<Response | null> {
   const url = new URL(request.url), [, what, key = '', more, rest] = url.pathname.split('/'), reading = request.method === 'GET' || request.method === 'HEAD'
   if (what === 'b' && !key && more === undefined && reading) return listPage(await getDoc<BookingDoc>(env, 'booking'))
   if (rest !== undefined || !key) return null
-  if (request.method === 'POST' && more === undefined) return what === 'b' ? book(request, env, key.toLowerCase(), url.origin) : what === 'm' ? change(request, env, key, url.origin) : null
+  if (request.method === 'POST' && more === undefined) return what === 'b' ? book(request, env, ctx, key.toLowerCase(), url.origin) : what === 'm' ? change(request, env, ctx, key, url.origin) : null
   if (!reading) return null
   if (tooMany(request, 'look', 240)) return page('Too many visits', '<p>Wait a minute and try again.</p>', 429)
   const range = (): [number, number] | null => {

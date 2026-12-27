@@ -41,7 +41,7 @@ export const contactQuery = z.object({
   search: short, filters: conditionGroup, sort: short, dir: z.enum(['asc', 'desc']), limit: z.number().int().min(1).max(500), offset: z.number().int().min(0), companyId: id, who: whose,
 }).partial()
 export const companyInput = z.object({
-  name: short, website: maybe, phone: maybe, email: maybe, industry: maybe, description: text.nullish(), address1: maybe, city: maybe, state: maybe, postalCode: maybe, country: maybe, custom, assignedId,
+  name: short, website: maybe, domain: maybe, phone: maybe, email: maybe, industry: maybe, description: text.nullish(), address1: maybe, city: maybe, state: maybe, postalCode: maybe, country: maybe, custom, assignedId,
 }).partial()
 export const tagInput = z.object({ name: short.min(1), color, description: maybe }).partial()
 
@@ -61,6 +61,10 @@ export const opportunityInput = z.object({
   name: short, contactId: maybeId, companyId: maybeId, pipelineId: id, stageId: id, status: z.enum(['open', 'won', 'lost', 'abandoned']), valueCents: z.number().int().min(0),
   source: maybe, lostReason: maybe, expectedCloseAt: ms.nullish(), position: z.number(), custom, assignedId,
 }).partial()
+export const opportunityQuery = z.object({
+  pipelineId: id, contactId: id, companyId: id, status: z.enum(['open', 'won', 'lost', 'abandoned']),
+  search: short, filters: conditionGroup, who: whose, limit: z.number().int().min(1).max(1000), offset: z.number().int().min(0),
+}).partial()
 export const taskInput = z.object({
   title: short, description: text.nullish(), type: z.enum(['todo', 'call', 'sms', 'email']), priority: z.enum(['none', 'low', 'medium', 'high']), dueAt: ms.nullish(), completedAt: ms.nullish(),
   contactId: maybeId, companyId: maybeId, opportunityId: maybeId, assignedId,
@@ -76,7 +80,7 @@ export const fileInput = z.object({ name: short.min(1), folder: maybe, contactId
 export const sendInput = z.object({
   id: z.uuid().optional(), contactId: id, channel: z.enum(['sms', 'email', 'comment']), body: text, subject: short.optional(), html: z.string().max(500_000).optional(), to: short.optional(), cc: short.optional(), bcc: short.optional(),
   threadId: short.optional(), fileIds: z.array(id).max(20).optional(), scheduledAt: ms.optional(), mailboxId: id.optional(), fromNumbers: z.array(short).max(100).optional(),
-  mentionIds: mentionIds.optional(),
+  mentionIds: mentionIds.optional(), ownerId: id.optional(),
   /** The newest message that was on screen. When a teammate wrote since, the answer is 409 `answered`, unless `again` says to send it anyway. */
   seenId: id.nullish(), again: z.boolean().optional(),
 })
@@ -210,3 +214,42 @@ export const assignInput = z.object({
 })
 /** Who rings on a number, one group after the other. */
 export const ringInput = z.array(z.union([z.literal('everyone'), z.array(id).min(1).max(10)])).min(1).max(5).nullable()
+
+// ---- Personal API tokens, approvals staging, and contact locks ----
+
+export const tokenCreateInput = z.object({
+  name: z.string().trim().min(1, 'Give the token a name').max(120),
+  scopes: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+  outboundMode: z.enum(['always_ask', 'follow_user']).optional(),
+})
+
+export const approvalStageInput = z.object({
+  tool: z.string().trim().min(1).max(80),
+  input: z.record(z.string(), z.unknown()).optional(),
+  args: z.record(z.string(), z.unknown()).optional(),
+  summary: short.optional(),
+  title: short.optional(),
+  contactId: maybeId,
+  askedId: maybeId,
+}).refine(v => v.input !== undefined || v.args !== undefined, 'Provide input for the action')
+
+export const lockAcquireInput = z.object({
+  targetKey: z.string().trim().min(1).max(200),
+  ownerId: z.string().trim().min(1).max(120).optional(),
+  ttlMs: z.number().int().min(1_000).max(86_400_000).optional(),
+  ttlSeconds: z.number().int().min(1).max(86_400).optional(),
+})
+
+export const lockRenewInput = z.object({
+  targetKey: z.string().trim().min(1).max(200),
+  ownerId: z.string().trim().min(1).max(120).optional(),
+  fencingToken: z.number().int().min(1).optional(),
+  ttlMs: z.number().int().min(1_000).max(86_400_000).optional(),
+  ttlSeconds: z.number().int().min(1).max(86_400).optional(),
+})
+
+export const lockReleaseInput = z.object({
+  targetKey: z.string().trim().min(1).max(200),
+  ownerId: z.string().trim().min(1).max(120).optional(),
+  fencingToken: z.number().int().min(1).optional(),
+})
