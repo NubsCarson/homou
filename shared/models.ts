@@ -86,6 +86,7 @@ export type ClaudeSignIn = 'here' | 'out' | 'missing'
 export type ClaudeLogin = { state: 'open' } | { state: 'trying' } | { state: 'failed'; message: string }
 /** The same by hand, in a terminal. */
 export const CLAUDE_LOGIN = 'claude auth login'
+export const AGY_LOGIN = 'agy login'
 export type CompanyState = {
   key: CompanyKey
   connected: boolean
@@ -165,7 +166,7 @@ export const COMPANY: Record<CompanyKey, Company> = {
     steps: ['Add at least $5 of credit', 'Make a secret key and copy it', 'Paste it here'],
   },
   gemini: {
-    name: 'Gemini', by: 'Google', gives: 'Google\'s models, for writing, answers and agents.', costs: 'Pay per use', words: 'google ai studio',
+    name: 'Gemini', by: 'Google', gives: 'Google\'s models, for writing, answers and agents.', costs: 'Your Antigravity plan, or pay per use', words: 'google ai studio antigravity agy',
     keyUrl: 'https://aistudio.google.com/apikey', keyLooks: 'Your Gemini API key', billingUrl: 'https://aistudio.google.com/apikey',
     steps: ['Sign in to Google AI Studio', 'Click "Set up billing" next to your key. It starts at $5', 'Copy the key and paste it here'],
     note: 'Set up billing for the key first. Without it Google may read what is sent and learn from it, and your contacts do not belong there.',
@@ -225,7 +226,7 @@ export const perAnswer = ({ input, output }: NonNullable<Model['price']>) => (in
 /** "About 3¢ an answer". A guide for choosing. What was really used is on every run. */
 export function priceWords(model: Pick<Model, 'price' | 'company'>, mode?: CompanyState['mode']): string {
   if (model.company === 'ollama' || mode === 'local') return 'Free'
-  if (mode === 'signin') return `In your ${COMPANY[model.company].name} plan`
+  if (mode === 'signin') return model.company === 'gemini' ? 'In your Antigravity plan' : `In your ${COMPANY[model.company].name} plan`
   if (!model.price) return 'Price not known yet'
   if (!model.price.input && !model.price.output) return 'Free'
   const cents = perAnswer(model.price) * 100

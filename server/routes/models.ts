@@ -3,8 +3,8 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { AI_EFFORTS, AI_SPEEDS, COMPANY, isCompany, type CompanyKey, type ModelId } from '../../shared/models.ts'
 import { stopLogin } from '../ai/claude-login.ts'
-import { connect, disconnect, lookAgain, models, signInToClaude } from '../ai/client.ts'
-import { choose, connectCompany, disconnectCompany, modelChoice, refreshCompany } from '../ai/companies.ts'
+import { agySigninAvailable, connect, disconnect, lookAgain, models, signInToClaude } from '../ai/client.ts'
+import { choose, connectCompany, disconnectCompany, isConnected, modelChoice, modeOf, refreshCompany } from '../ai/companies.ts'
 import { finishSignIn, startSignIn } from '../ai/signin.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { body } from '../lib/http.ts'
@@ -29,7 +29,16 @@ modelsRoutes.post('/companies/:company/connect', async c => {
 })
 modelsRoutes.post('/companies/:company/signin', async c => { const key = company(c); if (key === 'claude') { await signInToClaude(); return c.json({ url: null }) } return c.json({ url: startSignIn(key) }) })
 modelsRoutes.delete('/companies/claude/signin', c => { stopLogin(); return c.json(models()) })
-modelsRoutes.post('/companies/:company/refresh', async c => { const key = company(c); if (key === 'claude') await lookAgain(); else await refreshCompany(key); return c.json(models()) })
+modelsRoutes.post('/companies/:company/refresh', async c => {
+  const key = company(c)
+  if (key === 'claude') await lookAgain()
+  else if (key === 'gemini' && !isConnected('gemini')) await agySigninAvailable(true)
+  else {
+    if (key === 'gemini' && modeOf('gemini') === 'signin') await agySigninAvailable(true)
+    await refreshCompany(key)
+  }
+  return c.json(models())
+})
 modelsRoutes.delete('/companies/:company', c => { const key = company(c); if (key === 'claude') disconnect(); else disconnectCompany(key); note('disconnected', { detail: { name: COMPANY[key].name } }); return c.json(models()) })
 
 /** Where a company sends the browser back to. The screen that opened it hears of it by itself, so this one only says that it is done. */

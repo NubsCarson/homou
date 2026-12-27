@@ -101,7 +101,7 @@ export const lineOf = (m: Model) => [m.tier && GOOD_FOR[m.tier], ...limitsOf(m),
 
 const Heading = ({ c }: { c: CompanyState }) => (
   <span className="flex items-center gap-2 text-foreground"><BrandLogo brand={c.key} className="size-3.5" />{COMPANY[c.key].name}
-    <span className={cn('ml-auto truncate font-normal', c.problem ? 'text-warning' : 'text-muted-foreground')}>{c.problem ? PROBLEM[c.problem.code] : c.mode === 'signin' ? `Using your ${COMPANY[c.key].name} plan` : c.mode === 'local' ? 'Free, on this computer' : ''}</span>
+    <span className={cn('ml-auto truncate font-normal', c.problem ? 'text-warning' : 'text-muted-foreground')}>{c.problem ? PROBLEM[c.problem.code] : c.mode === 'signin' ? c.key === 'gemini' ? 'Using your Antigravity plan' : `Using your ${COMPANY[c.key].name} plan` : c.mode === 'local' ? 'Free, on this computer' : ''}</span>
   </span>
 )
 const PROBLEM: Record<NonNullable<CompanyState['problem']>['code'], string> = { plan_limit: 'Limit reached', credits: 'Out of credit', signin: 'Signed out', key: 'Key not accepted', offline: 'Cannot be reached', overloaded: 'Very busy' }

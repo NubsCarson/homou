@@ -3,7 +3,7 @@ import { useId, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { CLAUDE_LOGIN, COMPANIES, COMPANY, companyOf, priceWords, unfit, type CompanyKey, type CompanyState, type ModelsView } from '@shared/models'
+import { AGY_LOGIN, CLAUDE_LOGIN, COMPANIES, COMPANY, companyOf, priceWords, unfit, type CompanyKey, type CompanyState, type ModelsView } from '@shared/models'
 import { useConfirm } from '@/components/app/confirm'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -50,7 +50,7 @@ function Setup({ state, onDone }: { state: CompanyState; onDone?: () => void }) 
   return (
     <div className="@container space-y-4">
       {online && (state.key === 'claude' || !!state.signin) && <p className={quiet}>Signing in with your account there only works while the CRM runs on your own computer. Online it takes an API key.</p>}
-      {note && <p className="flex items-start gap-2 text-[13px] text-pretty"><Info className="mt-0.5 size-3.5 shrink-0 text-warning" />{note}</p>}
+      {note && !(two && state.key === 'gemini') && <p className="flex items-start gap-2 text-[13px] text-pretty"><Info className="mt-0.5 size-3.5 shrink-0 text-warning" />{note}</p>}
       <div className={cn(two && 'grid gap-4 @lg:grid-cols-2 @lg:gap-6')}>
         {two && <WithSignin state={state} onDone={onDone} />}
         <WithKey company={state.key} primary={!ready(state) && state.signin !== 'out'} beside={two} onDone={onDone} />
@@ -61,6 +61,7 @@ function Setup({ state, onDone }: { state: CompanyState; onDone?: () => void }) 
 const SIGNIN: Partial<Record<CompanyKey, { title: string; text: string; button: string }>> = {
   claude: { title: 'Your Claude sign-in', text: "Uses the Claude plan you already pay for, so there is nothing extra to pay. Shares that plan's limits. Best for everyday use.", button: 'Use my Claude sign-in' },
   openai: { title: 'Your ChatGPT plan', text: "Uses the ChatGPT plan you already pay for, so there is nothing extra to pay. Shares that plan's limits. A page of OpenAI opens, where you say yes. OpenAI does not say whether it learns from this. To be safe, switch off 'Improve the model for everyone' in ChatGPT first, under Data controls.", button: 'Continue with ChatGPT' },
+  gemini: { title: 'Your Antigravity / Gemini plan', text: "Uses the local Antigravity CLI (agy) you are already signed in to, so there is no API key needed and nothing extra to pay. Shares that plan's limits.", button: 'Use my Antigravity plan' },
   openrouter: { title: 'Your OpenRouter account', text: 'A page of OpenRouter opens, where you say yes. The key is made for you, so there is nothing to copy.', button: 'Sign in with OpenRouter' },
 }
 /** One click is enough. */
@@ -70,8 +71,8 @@ function CheckAgain({ company, busy }: { company: CompanyKey; busy?: boolean }) 
   const look = useRefresh(company), looking = busy || look.isPending
   return (
     <Button variant="outline" size="sm" disabled={looking} onClick={() => look.mutate(undefined, { onError: showError, onSuccess: v => {
-      const { signin } = v.companies.find(c => c.key === company)!
-      if (signin !== 'here') toast(signin === 'out' ? 'Still nobody is signed in to Claude Code on this computer' : signin === 'missing' ? 'Claude Code is still not on this computer' : 'Claude Code did not answer. Try again in a minute.')
+      const { signin } = v.companies.find(c => c.key === company)!, cli = company === 'gemini' ? 'Antigravity' : 'Claude Code'
+      if (signin !== 'here') toast(signin === 'out' ? `Still nobody is signed in to ${cli} on this computer` : signin === 'missing' ? `${cli} is still not on this computer` : `${cli} did not answer. Try again in a minute.`)
     } })}>{looking && <Spinner />}Check again</Button>
   )
 }
@@ -91,6 +92,15 @@ function ClaudeLogin({ state: { login }, again }: { state: CompanyState; /** It 
     </div>
   )
 }
+function AgyLogin() {
+  return (
+    <div className="flex flex-col items-start gap-2.5">
+      <p className="text-[13px] text-pretty">Nobody is signed in to Antigravity on this computer.</p>
+      <div className="text-[13px] text-pretty text-muted-foreground">{IN_TERMINAL}, then check again.<CopyLine text={AGY_LOGIN} label="Copy the line" /></div>
+      <CheckAgain company="gemini" />
+    </div>
+  )
+}
 function WithSignin({ state, onDone }: { state: CompanyState; onDone?: () => void }) {
   const connect = useConnect(state.key, onDone), open = useSignin(state.key), words = SIGNIN[state.key]!, looking = state.signin === 'looking'
   const go = state.signin === 'here' ? connect : open, using = state.mode === 'signin' && !state.problem
@@ -98,7 +108,7 @@ function WithSignin({ state, onDone }: { state: CompanyState; onDone?: () => voi
     <section className="flex flex-col items-start gap-2.5">
       <h5 className="flex items-center gap-2 font-medium"><Terminal className="size-4 text-muted-foreground" />{words.title}</h5>
       <p className="text-[13px] text-pretty text-muted-foreground">{words.text}</p>
-      {using ? <p className="text-[13px]">In use now.</p> : state.login || state.signin === 'out' ? <ClaudeLogin state={state} /> : ready(state) ? (
+      {using ? <p className="text-[13px]">In use now.</p> : state.key === 'gemini' && state.signin === 'out' ? <AgyLogin /> : state.login || state.signin === 'out' ? <ClaudeLogin state={state} /> : ready(state) ? (
         <Button disabled={go.isPending} onClick={() => (state.signin === 'here' ? connect.mutate({ mode: 'signin' }) : open.mutate())}>{go.isPending && <Spinner />}{connect.isPending ? 'Trying it out' : words.button}{state.signin === 'browser' && <ExternalLink />}</Button>
       ) : (
         <>
@@ -113,11 +123,12 @@ function WithSignin({ state, onDone }: { state: CompanyState; onDone?: () => voi
   )
 }
 function WithKey({ company, primary, beside, onDone }: { company: CompanyKey; primary: boolean; beside: boolean; onDone?: () => void }) {
-  const id = useId(), { by, billed = `Billed by ${by} for what you use.`, keyUrl, billingUrl, keyLooks, steps } = COMPANY[company], connect = useConnect(company, onDone), [key, setKey] = useState('')
+  const id = useId(), { by, billed = `Billed by ${by} for what you use.`, keyUrl, billingUrl, keyLooks, steps, note } = COMPANY[company], connect = useConnect(company, onDone), [key, setKey] = useState('')
   return (
     <form className={cn('flex flex-col items-start gap-3', beside && '@max-lg:border-t @max-lg:pt-4 @lg:border-l @lg:pl-6')} onSubmit={e => { e.preventDefault(); if (key.trim() && !connect.isPending) connect.mutate({ mode: 'key', key: key.trim() }) }}>
-      {beside && <h5 className="flex items-center gap-2 font-medium"><KeyRound className="size-4 text-muted-foreground" />An API key</h5>}
+      {beside && <h5 className="flex items-center gap-2 font-medium"><KeyRound className="size-4 text-muted-foreground" />{company === 'gemini' ? 'API key (pay per use)' : 'An API key'}</h5>}
       <p className="text-[13px] text-pretty text-muted-foreground">{billed}</p>
+      {beside && company === 'gemini' && note && <p className="flex items-start gap-2 text-[13px] text-pretty"><Info className="mt-0.5 size-3.5 shrink-0 text-warning" />{note}</p>}
       <Steps steps={steps} links={billingUrl && billingUrl !== keyUrl ? [[billingUrl, 'Open billing'], [keyUrl!, 'Open API keys']] : [[keyUrl!, 'Open it']]} />
       <label htmlFor={id} className="sr-only">{by} API key</label>
       <div className="flex w-full max-w-lg gap-2">

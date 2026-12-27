@@ -14,6 +14,7 @@ import { getAccount, getSetting, removeSetting, setSecret, setSetting } from '..
 import { notify } from '../services/activity.ts'
 import { alone, memberOf, team } from '../services/members.ts'
 import { aiChanged, anyConnected, cannotUseTools, driverFor, isConnected, keeping, modelsView, modeOf, runName, setProblem, stateOf, stillOn, target, whyOff, type Target } from './companies.ts'
+import { agySignedIn } from './agy.ts'
 import { findClaudeCode } from './claude-code.ts'
 import { loginState, openLogin, stopLogin } from './claude-login.ts'
 import { childEnv, ClaudeProblem, emptyFolder, price, signedIn, viaKey, viaSignin, type Driver, type ModelRequest } from './models.ts'
@@ -55,15 +56,25 @@ export async function signinAvailable(anew = false) {
   if (mine === signin && found !== seen) { seen = found; changed('ai') }
   return found === 'here'
 }
+let agySignin: { at: number; found: Promise<ClaudeSignIn | null> } | null = null, agySeen: ClaudeSignIn | null = null
+export async function agySigninAvailable(anew = false) {
+  if (process.env.CRM_HOST) { agySeen = null; return false }
+  if (!agySignin || anew || Date.now() - agySignin.at > 30_000 && await agySignin.found !== 'here') agySignin = { at: Date.now(), found: agySignedIn() }
+  const mine = agySignin, found = await mine.found, next = found === 'missing' ? null : found
+  if (mine === agySignin && next !== agySeen) { agySeen = next; changed('ai') }
+  return found === 'here'
+}
+export function resetAgySignin() { agySignin = null; agySeen = null }
 const problemOf = (company: CompanyKey): AiProblem | null => (company === 'claude' ? aiSettings().problem : stateOf(company)?.problem ?? null)
 /** The owner has already been told that one of them does not answer. */
 export const aiInTrouble = () => COMPANIES.some(c => isConnected(c) && stillOn(problemOf(c)))
 const remember = (company: CompanyKey, problem: AiProblem | null) => { if (company === 'claude') saveAiSettings({ problem }); else setProblem(company, problem) }
 /** Every company with its models. It does not wait for the look at this computer for a Claude sign-in, which arrives by itself. */
 export function models(): ModelsView {
-  const { mode, keyHint, problem } = aiSettings()
+  const { mode, keyHint, problem } = aiSettings(), geminiMode = modeOf('gemini')
   if (mode !== 'signin' && !signin) void signinAvailable()
-  return modelsView({ keyHint, signin: mode === 'signin' ? 'here' : seen, login: loginState(), problem: stillOn(problem) }, monthStart())
+  if (geminiMode !== 'signin' && !agySignin && !process.env.CRM_HOST) void agySigninAvailable()
+  return modelsView({ keyHint, signin: mode === 'signin' ? 'here' : seen, login: loginState(), problem: stillOn(problem) }, monthStart(), geminiMode === 'signin' ? 'here' : process.env.CRM_HOST ? null : agySeen)
 }
 
 /** How AI is for whoever asks. What it costs all together and how it is connected is only for owners: a teammate sees their own part. */

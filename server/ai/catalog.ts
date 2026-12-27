@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { plainName, type CompanyKey, type ModelTier } from '../../shared/models.ts'
 import { DATA_DIR } from '../lib/paths.ts'
+import { listAgyModels } from './agy.ts'
 import type { Access } from './providers/drive.ts'
 import type { Price, Spec } from './providers/talk.ts'
 import { getJson, type Json } from './providers/wire.ts'
@@ -138,7 +139,8 @@ const write = (all: Kept) => { kept = all; fs.writeFileSync(FILE, JSON.stringify
 export const forgetList = (company: CompanyKey) => { const { [company]: _, ...others } = read(); write(others) }
 
 /** Asks the company for its list. Throws what it says, so the key is checked by this too. */
-export async function readList(company: Exclude<CompanyKey, 'claude'>, { base, headers }: Access): Promise<Spec[]> {
+export async function readList(company: Exclude<CompanyKey, 'claude'>, { base, headers, plan }: Access): Promise<Spec[]> {
+  if (company === 'gemini' && plan) return merge('gemini', await listAgyModels())
   return merge(company, await LISTS[company]((path, body) => getJson(base + path, headers, body)))
 }
 export const keepList = (company: CompanyKey, models: Spec[]) => write({ ...read(), [company]: { at: Date.now(), models } })

@@ -440,8 +440,8 @@ const clock = (ms: number) => `${day(ms) === day(Date.now()) ? 'today' : `on ${d
 function aiNow(company: CompanyKey): Now {
   const mode = modeOf(company), { paused, ...claude } = aiSettings(), { keyHint = null, problem = null } = company === 'claude' ? claude : stateOf(company) ?? {}, { name } = COMPANY[company]
   if (!mode) return OFF
-  const how = mode === 'signin' ? company === 'openai' ? 'Your ChatGPT plan' : `Your ${name} sign-in` : mode === 'local' ? 'On this computer' : `API key ending in ${keyHint}`
-  const costs = mode === 'signin' ? `Nothing on top of your ${name} plan` : mode === 'local' ? 'Free' : `$${(spentBy(monthStart())[company] ?? 0).toFixed(2)} this month`
+  const how = mode === 'signin' ? company === 'openai' ? 'Your ChatGPT plan' : company === 'gemini' ? 'Your Antigravity plan' : `Your ${name} sign-in` : mode === 'local' ? 'On this computer' : `API key ending in ${keyHint}`
+  const costs = mode === 'signin' ? company === 'gemini' ? 'Nothing on top of your Antigravity plan' : `Nothing on top of your ${name} plan` : mode === 'local' ? 'Free' : `$${(spentBy(monthStart())[company] ?? 0).toFixed(2)} this month`
   const at = { state: 'on' as const, detail: `${how}${paused ? ', paused' : ''}`, costs }, now = stillOn(problem)
   if (paused) return at
   if (now) return { ...at, problem: { text: `${now.message}${now.until ? ` It works again ${clock(now.until)}.` : ''}`, fix: { label: 'See what to do' }, inside: true } }

@@ -13,3 +13,10 @@ process.env.TZ ??= 'America/Los_Angeles'
 afterAll(() => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch (err) { /* Windows keeps a file that is still open. */ if (process.platform !== 'win32') throw err } })
 
 vi.mock('@anthropic-ai/claude-agent-sdk', async original => ({ ...await original<object>(), query: (await import('./no-claude.ts')).noClaude }))
+vi.mock('../server/ai/agy.ts', async original => ({
+  ...await original<typeof import('../server/ai/agy.ts')>(),
+  findAgy: async () => null,
+  agySignedIn: async () => 'missing',
+  listAgyModels: async () => { throw new Error('No test starts agy with the sign-in of this computer') },
+  viaAgy: () => async () => { throw new Error('No test starts agy with the sign-in of this computer') },
+}))

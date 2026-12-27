@@ -3,8 +3,8 @@ import { duty, onDuty } from '../lib/duty.ts'
 import { every } from '../lib/ticker.ts'
 import { checkStaleDeals, onAgentEvent, runScheduled } from './agents.ts'
 import { expireApprovals } from './approvals.ts'
-import { aiSettings, signinAvailable } from './client.ts'
-import { refreshLists } from './companies.ts'
+import { agySigninAvailable, aiSettings, signinAvailable } from './client.ts'
+import { modeOf, refreshLists } from './companies.ts'
 import { recoverRuns, resumeForApproval } from './loop.ts'
 import { startKnowledge } from '../services/knowledge.ts'
 
@@ -18,4 +18,5 @@ export function startAi() {
   void every(3_600_000, 'lists of AI models', () => refreshLists(), { everywhere: true })()
   // Found out in the background, so the settings screen does not have to wait for Claude Code to start.
   if (!aiSettings().mode) void signinAvailable()
+  if (modeOf('gemini') !== 'signin' && !process.env.CRM_HOST) void agySigninAvailable()
 }

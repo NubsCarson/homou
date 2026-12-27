@@ -9,6 +9,7 @@ import { otherKey } from '../lib/keys.ts'
 import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { getFile } from '../services/files.ts'
 import { alone, firstPerson, memberOf } from '../services/members.ts'
+import { agySignedIn, viaAgy } from './agy.ts'
 import { forgetList, keepList, KNOWN, listedAt, pick, readList, specOf, specsOf, tierOf } from './catalog.ts'
 import { ClaudeProblem as Problem, MODELS, type ModelRequest } from './models.ts'
 import { cannotSee, viaCompany, type Access } from './providers/drive.ts'
@@ -48,7 +49,9 @@ const withKey = (company: Other, key: string, address?: string | null): Access =
   base: address ?? urls[company], headers: company === 'ollama' ? {} : company === 'gemini' ? { 'x-goog-api-key': key } : { authorization: `Bearer ${key}` },
 })
 /** Signing in with a plan instead of a key puts its own way in here, because that one runs out every hour. */
-export const plans: Partial<Record<Other, { access: () => Promise<Access>; end: () => void }>> = {}
+export const plans: Partial<Record<Other, { access: () => Promise<Access>; end: () => void }>> = {
+  gemini: { access: async () => ({ base: '', headers: {}, plan: true }), end() {} },
+}
 const accessOf = (company: Other) => {
   const s = saved().companies[company]
   return async (): Promise<Access> => (s?.mode === 'signin' ? plans[company]!.access() : withKey(company, getSetting<string>(keyName(company)) ?? '', s?.address))
@@ -59,7 +62,7 @@ const accessOf = (company: Other) => {
 const claudeMode = () => getSetting<{ mode?: 'signin' | 'key' | null }>('ai')?.mode ?? null
 const chosenMode = (company: CompanyKey): CompanyState['mode'] => (company === 'claude' ? claudeMode() : saved().companies[company]?.mode ?? null)
 /** The sign-in of Claude Code and models on a computer only exist on that computer. Online they are as good as not connected, and stay saved for when the CRM comes back. */
-export const onlyAtHome = (company: CompanyKey) => (company === 'claude' ? chosenMode(company) === 'signin' : chosenMode(company) === 'local')
+export const onlyAtHome = (company: CompanyKey) => (company === 'claude' || company === 'gemini' ? chosenMode(company) === 'signin' : chosenMode(company) === 'local')
 export const modeOf = (company: CompanyKey): CompanyState['mode'] => (process.env.CRM_HOST && onlyAtHome(company) ? null : chosenMode(company))
 export const isConnected = (company: CompanyKey) => !!modeOf(company)
 
@@ -145,7 +148,7 @@ export function assertCan(choice: ModelChoice, fileIds: string[]) {
     if (why) throw new AppError(`${why}, so "${name}" is of no use to it. Choose another model, or take the picture out.`, { code: 'file_type' })
   }
 }
-export const driverFor = ({ company, spec }: Target) => viaCompany(spec!, accessOf(company as Other))
+export const driverFor = ({ company, spec }: Target) => (company === 'gemini' && modeOf('gemini') === 'signin' ? viaAgy(spec!) : viaCompany(spec!, accessOf(company as Other)))
 
 /** `null` goes back to choosing by itself. */
 export function choose(patch: { smart?: ModelId | null; fast?: ModelId | null; effort?: AiEffort | null; speed?: AiSpeed | null }) {
@@ -200,6 +203,14 @@ async function assertPaid(access: Access) {
 /** Tries it with one tiny question, and only saves it when that works. */
 export async function connectCompany(company: Other, input: ConnectInput) {
   const { by } = COMPANY[company], local = company === 'ollama'
+  if (company === 'gemini' && input.mode === 'signin') {
+    if (process.env.CRM_HOST) throw failed('Your Antigravity sign-in only works while the CRM runs on your own computer. Online it takes an API key.')
+    const status = await agySignedIn()
+    if (status === 'missing') throw failed('Antigravity CLI is not on this computer. Install agy, sign in with agy login, then connect again.')
+    if (status === 'out') throw failed('Nobody is signed in to Antigravity on this computer. Run agy login in a terminal, then connect again.')
+    await take('gemini', { base: '', headers: {}, plan: true }, { mode: 'signin', keyHint: null, address: null, problem: null }, () => {}, '')
+    return
+  }
   if (input.mode === 'signin' || (input.mode === 'local') !== local) throw failed('That is not a way to connect this one')
   const key = input.mode === 'key' ? input.key.trim() : '', wrong = input.mode === 'key' && wrongKey(company, key)
   if (wrong) throw failed(wrong)
@@ -218,12 +229,13 @@ export async function take(company: Other, access: Access, state: State, keep: (
   try {
     await look(company, access)
     const models = await readList(company, access)
-    if (!models.length) throw failed(company === 'ollama' ? 'Ollama is running, but there is no model in it yet. Download one that can use tools, then connect again.' : `${COMPANY[company].by} does not let this key use any model. Allow some in your account there.`)
+    if (!models.length) throw failed(company === 'ollama' ? 'Ollama is running, but there is no model in it yet. Download one that can use tools, then connect again.' : company === 'gemini' && state.mode === 'signin' ? 'Antigravity did not list any Gemini models. Run agy models in a terminal, then connect again.' : `${COMPANY[company].by} does not let this key use any model. Allow some in your account there.`)
     const before = listedAt(company) ? specsOf(company) : null
     keepList(company, models)
     try {
-      await viaCompany(specOf(company, pick(company, 'fast')!.id)!, async () => access)(tiny(company))
-      if (company === 'gemini') await assertPaid(access)
+      const testSpec = specOf(company, pick(company, 'fast')!.id)!
+      await (company === 'gemini' && state.mode === 'signin' ? viaAgy(testSpec) : viaCompany(testSpec, async () => access))(tiny(company))
+      if (company === 'gemini' && state.mode === 'key') await assertPaid(access)
     } catch (err) { if (before) keepList(company, before); else forgetList(company); throw err }
   } catch (err) {
     const why = explain(company, err, undefined, state.mode === 'signin') ?? err
@@ -279,14 +291,14 @@ export function spentBy(since: number): Partial<Record<CompanyKey, number>> {
 }
 export const stillOn = (p: AiProblem | null) => (p && (!p.until || p.until > Date.now()) ? p : null)
 /** Whoever may not connect anything only gets to know which ones work for them. */
-export function modelsView(claude: Pick<CompanyState, 'keyHint' | 'signin' | 'login' | 'problem'>, since: number): ModelsView {
+export function modelsView(claude: Pick<CompanyState, 'keyHint' | 'signin' | 'login' | 'problem'>, since: number, geminiSignin: CompanyState['signin'] = null): ModelsView {
   const who = asking(), owner = memberOf(who)?.role === 'owner', spent = owner ? spentBy(since) : {}, { companies } = saved()
   return {
     companies: COMPANIES.map((key): CompanyState => {
       const s = key === 'claude' ? null : companies[key]
       if (!owner) { const works = worksFor(key, who); return { key, connected: works, mode: works ? modeOf(key) : null, keyHint: null, signin: null, address: null, problem: works ? stillOn(key === 'claude' ? claude.problem : s?.problem ?? null) : null, listedAt: listedAt(key), spentThisMonthUsd: 0 } }
       return {
-        key, connected: isConnected(key), mode: modeOf(key), keyHint: s?.keyHint ?? null, signin: key !== 'claude' && signIns.includes(key) ? 'browser' : null, address: key === 'ollama' ? s?.address ?? urls.ollama : null,
+        key, connected: isConnected(key), mode: modeOf(key), keyHint: s?.keyHint ?? null, signin: key === 'gemini' ? geminiSignin : key !== 'claude' && signIns.includes(key) ? 'browser' : null, address: key === 'ollama' ? s?.address ?? urls.ollama : null,
         problem: stillOn(s?.problem ?? null), listedAt: listedAt(key), spentThisMonthUsd: spent[key] ?? 0, ...(key === 'claude' && claude),
       }
     }),
