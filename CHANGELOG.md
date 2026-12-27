@@ -1,5 +1,9 @@
 # What changed
 
+## Next version
+
+- **Free calls through your iPhone, with [Bluebox](https://blueboxphone.com):** connect it under Settings, Connections, next to Twilio. Every call waits for your yes in Bluebox. Afterwards it is in the call log and in the conversation, with what was said and the recording if you made one. It only works at your own computer, and nothing changes for calls through Twilio.
+
 ## 1.1.0
 
 **Setup**
@@ -42,7 +46,6 @@
 
 **Calls, AI and the rest**
 - Calls can ring on your mobile or any other phone: here and there at once, there when nobody answers here, or only there. If you like, only in your hours, also with your computer off.
-- **Free calls through your iPhone, with [Bluebox](https://blueboxphone.com):** connect it under Settings, Connections, next to Twilio. Every call waits for your yes in Bluebox. Afterwards it is in the call log and in the conversation, with what was said and the recording if you made one. It only works at your own computer, and nothing changes for calls through Twilio.
 - You can say whose a number is, on the page of the number and on the page of a person under Team, also while you work alone.
 - Dictate in Ask AI: click the microphone, talk, and read it before you send it. The app for Windows and Linux needs an API key of OpenAI or Groq for it. In Chrome without one, Google hears what you say and writes it down.
 - Notifications on your computer come only while you are not looking at the CRM, open the right record with a click, and can be chosen under My profile, also when you work alone.
