@@ -7,8 +7,7 @@ const content = (p: Part): Json => ('text' in p ? { type: 'input_text', text: p.
   : 'image' in p ? { type: 'input_image', image_url: dataUrl(p.image), detail: 'auto' }
   : { type: 'input_file', filename: p.pdf.name, file_data: dataUrl(p.pdf) })
 
-/** On a ChatGPT plan the tools come in a group, and how long an answer may get is not for us to say. */
-export const forPlan = ({ max_output_tokens: _, tools, input, ...body }: Json): Json => ({
+export const forPlan = ({ max_output_tokens: _, service_tier: _tier, tools, input, ...body }: Json): Json => ({
   ...body, input: (input as Json[]).map(i => (i.type === 'function_call_output' ? { ...i, namespace: 'crm' } : i)),
   ...(tools && { tools: [{ type: 'namespace', name: 'crm', description: 'Look things up and change things in the CRM.', tools }] }),
 })
@@ -24,6 +23,7 @@ export const responses: Format = s => {
       for await (const e of s.send('/responses', {
         model: s.model.id, instructions: s.system, input, store: false, stream: true, include: ['reasoning.encrypted_content'], prompt_cache_key: key, max_output_tokens: 32_000,
         ...(effort && { reasoning: { effort } }),
+        ...(s.speed === 'fast' && s.model.company === 'openai' && { service_tier: 'priority' }),
         ...(s.tools.length && { tools: s.tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false })) }),
         ...(s.shape && { text: { format: { type: 'json_schema', name: 'answer', schema: s.shape.schema, strict: s.shape.strict } } }),
       })) {

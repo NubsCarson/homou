@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import type { AgentTemplate, AgentView, AiRunView, AiStatus, ApprovalView, ToolInfo } from '@shared/ai'
-import type { ModelChoice } from '@shared/models'
+import type { AiEffort, AiSpeed, ModelChoice } from '@shared/models'
 import type { AiStep, ContactView } from '@shared/types'
+import { useOnline } from '@/features/needs/sleep'
 import { api, ApiError, offline, qs } from '@/lib/api'
 import { queryClient, useAccount, useConnections, useMe, usePref } from '@/lib/queries'
 
@@ -11,8 +12,7 @@ export const useAiStatus = () => useQuery({ queryKey: STATUS, queryFn: () => api
 export const useOwnsAi = () => { const me = useMe(); return !me || me.role === 'owner' }
 /** Whoever may not use AI sees none of it. */
 export const useMayAsk = () => useMe()?.rights.ai !== false
-/** With a team: why no AI works for whoever looks, although it may work for others. */
-export function useWhyOff() { const me = useMe(); return useQuery({ queryKey: STATUS, queryFn: () => api.get<AiStatus>('/ai/status'), enabled: !!me && !me.alone }).data?.why ?? null }
+export function useWhyOff() { const me = useMe(), online = useOnline(); return useQuery({ queryKey: STATUS, queryFn: () => api.get<AiStatus>('/ai/status'), enabled: !!me && (!me.alone || online) }).data?.why ?? null }
 /** Whether any AI works for whoever looks, whichever it is. Undefined while loading. */
 export const useAiConnected = () => useConnections().data?.ai.connected
 export const useTools = () => useQuery({ queryKey: ['ai', 'tools'], queryFn: () => api.get<ToolInfo[]>('/ai/tools') })
@@ -41,7 +41,7 @@ export function usePractice(contact: ContactView | undefined, channel: 'sms' | '
 }
 
 /** What is asked. `context` is the screen it is about, `replaces` the question it takes the place of. */
-export type ChatQuestion = { threadId: string | null; message: string; context?: { path: string }; model?: ModelChoice; fileIds?: string[]; replaces?: string }
+export type ChatQuestion = { threadId: string | null; message: string; context?: { path: string }; model?: ModelChoice; effort?: AiEffort; speed?: AiSpeed; fileIds?: string[]; replaces?: string }
 type ChatEvents = { onStart: (ids: { runId: string; threadId: string }) => void; onText: (delta: string) => void; onStep: (step: AiStep) => void; /** AI takes the owner to a screen. */ onOpen?: (path: string) => void }
 /** Asks one question and reads the answer as it is written. */
 export async function streamChat(input: ChatQuestion, on: ChatEvents): Promise<AiRunView> {

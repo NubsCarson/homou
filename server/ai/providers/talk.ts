@@ -1,4 +1,4 @@
-import type { CompanyKey } from '../../../shared/models.ts'
+import type { AiEffort, AiSpeed, CompanyKey } from '../../../shared/models.ts'
 import type { ModelFile, ModelRequest } from '../models.ts'
 import type { Shape, Tool } from './schema.ts'
 import type { Json } from './wire.ts'
@@ -34,6 +34,7 @@ export type Setup = {
   tools: Tool[]
   shape: Shape | null
   effort: ModelRequest['effort'] | null
+  speed?: AiSpeed
   send: (path: string, body: Json) => AsyncGenerator<Json>
   onText?: (delta: string) => void
 }
@@ -65,8 +66,16 @@ export const dataUrl = (f: ModelFile) => `data:${f.mime};base64,${f.data}`
 export const readArgs = (text: unknown): unknown => { if (typeof text !== 'string') return text ?? {}; if (!text.trim()) return {}; try { return JSON.parse(text) } catch { return undefined } }
 /** Only some of them have a place to say that something went wrong. */
 export const outcome = (r: { text: string; failed?: boolean }) => (r.failed ? `This did not work: ${r.text}` : r.text) || 'Done'
+const EFFORT_ORDER: Record<AiEffort, (string | boolean)[]> = {
+  off: ['none', false],
+  minimal: ['minimal', 'low', 'none', false],
+  low: ['low', 'minimal', 'none', false],
+  medium: ['medium', 'low', true, 'high'],
+  high: ['high', 'max', 'xhigh', true, 'medium'],
+  xhigh: ['xhigh', 'max', 'high', true, 'medium'],
+}
 /** The closest thing the model knows to thinking little, or more. */
 export function effortOf({ model, effort }: Setup): string | boolean | undefined {
   if (!effort || !model.efforts?.length) return undefined
-  return (effort === 'low' ? ['low', 'minimal', 'none', false] : ['medium', 'high', true]).find(e => model.efforts!.includes(e))
+  return EFFORT_ORDER[effort].find(e => model.efforts!.includes(e))
 }

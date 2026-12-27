@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 import type { AiRunView } from '../../shared/ai.ts'
+import { AI_EFFORTS, AI_SPEEDS } from '../../shared/models.ts'
 import type { AiRun, WorkflowGraph } from '../../shared/types.ts'
 import { agentInput, agentReport, agentView, catchUp, deleteAgent, draftAgent, getAgent, listAgents, listRuns, markHandled, saveAgent, startAgent, templates } from '../ai/agents.ts'
 import { approvalView, approve, deny, editApproval, listApprovals, pendingCount } from '../ai/approvals.ts'
@@ -12,6 +13,7 @@ import { modelChoice } from '../ai/companies.ts'
 import { draftReply, getBrief, morningText, rewrite, runAction, suggestUpdates, writeBrief } from '../ai/helpers.ts'
 import { stopLive, stopRun } from '../ai/loop.ts'
 import { lookAt } from '../ai/screen.ts'
+import { MAX_AUDIO_BYTES, speakAudio, transcribeAudio } from '../ai/transcribe.ts'
 import { toolInfo } from '../ai/all-tools.ts'
 import { draftWorkflow } from '../ai/workflow-draft.ts'
 import { agents, aiRuns, db, files as fileRows } from '../db/index.ts'
@@ -87,7 +89,7 @@ aiRoutes.get('/screen', c => { const { label, ideas = [] } = lookAt(c.req.query(
 aiRoutes.post('/chat', async c => {
   const input = await body(c, z.object({
     threadId: id.nullish(), message: z.string().max(60_000), context: z.object({ path: z.string().max(4000) }).partial().optional(),
-    model: modelChoice.optional(), fileIds: z.array(id).max(20).optional(), replaces: id.nullish(),
+    model: modelChoice.optional(), effort: z.enum(AI_EFFORTS).optional(), speed: z.enum(AI_SPEEDS).optional(), fileIds: z.array(id).max(20).optional(), replaces: id.nullish(),
   }))
   const events: { event: string; data: string }[] = []
   let wake = () => {}
@@ -108,6 +110,27 @@ aiRoutes.post('/chat', async c => {
       else await new Promise<void>(resolve => { wake = resolve; setTimeout(resolve, 15_000) })
     }
   })
+})
+
+aiRoutes.post('/transcribe', async c => {
+  if (Number(c.req.header('content-length') ?? 0) > MAX_AUDIO_BYTES + 65_536) throw new AppError('That recording is too long. Keep voice notes under 25 MB.', { status: 413, code: 'too_big' })
+  const type = c.req.header('content-type') ?? ''
+  if (/^multipart\/form-data\b/i.test(type)) {
+    const form = await c.req.formData().catch(() => { throw new AppError('Could not read the audio upload', { status: 400, code: 'invalid' }) })
+    const file = form.get('file')
+    if (!(file instanceof Blob)) throw new AppError('No audio was sent', { status: 400, code: 'invalid' })
+    const lang = form.get('language')
+    return c.json(await transcribeAudio({ audio: new Uint8Array(await file.arrayBuffer()), mime: file.type || 'audio/webm', filename: file instanceof File ? file.name : undefined, language: typeof lang === 'string' ? lang : undefined }))
+  }
+  const bytes = new Uint8Array(await c.req.arrayBuffer())
+  return c.json(await transcribeAudio({ audio: bytes, mime: type || 'audio/webm', filename: c.req.query('name'), language: c.req.query('lang') ?? c.req.query('language') }))
+})
+aiRoutes.post('/speak', async c => {
+  const { text, voice } = await body(c, z.object({ text: z.string().trim().min(1).max(4000), voice: z.string().max(64).optional() }))
+  const { audio, mime, provider } = await speakAudio(text, voice)
+  c.header('Content-Type', mime)
+  c.header('X-Voice-Provider', provider)
+  return c.body(audio)
 })
 
 // ---- Helpers ----

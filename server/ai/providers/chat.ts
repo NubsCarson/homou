@@ -16,7 +16,7 @@ function dialect(s: Setup): Json {
       ...(s.parts.some(p => 'pdf' in p) && { plugins: [{ id: 'file-parser', pdf: { engine: 'native' } }] }),
     }
     // Groq puts what the model thinks into the answer unless it is told not to. OpenAI's open models keep it apart by themselves, and refuse to be told.
-    case 'groq': return { ...(!s.shape && { stream_options: { include_usage: true } }), ...(effort && { reasoning_effort: effort }), ...(s.effort && !/gpt-oss/.test(s.model.id) && { reasoning_format: 'parsed' }) }
+    case 'groq': return { ...(!s.shape && { stream_options: { include_usage: true } }), ...(effort && { reasoning_effort: effort }), ...(s.effort && s.effort !== 'off' && !/gpt-oss/.test(s.model.id) && { reasoning_format: 'parsed' }) }
     case 'perplexity': return { stream_options: { include_usage: true }, ...(effort && { reasoning_effort: effort }) }
     default: return effort ? { reasoning_effort: effort } : {}
   }

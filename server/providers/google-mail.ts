@@ -18,7 +18,7 @@ import { findWorkflow, getRun } from '../workflows/runs.ts'
 import { nextOpening } from '../workflows/time.ts'
 import { accountIds, call, currentAccount, GoogleError, inAccount, isConnected, MAIN, patchState, state, timing, urls } from './google-auth.ts'
 import { inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
-import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
+import { BOUNCE_REASONS, BOUNCE_SUBJECT, DAEMON, decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
 
 const DAY = 86_400_000
 const HISTORY_DAYS = 90
@@ -102,16 +102,6 @@ const related = (messageIds: string[], threadId: string, after = 0) => withDelet
 )).orderBy(desc(messages.createdAt)).all())
 const lastRow = () => db.get<{ n: number | null }>(sql`select max(rowid) n from ${messages}`)?.n ?? 0
 
-/** What the other side said, whether another try could work, in the order they are looked for. */
-const BOUNCE_REASONS: [pattern: RegExp, reason: string, hard: boolean][] = [
-  [/\b5\.1\.[0136]\b|does ?n.t exist|does not exist|address not found|no such (user|recipient|mailbox)|user unknown|unknown (user|recipient)|invalid (recipient|mailbox)|couldn.t be found|recipient (address )?rejected: (access|user|undeliverable)/i, 'That email address does not exist.', true],
-  [/\b5\.(1\.2|4\.4)\b|domain (name )?(not found|does ?n.t exist)|host (or domain name )?not found|no mx/i, 'Nothing takes email at that domain.', true],
-  [/\b[45]\.2\.2\b|mailbox (is )?full|over ?quota|quota exceeded|out of storage/i, 'Their mailbox is full.', false],
-  [/\b5\.7\.|blocked|spam|policy|refused|rejected/i, 'Their mail server refused it.', false],
-  [/\b4\.\d+\.\d+/, 'Their mail server did not take it.', false],
-]
-const DAEMON = /^(mailer-daemon|postmaster)@/
-const BOUNCE_SUBJECT = /^\s*(undeliver(ed|able)|delivery status notification \(failure\)|mail delivery (failed|failure|subsystem)|delivery (failed|failure|has failed)|returned mail|failure notice|message not delivered|unzustellbar|non remis|no se (pudo|puede) entregar|mancata consegna|onbestelbaar|não entregue)/i
 /** Handles "delivery failed" notices, also ones that come hours later or from another mail server. Returns false when this is an ordinary email. */
 async function handleBounce(mail: Mail, history: boolean) {
   const { payload } = mail, at = Number(mail.internalDate), told = people(payload, 'X-Failed-Recipients')

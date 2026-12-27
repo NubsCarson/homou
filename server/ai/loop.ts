@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { and, eq, gte, inArray, notInArray, sql, type SQL } from 'drizzle-orm'
-import type { ModelChoice } from '../../shared/models.ts'
+import type { AiEffort, AiSpeed, ModelChoice } from '../../shared/models.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import type { AgentToolSetting, AiRun, AiStep } from '../../shared/types.ts'
 import { sells } from '../../shared/widget.ts'
@@ -63,6 +63,8 @@ export type Session = {
   fileIds?: string[]
   /** Which one it started with, so it carries on with the same after a yes. */
   model: ModelChoice
+  effort?: AiEffort
+  speed?: AiSpeed
   maxSteps: number
   /** Ask AI only: what the chat is about. It starts with the tools for that, and can ask for the rest. */
   topics?: string[]
@@ -259,7 +261,7 @@ async function work(s: Session, on: Live, more: string): Promise<AiRun> {
   }
   try {
     const reply = await callModel({
-      system: all.some(takesFilters) ? `${s.system}\n\n${FILTERS}${alone() ? '' : `\n${WHOSE}`}` : s.system, prompt: s.prompt + more, files: modelFiles(s.fileIds ?? []), effort: !s.agentId && isBest(s.model) ? 'medium' : 'low', model: s.model, who: payer(s), maxTurns: s.maxSteps + 1 + (s.agentId ? ROUND_OFF : 0), signal: stop.signal, timeoutMs: 10 * 60_000, urgent: !s.agentId, onUsage: u => addUsage(s.runId, u),
+      system: all.some(takesFilters) ? `${s.system}\n\n${FILTERS}${alone() ? '' : `\n${WHOSE}`}` : s.system, prompt: s.prompt + more, files: modelFiles(s.fileIds ?? []), effort: s.effort ?? (!s.agentId && isBest(s.model) ? 'medium' : 'low'), speed: s.speed, model: s.model, who: payer(s), maxTurns: s.maxSteps + 1 + (s.agentId ? ROUND_OFF : 0), signal: stop.signal, timeoutMs: 10 * 60_000, urgent: !s.agentId, onUsage: u => addUsage(s.runId, u),
       check: () => { assertStill(s); assertReady({ background: !!s.agentId && !s.byHand, model: s.model, who: payer(s) }); const agent = agentOf(s); if (agent) assertWithinCap(agent) },
       onText: delta => { streamed += delta; on.onText?.(delta) },
       tools: [
