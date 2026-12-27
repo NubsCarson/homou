@@ -25,6 +25,16 @@ export const isCompany = (key: unknown): key is CompanyKey => COMPANIES.includes
 /** What a chat, an agent or a step can be told to use without naming a model. smart: the default. fast: the one for quick jobs. best: the strongest one of the company the default is from. */
 export type ModelTier = 'fast' | 'smart' | 'best'
 export const TIERS: readonly ModelTier[] = ['fast', 'smart', 'best']
+/** How hard a model thinks before answering. */
+export const AI_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
+export type AiEffort = (typeof AI_EFFORTS)[number]
+export const isAiEffort = (v: unknown): v is AiEffort => AI_EFFORTS.includes(v as AiEffort)
+/** Whether to pay extra for priority/fast token generation where supported. */
+export const AI_SPEEDS = ['standard', 'fast'] as const
+export type AiSpeed = (typeof AI_SPEEDS)[number]
+export const isAiSpeed = (v: unknown): v is AiSpeed => AI_SPEEDS.includes(v as AiSpeed)
+export const EFFORT_LABELS: Record<AiEffort, string> = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Max' }
+export const SPEED_LABELS: Record<AiSpeed, string> = { standard: 'Standard', fast: 'Fast' }
 /** The company, a slash, and the name the company itself uses: "claude/claude-sonnet-5-6", "openrouter/mistralai/some-model". */
 export type ModelId = `${CompanyKey}/${string}`
 /** What is saved on a chat, an agent and a step. What was saved before there was a choice of companies is a tier, and still means the same. */
@@ -63,6 +73,10 @@ export type Model = {
   context: number | null
   /** The company takes it away on this day, "YYYY-MM-DD". */
   endsOn?: string | null
+  /** Reasoning effort levels this model supports, if any. */
+  efforts?: (string | boolean)[]
+  /** Whether this model supports fast/priority mode. */
+  fast?: boolean
 }
 
 /** Why a company does not answer right now. */
@@ -104,6 +118,9 @@ export type ModelsView = {
   uses: Record<ModelTier, ModelId | null>
   /** What you picked yourself. Null: it goes by itself. */
   chosen: { smart: ModelId | null; fast: ModelId | null }
+  /** Default thinking effort and speed for chats. */
+  effort?: AiEffort
+  speed?: AiSpeed
 }
 export type ConnectInput = { mode: 'signin' } | { mode: 'key'; key: string } | { mode: 'local'; address?: string }
 /** `data` of an error that comes from calling a model (codes not_connected, ai_limit, ai_busy, offline, ai_timeout, ai_failed, ai_refused, model_gone, model_closed, too_big). With nothing connected at all it is the word 'claude', which stands for any AI. */

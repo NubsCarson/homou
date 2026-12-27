@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { AiStatus } from '@shared/ai'
-import { COMPANIES, COMPANY } from '@shared/models'
+import { AI_EFFORTS, AI_SPEEDS, COMPANIES, COMPANY, EFFORT_LABELS, SPEED_LABELS, type AiEffort, type AiSpeed } from '@shared/models'
 import { FieldInput } from '@/components/app/field-input'
 import { PersonAvatar, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
@@ -35,6 +35,18 @@ export function AiSettings() {
 {(now.gone || now.state?.problem) && <div role="alert" className="col-span-full flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md bg-destructive/10 px-3 py-2.5"><p className="min-w-48 flex-1 text-pretty">{now.gone ? `${now.name} is not offered any more, so everything that uses your default has stopped. Choose another model.` : now.state!.problem!.message}</p><UseInstead code={now.gone ? 'model_gone' : 'ai_limit'} data={{ company: now.company, model: now.id }} /></div>}
         <Choice label="Default model" hint="For chats, agents, writing, dashboards and automations, unless you choose another one there."><DefaultPicker tier="smart" aria-label="Default model" onPick={smart => void choose({ smart })} /></Choice>
         <Choice label="For quick jobs" hint="For small things that happen often, such as briefs, chat names and reading what people answered. A cheap one is good enough."><DefaultPicker tier="fast" aria-label="Model for quick jobs" onPick={fast => void choose({ fast })} /></Choice>
+        <Choice label="Default thinking" hint="How much time models spend thinking before answering in Ask AI. You can change it per chat too.">
+          <Select value={view.effort ?? 'low'} onValueChange={v => void choose({ effort: v as AiEffort })}>
+            <SelectTrigger aria-label="Default thinking"><SelectValue /></SelectTrigger>
+            <SelectContent align="end">{AI_EFFORTS.map(e => <SelectItem key={e} value={e}>{EFFORT_LABELS[e]}</SelectItem>)}</SelectContent>
+          </Select>
+        </Choice>
+        <Choice label="Response speed" hint="Fast uses priority capacity on supported OpenAI and Claude API key models. Higher provider cost may apply.">
+          <Select value={view.speed ?? 'standard'} onValueChange={v => void choose({ speed: v as AiSpeed })}>
+            <SelectTrigger aria-label="Response speed"><SelectValue /></SelectTrigger>
+            <SelectContent align="end">{AI_SPEEDS.map(s => <SelectItem key={s} value={s}>{SPEED_LABELS[s]}</SelectItem>)}</SelectContent>
+          </Select>
+        </Choice>
         <p className="col-span-full text-[13px] text-pretty text-muted-foreground">Connected: {connected(view).map(c => COMPANY[c.key].name).join(', ')}. <Link to={CONNECT_AI} className="font-medium text-foreground underline-offset-4 hover:underline">{connected(view).length < COMPANIES.length ? 'Connect another AI' : 'Change them'}</Link></p>
         {ai.people.length > 0 && !connected(view).some(c => c.mode !== 'signin') && <p className="col-span-full rounded-md bg-muted px-3 py-2.5 text-[13px] text-pretty">Your teammates have no AI yet. Your own plan may only work for you, so what they ask and make needs an API key, of any AI company. <Link to={CONNECT_AI} className="font-medium underline-offset-4 hover:underline">Add an API key</Link></p>}
       </section>

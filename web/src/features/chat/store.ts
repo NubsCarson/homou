@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useSyncExternalStore } from 'react'
 import type { AiRunView } from '@shared/ai'
-import { isTier, ranOn, type ModelChoice, type ModelsView } from '@shared/models'
+import { isTier, ranOn, type AiEffort, type AiSpeed, type ModelChoice, type ModelsView } from '@shared/models'
 import type { AiStep, FileRow } from '@shared/types'
 import { streamChat } from '@/features/ai/data'
 import { asProblem, type AiProblem } from '@/features/ai/notice'
@@ -55,7 +55,7 @@ export function setDraft(threadId: string | null, change: Partial<Draft> | ((d: 
 
 // ---- Which model answers ----
 
-const picks = new Map<string, ModelChoice>()
+const picks = new Map<string, ModelChoice>(), effortPicks = new Map<string, AiEffort>(), speedPicks = new Map<string, AiSpeed>()
 /** What you picked in this chat, else what answered last. A new chat starts with what you picked last, until you change the default. One that is not there any more gives way to the default. */
 function modelOf(threadId: string | null, runs: AiRunView[] | undefined, view: ModelsView | undefined, usual: ModelChoice): ModelChoice {
   const ran = ranOn(runs?.findLast(r => r.model)?.model)
@@ -67,6 +67,14 @@ export function useChatModel(threadId: string | null): [ModelChoice, (choice: Mo
   const [usual, setUsual] = usePref<ModelChoice>(CHAT_PREF, 'smart'), { data: view } = useModels(), { data: runs } = useThread(threadId)
   use(() => threadId && picks.get(threadId))
   return [modelOf(threadId, runs, view, usual), choice => { if (threadId) { picks.set(threadId, choice); tell() } setUsual(choice) }]
+}
+export function useChatEffort(threadId: string | null): [AiEffort, (effort: AiEffort) => void] {
+  const { data: view } = useModels(), picked = use(() => effortPicks.get(draftKey(threadId)))
+  return [picked ?? view?.effort ?? 'low', effort => { effortPicks.set(draftKey(threadId), effort); tell() }]
+}
+export function useChatSpeed(threadId: string | null): [AiSpeed, (speed: AiSpeed) => void] {
+  const { data: view } = useModels(), picked = use(() => speedPicks.get(draftKey(threadId)))
+  return [picked ?? view?.speed ?? 'standard', speed => { speedPicks.set(draftKey(threadId), speed); tell() }]
 }
 /** The same for a question that is asked from somewhere else, as far as it is known by then. */
 export const chatModel = (threadId: string | null) => modelOf(threadId, queryClient.getQueryData(threadQuery(threadId ?? '')), queryClient.getQueryData(MODELS_KEY), (queryClient.getQueryData<Record<string, ModelChoice>>(['prefs'])?.[CHAT_PREF]) ?? 'smart')
@@ -83,17 +91,19 @@ export const readyThread = (id: string) => queryClient.prefetchQuery(thread(id))
 const change = (threadId: string, key: string, patch: (l: Live) => Live) => { const l = live.get(threadId); if (l?.key === key) { live.set(threadId, patch(l)); tell() } }
 const busy = (threadId: string) => { const l = live.get(threadId); return (!!l && !l.problem) || !!queryClient.getQueryData<AiRunView[]>(threadQuery(threadId))?.some(r => r.status === 'running') }
 
-export type Question = { text: string; files?: ChatFile[]; path?: string; model: ModelChoice; replaces?: string }
+export type Question = { text: string; files?: ChatFile[]; path?: string; model: ModelChoice; effort?: AiEffort; speed?: AiSpeed; replaces?: string }
 /** Asks in this chat, or in a new one without `threadId`. Returns the chat it is in, or null when that one is still busy. */
-export function ask(threadId: string | null, { text, files = [], path, model, replaces }: Question): string | null {
+export function ask(threadId: string | null, { text, files = [], path, model, effort, speed, replaces }: Question): string | null {
   const id = threadId ?? crypto.randomUUID(), key = crypto.randomUUID()
   if (threadId && busy(threadId)) return null
   live.set(id, { key, prompt: text, files, replaces, steps: [], text: '' })
   picks.set(id, model)
+  if (effort) effortPicks.set(id, effort)
+  if (speed) speedPicks.set(id, speed)
   tell()
   void (async () => {
     try {
-      const run = await streamChat({ threadId: id, message: text, model, replaces, fileIds: files.map(f => f.id), ...(path ? { context: { path } } : {}) }, {
+      const run = await streamChat({ threadId: id, message: text, model, effort, speed, replaces, fileIds: files.map(f => f.id), ...(path ? { context: { path } } : {}) }, {
         onStart: ({ runId }) => { keys.set(runId, key); change(id, key, l => ({ ...l, runId })) },
         onText: delta => change(id, key, l => ({ ...l, text: l.text + delta })),
         // Words said before a step come back as a step of their own.

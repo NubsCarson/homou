@@ -104,7 +104,7 @@ const RESPONSES: Kind = {
   path: '/responses',
   read(company, b, plan) {
     // On a ChatGPT plan it takes less, and tools only in a group.
-    only(company, b, ['model', 'instructions', 'input', 'store', 'stream', 'include', 'prompt_cache_key', ...(plan ? [] : ['max_output_tokens']), 'reasoning', 'tools', 'text'])
+    only(company, b, ['model', 'instructions', 'input', 'store', 'stream', 'include', 'prompt_cache_key', ...(plan ? [] : ['max_output_tokens', ...(company === 'openai' ? ['service_tier'] : [])]), 'reasoning', 'tools', 'text'])
     if (plan) need(!b.tools || (b.tools.length === 1 && b.tools[0].type === 'namespace' && b.tools[0].tools.length && b.input.every((i: Json) => !/^function_call/.test(i.type) || i.namespace === 'crm')), 'subscription_sharing_unsupported_capability')
     need(b.store === false && b.stream === true && Array.isArray(b.input), 'This stand-in is only asked without storing, and as a stream', company)
     need(b.include?.includes('reasoning.encrypted_content'), 'Without this the thinking cannot come back', company)

@@ -1,6 +1,6 @@
 import { TZDate } from '@date-fns/tz'
 import { format } from 'date-fns'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { INTEREST_LABELS, INTERESTS, POSITIVE, type Interest, type WorkflowPerson } from '../../shared/campaigns.ts'
 import type { Who } from '../../shared/team.ts'
@@ -12,6 +12,7 @@ import { activities, contacts, db, emailSends, messages, withDeleted, workflowPe
 import { changed, currentActor, emit, runAs, type CrmEvent } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { getSetting } from '../lib/settings.ts'
+import { isMinorMention, stripQuotedReply } from '../providers/mail-kind.ts'
 import { logActivity, notify, takeBack } from '../services/activity.ts'
 import { findContact, setDnd, updateContact } from '../services/contacts.ts'
 import { noteEvent } from '../services/email-log.ts'
@@ -24,26 +25,48 @@ import { isDeleted } from '../services/trash.ts'
 import { endRun } from './engine.ts'
 import { addNote, endPerson, resumeHoles, sameCompany } from './people.ts'
 import { DAY, PRACTICE_DAY } from './plan.ts'
-import { engine, findPerson, findWorkflow, getRun, getVersion, getWorkflow, setPerson } from './runs.ts'
+import { engine, findPerson, findWorkflow, getRun, getVersion, getWorkflow, GOING, setPerson } from './runs.ts'
 import { BOUNCES, BOUNCES_FROM, pauseWorkflow } from './store.ts'
 
 // ---- What an answer says, by simple rules ----
 
+const SIGNATURE = /^(?:--|—|_{3,}|\*{3,}|sent from|get outlook|(?:best(?: regards)?|regards|kind regards|warm regards|many thanks|thanks|thank you|cheers|sincerely)[,.!]?$)/i
+const GREETING = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i
+/** Non-quoted, non-signature lines of a reply (greetings kept out). */
+function bodyLines(text: string) {
+  const lines = stripQuotedReply(text).split(/\r?\n/).map(l => l.trim()).filter(l => l && !GREETING.test(l))
+  const end = lines.findIndex((l, i) => i > 0 && SIGNATURE.test(l))
+  return end < 0 ? lines : lines.slice(0, end)
+}
 /** The first things they wrote, without the greeting, the signature and anything below it. */
 function opener(text: string) {
-  const lines = text.replace(/[’‘]/g, "'").split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i.test(l))
-  const end = lines.findIndex((l, i) => i > 0 && /^(--|—|_{3,}|\*{3,}|sent from|get outlook|best|regards|kind regards|warm regards|thanks|thank you|cheers|sincerely|>)/i.test(l))
-  return (end < 0 ? lines : lines.slice(0, end)).slice(0, 4)
+  return bodyLines(text).slice(0, 6)
 }
-const STOP_ALONE = /^\W*(?:please |pls )?(?:stop|unsubscribe|remove|opt[ -]?out|take me off)(?:[ ,]+(?:me|us|it|this|now|please|pls|thanks|thank you|asap|immediately|emails?|from (?:the|your|this) (?:list|emails?|mailing list)))*\W*$/i
-const STOP_ASKED = /\b(?:(?:please|kindly) unsubscribe|unsubscribe (?:me|us)|remove (?:me|us|my (?:e-?mail|name|address|info))|take (?:me|us|my (?:e-?mail|name)) off|opt(?:ing)? (?:me |us )?out|stop (?:e-?mailing|mailing|sending|contacting|messaging|writing|spamming|bothering)|(?:do not|don't|dont|never) (?:e-?mail|contact|write|message|send|bother)(?: to)? (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|no more e-?mails|leave (?:me|us) alone)\b/i
-/** Whether a short answer asks to be left alone. A long one is for a person to read. */
+const STOP_ALONE = /^\W*(?:(?:please|pls|kindly|bitte|por favor|s'il vous pla[iî]t)\s+)?(?:stop|stopall|stopp|unsubscribe|remove|opt[ -]?out|optout|take me off|unlist|dnc|cease and desist|do not call|abmelden|abbestellen|austragen|d[eé]sabonner|me d[eé]sabonner|d[eé]sinscrire|me d[eé]sinscrire|arr[eê]ter|dar(?:me)? de baja|baja|desuscribir(?:me)?|cancelar suscripci[oó]n|no me escriban?|cancellami|disiscrivimi|rimuovimi|annulla iscrizione|descadastrar|me descadastrar|cancelar inscri[cç][aã]o|afmelden|uitschrijven|verwijder mij)(?:[ ,]+(?:me|us|it|this|now|please|pls|thanks|thank you|asap|immediately|emails?|from (?:the|your|this) (?:list|emails?|mailing list)))*\W*$/i
+const STOP_ASKED = /\b(?:(?:please|kindly) unsubscribe|unsubscribe (?:me|us)|remove (?:me|us|my (?:e-?mail|name|address|info|number))|take (?:me|us|my (?:e-?mail|name)|this e-?mail) off|opt(?:ing)? (?:me |us )?out|stop (?:e-?mailing|mailing|sending|contacting|messaging|writing|spamming|bothering|reaching out)|(?:do not|don't|dont|never) (?:e-?mail|contact|write|message|send|bother|reach out)(?: to)? (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|(?:do not|don't|dont) call\b|never e-?mail\b|cease and desist|wrong e-?mail,? (?:please )?remove|no more (?:e-?mails|messages)|leave (?:me|us) alone|\bunlist\b|\bdnc\b|dar(?:me)? de baja|no me escriban?|cancelar suscripci[oó]n|desuscribirme|me d[eé]sabonner|me d[eé]sinscrire|ne plus m'[eé]crire|ne m'envoyez plus|bitte abmelden|nicht mehr (?:kontaktieren|schreiben)|keine (?:e-?mails|nachrichten) mehr|cancellami|disiscrivimi|non (?:scrivermi|contattarmi) pi[uù]|cancelar inscri[cç][aã]o|me descadastrar|n[aã]o me envie mais|afmelden|uitschrijven|geen e-?mails meer)\b/i
+const EXPLICIT_DIRECT_STOP = /\b(?:unsubscribe|stop (?:e-?mailing|contacting|messaging)|(?:do not|don't|dont|never) (?:e-?mail|contact) (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|cease and desist|dar(?:me)? de baja|bitte abmelden|me d[eé]sinscrire|me d[eé]sabonner|cancellami|afmelden)\b/i
+
+export { isMinorMention as isMinorReply, stripQuotedReply }
+/** Whether a reply asks to be left alone (strips quoted history, handles long replies, multilingual opt-outs, and minor-age disclosures). */
 export function asksToStop(text: string) {
-  const lines = opener(text), head = lines.join(' ')
-  if (!head || head.split(/\s+/).length > 45) return false
-  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head)
+  if (isMinorMention(text)) return true
+  const lines = bodyLines(text), body = lines.join(' ')
+  if (!body) return false
+  return lines.some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(body.slice(0, 4000))
+}
+const isExplicitStop = (text: string) => {
+  const lines = bodyLines(text), body = lines.join(' ')
+  return !!body && (lines.some(l => STOP_ALONE.test(l)) || EXPLICIT_DIRECT_STOP.test(body.slice(0, 4000)))
+}
+export function stopAllForContact(contactId: string, reason: string) {
+  const active = db.select().from(workflowRuns).where(and(eq(workflowRuns.contactId, contactId), inArray(workflowRuns.status, [...GOING]))).all()
+  for (const run of active) endRun(run, 'stopped', reason)
+  for (const p of db.select().from(workflowPeople).where(eq(workflowPeople.contactId, contactId)).all()) {
+    if (!p.leftOut) endPerson(p, 'stopped', reason)
+  }
 }
 engine.asksToStop = asksToStop
+engine.stopAllForContact = stopAllForContact
 const RULES: [Interest, RegExp, sure?: boolean][] = [
   ['wrong_person', /\b(wrong (person|contact|guy)|not the (right|best|correct) (person|contact)|no longer (with|at|works?|working)|(has|have) left the (company|firm|team|business)|doesn't work here|(you should|please|try to) (contact|reach out to|speak (to|with)|talk to|e-?mail) (?!me\b|us\b)|i('ve| have) (forwarded|passed) (this|your|it)|cc'?ing)/i],
   ['later', /\b(not (right )?now|not at (this|the) (time|moment)|maybe (later|next)|(next|early|later|end of|after the) (year|quarter|month|spring|summer|fall|autumn|winter|q[1-4]|new year|holidays)|in (a few|\d+|two|three|six|several|a couple of) (weeks|months)|(check|circle|come|touch|follow|reach) (back|base|up|out)( again)? (in|next|after|later)|too busy (right )?now|bad timing)\b/i],
@@ -209,9 +232,18 @@ async function replied(e: CrmEvent) {
   const { sendId, workflowId, automatic } = e.data as Sent & { automatic: boolean }
   const contact = findContact(e.contactId), reply = db.select().from(messages).where(eq(messages.id, e.messageId ?? '')).get(), w = workflowId ? findWorkflow(workflowId) : undefined, p = findPerson(workflowId ?? '', contact?.id), sending = w?.settings.sending
   if (!contact || !reply) return
+  if (!automatic && isMinorMention(reply.body)) {
+    if (!contact.dnd.all) setDnd(contact.id, { all: true }, 'Possible minor — paused all outreach')
+    const address = addressOf(sendId, contact)
+    if (address) try { block([address], 'unsubscribed') } catch { /* ignore non-email */ }
+    stopAllForContact(contact.id, 'Possible minor — paused all outreach')
+    if (p) setInterest(p, 'not_interested', reply.id)
+    notify('Possible minor — paused all outreach', { body: `${contact.name} may be a minor. Do not disturb is on for all channels and active automations were stopped.`, link: `/conversations/${reply.conversationId}`, group: 'messages', who: contact.name, kind: 'message', about: contact.id, to: theirs(contact, reply) })
+    return
+  }
   const leave = () => leaves(e, reply)
-  // What you write by hand is between you and them, unless it went to many at once: that one says to answer "stop".
-  if (!workflowId) return !automatic && asksToStop(reply.body) && saysHowToStop({ workflowId, messageId: sendId }) ? leave() : undefined
+  // What you write by hand is between you and them, unless it went to many at once or they explicitly asked to stop/unsubscribe.
+  if (!workflowId) return !automatic && asksToStop(reply.body) && (saysHowToStop({ workflowId, messageId: sendId }) || isExplicitStop(reply.body)) ? leave() : undefined
   if (automatic) return w && p && sending ? away(w, p, contact, reply, sendId) : undefined
 
   if (w && p) {

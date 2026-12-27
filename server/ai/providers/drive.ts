@@ -68,7 +68,7 @@ export const viaCompany = (model: Spec, access: () => Promise<Access>): Driver =
   const begin = (): Talk => {
     const basic = simple.has(key), told = shape && (basic || model.shape === 'json' || model.shape === 'words')
     const setup: Setup = {
-      model, parts, tools, effort: basic ? null : req.effort ?? 'low', system: told ? `${req.system}\n\n${inWords(shape)}` : req.system, shape: shape && !basic && model.shape !== 'words' ? shape : null,
+      model, parts, tools, effort: basic ? null : req.effort ?? 'low', speed: basic ? undefined : req.speed, system: told ? `${req.system}\n\n${inWords(shape)}` : req.system, shape: shape && !basic && model.shape !== 'words' ? shape : null,
       onText: delta => { heard += delta.length; say(delta) },
       async *send(path, body) {
         asked = JSON.stringify(body, (k, v) => (['image_url', 'file_data', 'data', 'images'].includes(k) ? undefined : v)).length

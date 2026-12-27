@@ -8,12 +8,15 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useAiConnected } from '@/features/ai/data'
 import { AiNotice, NOT_CONNECTED } from '@/features/ai/notice'
 import { answeredBy, brokenAt, useModels } from '@/features/models/data'
+import { useOnline } from '@/features/needs/sleep'
 import { dateTime } from '@/lib/format'
+import { usePref } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { addFiles } from './add-files'
 import { Composer } from './composer'
-import { ask, draftOf, keyOf, setDraft, stop, useChatModel, useLive, useScreenInfo, useThread } from './store'
+import { ask, draftOf, keyOf, setDraft, stop, useChatEffort, useChatModel, useChatSpeed, useLive, useScreenInfo, useThread } from './store'
 import { Answer, Question } from './turn'
+import { speakText, stopSpeaking } from './voice'
 
 type Props = {
   threadId: string | null
@@ -29,14 +32,15 @@ type Props = {
 }
 /** A whole chat, the same on its own page and in the panel beside your work. */
 export function Conversation({ threadId, onThread, path, onNavigate, page, start }: Props) {
-  const connected = useAiConnected(), [model] = useChatModel(threadId), { data: view } = useModels()
+  const connected = useAiConnected(), [model] = useChatModel(threadId), [effort] = useChatEffort(threadId), [speed] = useChatSpeed(threadId), { data: view } = useModels(), online = useOnline()
+  const [autoSpeak, setAutoSpeak] = usePref('ai_voice_replies', false)
   const { data: saved, error, refetch } = useThread(threadId), live = useLive(threadId)
   // Taken out for this screen only. The next one goes along again.
   const [without, setWithout] = useState<string | null>(null)
   const seen = path && without !== path ? path : null
   const { data: info } = useScreenInfo(path ?? '/chat')
   const [editing, setEditing] = useState<string | null>(null)
-  const box = useRef<HTMLTextAreaElement>(null)
+  const box = useRef<HTMLTextAreaElement>(null), spokenRef = useRef<string | null>(null), wasLiveRef = useRef<string | null>(null)
   // While a question is being sent it is here twice, and the one it takes the place of is on its way out.
   const runs = (saved ?? []).filter(r => r.id !== live?.runId && r.id !== live?.replaces && !(live && !live.runId && !live.problem && r.status === 'running'))
   const running = live ? (live.problem ? undefined : live.runId ?? 'starting') : runs.find(r => r.status === 'running')?.id
@@ -44,10 +48,11 @@ export function Conversation({ threadId, onThread, path, onNavigate, page, start
   const ideas = (info?.ideas ?? []).slice(0, page ? 4 : 3)
 
   const send = useCallback((text: string, more: { files?: NonNullable<Parameters<typeof ask>[1]['files']>; replaces?: string; model?: ModelChoice } = {}) => {
-    const id = ask(threadId, { text, model, path: seen ?? undefined, ...more })
+    stopSpeaking()
+    const id = ask(threadId, { text, model, effort, speed, path: seen ?? undefined, ...more })
     if (id && id !== threadId) onThread(id)
     return !!id
-  }, [threadId, model, seen, onThread])
+  }, [threadId, model, effort, speed, seen, onThread])
   const pick = (text: string) => { if (!send(text)) setDraft(threadId, { text }) }
   const sendDraft = () => {
     if (running) return
@@ -63,6 +68,17 @@ export function Conversation({ threadId, onThread, path, onNavigate, page, start
   const retry = useCallback(() => repeat.current(), []), retryWith = useCallback((model: ModelChoice) => repeat.current(model), [])
 
   useEffect(() => { setEditing(null); if (matchMedia('(pointer: fine)').matches) box.current?.focus({ preventScroll: true }) }, [threadId])
+
+  // Speak newly finished replies when spoken replies are switched on.
+  useEffect(() => {
+    if (live?.runId) wasLiveRef.current = live.runId
+    const finished = !live && last && last.id === wasLiveRef.current && last.status !== 'running' && last.output
+    if (autoSpeak && finished && spokenRef.current !== last.id) {
+      spokenRef.current = last.id
+      void speakText(last.output!, { online })
+    }
+  }, [autoSpeak, live, last, online])
+  useEffect(() => () => stopSpeaking(), [])
 
   // The panel remembers a chat that was deleted since. It just starts a new one.
   useEffect(() => { if (gone && !page) onThread(null) }, [gone, page, onThread])
@@ -108,6 +124,7 @@ export function Conversation({ threadId, onThread, path, onNavigate, page, start
           <div className={column}>
             {connected === false ? <AiNotice problem={NOT_CONNECTED} use="ask questions and hand over work" className="rounded-lg border p-3" />
               : <Composer ref={box} threadId={threadId} running={running} onSend={sendDraft} onStop={() => { if (running && running !== 'starting') stop(running) }} onEditLast={turns.length && !running ? () => setEditing(turns.at(-1)!.key) : undefined}
+                autoSpeak={autoSpeak} onAutoSpeak={setAutoSpeak}
                 about={path ? (seen ? info?.label || undefined : null) : undefined} onAbout={on => setWithout(on ? null : path ?? null)} big={page && empty} placeholder={empty ? 'Ask anything, or say what needs doing' : 'Ask something else'} />}
           </div>
         </div>

@@ -1,4 +1,4 @@
-import { ChevronRight, Pencil, RotateCcw } from 'lucide-react'
+import { ChevronRight, Pencil, RotateCcw, Volume2, VolumeX } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import TextareaAutosize from 'react-textarea-autosize'
 import type { ModelId } from '@shared/models'
@@ -16,8 +16,10 @@ import { CopyButton, Markdown } from '@/features/ai/markdown'
 import { AiNotice, type AiProblem } from '@/features/ai/notice'
 import { allSkipped, groupText, Skipped, Step, stepIcon, type ToolStep } from '@/features/ai/steps'
 import { fileUrl, iconOf, kindOf } from '@/features/files/files'
+import { useOnline } from '@/features/needs/sleep'
 import { cn } from '@/lib/utils'
 import type { ChatFile } from './store'
+import { canSpeak, speakText, stopSpeaking } from './voice'
 
 type Go = (href: string) => boolean | void
 
@@ -130,6 +132,7 @@ export const Answer = memo(function Answer({ steps, text, working, live, problem
         {problem && (problem.code === 'stopped' ? <p className="text-[13px] text-muted-foreground">You stopped this.</p> : <AiNotice problem={problem} use="ask questions" onRetry={onRetry} onSwitch={last ? onSwitch : undefined} className="rounded-lg border p-3" />)}
         <MessageFooter className={cn('-mt-1.5 -ml-1.5 h-7 gap-0.5 px-0 transition-opacity', (working || !whole) && 'invisible', !last && 'opacity-0 group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100')}>
           <CopyButton text={whole} size="icon-xs" label="Copy answer" />
+          {canSpeak() && <SpeakButton text={whole} />}
           {last && <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Try again" title="Try again" onClick={onRetry}><RotateCcw /></Button>}
           {note && <span className="ml-1.5 truncate font-normal opacity-0 transition-opacity group-hover/message:opacity-100">{note}</span>}
         </MessageFooter>
@@ -137,6 +140,19 @@ export const Answer = memo(function Answer({ steps, text, working, live, problem
     </Message>
   )
 })
+function SpeakButton({ text }: { text: string }) {
+  const [playing, setPlaying] = useState(false), online = useOnline()
+  const toggle = () => {
+    if (playing) { stopSpeaking(); setPlaying(false); return }
+    setPlaying(true)
+    void speakText(text, { online, onEnd: () => setPlaying(false) })
+  }
+  return (
+    <Button type="button" variant="ghost" size="icon-xs" className={cn('text-muted-foreground', playing && 'text-brand')} aria-label={playing ? 'Stop reading aloud' : 'Read aloud'} title={playing ? 'Stop reading aloud' : 'Read aloud'} onClick={toggle}>
+      {playing ? <VolumeX /> : <Volume2 />}
+    </Button>
+  )
+}
 function Pending({ id, active }: { id: string; active: boolean }) {
   const { data } = useApproval(id)
   return data ? <ApprovalCard approval={data} active={active} /> : <Skeleton className="h-32 rounded-lg" />

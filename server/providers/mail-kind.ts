@@ -177,3 +177,98 @@ export function warmupCodes(subject: string, text: string, { name, address }: Pe
   for (const w of sure) if (PAIR.test(w) && `${name} ${address}`.toLowerCase().replace(/[ ._]/g, '-').includes(w)) sure.delete(w)
   return { sure: [...sure], maybe: [...new Set(at)].filter(w => !sure.has(w)) }
 }
+
+// ---- Quoted email history, bounces, and minor-age safety ----
+
+const QUOTE_HEADER = /^(?:On\s+.{5,220}?\bwrote:|Am\s+.{5,200}?\bschrieb\b.*:|Le\s+.{5,200}?\ba\s+écrit\s*:|El\s+.{5,200}?\bescribió\s*:|Il\s+.{5,200}?\bha\s+scritto\s*:|Op\s+.{5,200}?\bschreef\b.*:|Em\s+.{5,200}?\bescreveu\s*:|-{2,}\s*(?:Original Message|Forwarded message|Ursprüngliche Nachricht|Message d'origine|Mensaje original)\s*-{2,}|Begin forwarded message:|Sent from my (?:iPhone|iPad|Android).*$|_{10,})\s*$/i
+const OUTLOOK_FROM = /^(?:From|De|Von):\s+\S/i
+const OUTLOOK_NEXT = /^(?:Sent|Date|Enviado|Gesendet|Envoyé|To|Para|An|À|Subject|Asunto|Betreff|Objet):\s+\S/i
+
+/** Strips quoted email history (Gmail, Apple Mail, Outlook, forwarded blocks, and `>` lines) before analyzing a reply. */
+export function stripQuotedReply(text: string): string {
+  const normalized = text
+    .replace(/&gt;/gi, '>')
+    .replace(/&lt;/gi, '<')
+    .replace(/&nbsp;|\u00a0/gi, ' ')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&amp;/gi, '&')
+    .replace(/[’‘]/g, "'")
+  const rawLines = normalized.split(/\r?\n/)
+  let cut = rawLines.length
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].trim()
+    if (!line) continue
+    if (QUOTE_HEADER.test(line)) { cut = i; break }
+    // Wrapped "On Mon, Dec 21, 2026 ...\n<alice@example.com> wrote:"
+    if (/^On\s+.{4,160}$/i.test(line) && rawLines.slice(i + 1, i + 3).some(n => /\bwrote:\s*$/i.test(n.trim()))) { cut = i; break }
+    if (OUTLOOK_FROM.test(line) && rawLines.slice(i + 1, i + 4).some(n => OUTLOOK_NEXT.test(n.trim()))) { cut = i; break }
+  }
+  return rawLines.slice(0, cut).filter(l => !/^\s*>/.test(l)).join('\n').trim()
+}
+
+/** High-precision check for first-person minor disclosure or a parent/guardian saying this phone/email belongs to a minor. Ignores object ages ("10-year-old car") and adult inquiries about children ("16 y/o daughter"). */
+const MINOR_SELF = /\bi(?:'m| am)\s+(?:only\s+|just\s+)?(?:(?:a\s+)?(?:minor|underage|child|kid|teen(?:ager)?)|under\s+(?:the\s+age\s+of\s+)?(?:18|16|13|age)|not\s+(?:yet\s+)?18|in\s+(?:elementary|middle|high)\s+school|a\s+(?:elementary|middle|high)\s+school(?:er|\s+student)|(?:[1-9]|1[0-7])\s*(?:-\s*)?(?:years?[- ]old|yrs?[- ]old|y\/o|yo)\b|(?:[5-9]|1[0-7])(?:\s*[.,!?]|(?:\s+(?:and|so|please|pls|sorry|stop)\b)|$))/i
+const MINOR_AGE = /\b(?:my\s+age\s+is\s+(?:[1-9]|1[0-7])\b|i(?:'m| am)\s+(?:turning|about\s+to\s+turn)\s+(?:[5-9]|1[0-7])\b)/i
+const MINOR_CHANNEL = /\b(?:(?:[1-9]|1[0-7])\s*(?:-\s*)?(?:years?[- ]old|yrs?[- ]old|y\/o|yo)(?:\s+(?:son|daughter|kid|child|boy|girl|teen(?:ager)?|grandson|granddaughter))?|minor|underage|child|kid|teen(?:ager)?)(?:'s|s')\s+(?:phone|cell(?:\s*phone)?|mobile|number|line|email|e-mail|address|inbox|account|device)\b/i
+const MINOR_DIRECT = /\b(?:you(?:'re| are)|stop|don't|do\s+not|quit)\s+(?:texting|calling|emailing|e-mailing|messaging|contacting|reaching)\s+(?:a\s+|my\s+)?(?:minor|underage(?:\s+\w+)?|child|kid|(?:[1-9]|1[0-7])\s*(?:-\s*)?(?:years?[- ]old|yrs?[- ]old|y\/o|yo)(?:\s+(?:son|daughter|kid|child|boy|girl|teen(?:ager)?))?)\b/i
+const MINOR_BELONGS = /\bthis\s+(?:phone|cell(?:\s*phone)?|mobile|number|line|email|e-mail|address|account)\s+(?:belongs\s+to|is\s+for|is\s+used\s+by|is\s+owned\s+by)\s+(?:a\s+|my\s+)?(?:minor|underage(?:\s+\w+)?|child|kid|(?:[1-9]|1[0-7])\s*(?:-\s*)?(?:years?[- ]old|yrs?[- ]old|y\/o|yo))\b/i
+
+export function isMinorMention(text: string): boolean {
+  const clean = stripQuotedReply(text).replace(/\s+/g, ' ').trim()
+  if (!clean) return false
+  return MINOR_SELF.test(clean) || MINOR_AGE.test(clean) || MINOR_CHANNEL.test(clean) || MINOR_DIRECT.test(clean) || MINOR_BELONGS.test(clean)
+}
+
+/** What the other side said on a bounced email, whether another try could work, in the order they are looked for. */
+export const BOUNCE_REASONS: [pattern: RegExp, reason: string, hard: boolean][] = [
+  [/\b5\.1\.[0136]\b|\b5\.1\.10\b|\b5\.4\.1\b|recipientnotfound|does ?n.t exist|does not exist|address not found|no such (user|recipient|mailbox)|user unknown|unknown (user|recipient)|invalid (recipient|mailbox)|couldn.t be found|recipient (address )?rejected: (access|user|undeliverable)|550[- ]5\.1\.1/i, 'That email address does not exist.', true],
+  [/\b5\.(1\.2|4\.4)\b|domain (name )?(not found|does ?n.t exist)|host (or domain name )?not found|no mx/i, 'Nothing takes email at that domain.', true],
+  [/\b[45]\.2\.2\b|mailbox (is )?full|over ?quota|quota exceeded|out of storage/i, 'Their mailbox is full.', false],
+  [/\b5\.7\.|blocked|spam|policy|refused|rejected/i, 'Their mail server refused it.', false],
+  [/\b4\.\d+\.\d+/, 'Their mail server did not take it.', false],
+]
+export const DAEMON = /^(mailer-daemon|postmaster|bounces?)@/i
+export const BOUNCE_SUBJECT = /^\s*(undeliver(ed|able)|delivery status notification \(failure\)|mail delivery (failed|failure|subsystem)|delivery (failed|failure|has failed)|returned mail|failure notice|message not delivered|unzustellbar|non remis|no se (pudo|puede) entregar|mancata consegna|onbestelbaar|não entregue)/i
+
+export type BounceInput = {
+  from?: string
+  subject?: string
+  headers?: { name: string; value: string }[]
+  text?: string
+  copiedHeaders?: string
+}
+export type ParsedBounce = { failed: string[]; reason: string; hard: boolean; delayed: boolean; refs: string[]; originalMessageId?: string }
+
+/** Provider-neutral parser for RFC 3464 DSNs, Exchange NDRs, and mail-daemon bounce notices. */
+export function parseBounce(input: BounceInput): ParsedBounce | null {
+  const hdrs = input.headers ?? []
+  const get = (name: string) => hdrs.find(h => h.name.toLowerCase() === name.toLowerCase())?.value ?? ''
+  const from = (input.from ?? get('From')).toLowerCase()
+  const subject = input.subject ?? get('Subject')
+  const contentType = get('Content-Type')
+  const returnPath = get('Return-Path').trim()
+  const failedHeader = addressParser(get('X-Failed-Recipients'), { flatten: true }).map(p => p.address.toLowerCase()).filter(a => a.includes('@'))
+  const report = /report-type="?delivery-status/i.test(contentType)
+  const daemon = DAEMON.test(from) || (returnPath === '<>' && BOUNCE_SUBJECT.test(subject))
+  if (!report && !(daemon && (failedHeader.length > 0 || BOUNCE_SUBJECT.test(subject)))) return null
+
+  const text = [
+    subject,
+    ...hdrs.filter(h => /^(action|status|(final|original)-recipient|diagnostic-code)$/i.test(h.name)).map(h => `${h.name}: ${h.value}`),
+    input.text ?? '',
+  ].join('\n')
+  const delayed = !/^Action:\s*failed/im.test(text) && (/^Action:\s*(delayed|delivered|relayed)/im.test(text) || /\(Delay\)|not yet been delivered/i.test(text))
+  const failed = [...new Set([
+    ...failedHeader,
+    ...[...text.matchAll(/^(?:Final|Original)-Recipient:\s*[\w-]+;\s*<?([^\s<>;@]+@[^\s<>;@]+)>?\s*$/gim)].map(m => m[1].toLowerCase()),
+  ])]
+  const copied = input.copiedHeaders ?? ''
+  const idMatches = (s: string) => s.match(/<[^<>\s]+>/g) ?? []
+  const refs = [...new Set([
+    ...hdrs.filter(h => /^(in-reply-to|references|message-id|x-crm-id)$/i.test(h.name)).flatMap(h => idMatches(h.value)),
+    ...[...copied.matchAll(/^(?:Message-ID|X-CRM-ID):\s*(<[^<>\s]+>)/gim)].map(m => m[1]),
+  ])].slice(0, 100)
+  const [, reason, hard] = BOUNCE_REASONS.find(([pattern]) => pattern.test(text)) ?? [null, 'It could not be delivered.', true]
+  return { failed, reason, hard, delayed, refs, originalMessageId: refs[0] }
+}

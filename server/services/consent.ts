@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, sql } from 'drizzle-orm'
 import { plainConsent, type Agreed, type Consent, type ConsentRecord } from '../../shared/widget.ts'
 import { activities, contacts, db, messages } from '../db/index.ts'
 import { changed, currentActor, emit, runAs } from '../lib/bus.ts'
@@ -12,15 +12,25 @@ import { acting } from './members.ts'
 /** Whether people agreed to get texts. Every time they were asked is a line in their timeline that is never changed. START and STOP are read from the texts themselves. */
 
 const TYPE = 'text_consent'
-const STOP = ['stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit', 'revoke', 'optout', 'opt out', 'opt-out'], START = ['start', 'unstop']
-const WORD = sql<string>`lower(trim(${messages.body}, ' .!' || char(9, 10, 13)))`
+const STOP_WORD = /^(?:(?:please|pls|kindly|bitte|por favor|s'il vous pla[iî]t)\s+)?(?:stop|stopall|stopp|unsubscribe|cancel|end|quit|revoke|optout|opt out|opt-out|remove|unlist|dnc|abmelden|abbestellen|austragen|(?:me\s+)?d[eé]sabonner|(?:me\s+)?d[eé]sinscrire|dar(?:me)? de baja|desuscribir(?:me)?|cancellami|disiscrivimi|(?:me\s+)?descadastrar|afmelden|uitschrijven)(?:\s+(?:me|us|it|now|please|pls|thanks|thank you))*$/i
+const START_WORD = /^(?:start|unstop)$/i
+const cleanSms = (text: string) => text.replace(/[\p{Extended_Pictographic}\ufe0f]/gu, '').replace(/[’‘]/g, "'").replace(/^[\s.!?,;:"'()-]+|[\s.!?,;:"'()-]+$/g, '').replace(/\s+/g, ' ').trim()
+export const isStopWord = (text: string) => STOP_WORD.test(cleanSms(text))
+export const isStartWord = (text: string) => START_WORD.test(cleanSms(text))
 const fromThem = (contactId: string, phone: string) => and(eq(messages.contactId, contactId), eq(messages.channel, 'sms'), eq(messages.direction, 'in'), eq(messages.fromAddress, phone), sql`${messages.provider} is not 'widget'`)
 
 const NONE = { info: false, marketing: false }
 /** What counts for one phone number. Null when nobody ever asked, such as for people who were imported. */
 export function consentFor(contactId: string, phone: string): Consent | null {
   const asked = db.select({ at: activities.createdAt, meta: activities.meta }).from(activities).where(and(eq(activities.contactId, contactId), eq(activities.type, TYPE), sql`json_extract(${activities.meta}, '$.phone') = ${phone}`)).all().map(r => ({ ...r.meta, at: r.at }) as ConsentRecord)
-  const said = db.select({ at: messages.createdAt, word: WORD }).from(messages).where(and(fromThem(contactId, phone), inArray(WORD, [...STOP, ...START]))).all().map((r): ConsentRecord => ({ at: r.at, how: 'text', phone, ...NONE, info: START.includes(r.word), note: r.word.toUpperCase() }))
+  const notedTextAt = new Set(asked.filter(r => r.how === 'text').map(r => r.at))
+  const said = db.select({ at: messages.createdAt, body: messages.body }).from(messages).where(fromThem(contactId, phone)).all().flatMap((r): ConsentRecord[] => {
+    if (notedTextAt.has(r.at)) return []
+    const cleaned = cleanSms(r.body)
+    if (START_WORD.test(cleaned)) return [{ at: r.at, how: 'text', phone, ...NONE, info: true, note: cleaned.toUpperCase() }]
+    if (STOP_WORD.test(cleaned)) return [{ at: r.at, how: 'text', phone, ...NONE, info: false, note: cleaned.toUpperCase() }]
+    return []
+  })
   const records = [...asked, ...said].sort((a, b) => a.at - b.at)
   let now: Omit<Consent, 'records'> | null = null, before = NONE
   for (const { texts: _, ip: _ip, browser: _browser, ...r } of records) {

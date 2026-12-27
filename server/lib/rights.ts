@@ -178,6 +178,8 @@ POST /ai/workflow-draft automations asks
 POST /ai/action ai
 POST /ai/runs/* ai
 * /ai/threads* ai
+POST /ai/transcribe any raw
+POST /ai/speak any
 POST /ai/* ai asks
 GET /ai/* ai
 * /contacts* any

@@ -12,6 +12,7 @@ import { missingTags, render } from '../lib/merge.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { opensAt, zonesOf } from '../lib/their-time.ts'
 import { MAIN } from '../providers/google-auth.ts'
+import { isMinorMention } from '../providers/mail-kind.ts'
 import { TwilioError } from '../providers/twilio-api.ts'
 import { checkFirst, triedAt } from '../providers/twilio.ts'
 import { emailProvider, providerFor, smsProvider, type MessageProvider, type SendResult } from '../providers/index.ts'
@@ -19,14 +20,14 @@ import { logActivity, markSeen, notify } from './activity.ts'
 import { listAppointments } from './calendars.ts'
 import { wrongNumbers, wrongNumberText } from './call-list.ts'
 import { everybodyAt, findContact, getContact, setDnd, touchContact } from './contacts.ts'
-import { heldBack, noteConsent, refreshConsent, textNumberOf } from './consent.ts'
+import { heldBack, isStopWord, noteConsent, refreshConsent, textNumberOf } from './consent.ts'
 import { buildContext, inWords } from './context.ts'
 import { ensureConversation, getMessage, newsFor, readBy, wakeSnoozed } from './conversations.ts'
 import { dress, undress } from './email-dress.ts'
 import { answeredBy, forgetUnsent, noteAnswer, noteReply, noteSent, rememberOrigin, takeBackAnswer, type EmailOrigin } from './email-log.ts'
 import { attachFile, getFile, onItsWay, updateFile } from './files.ts'
 import { alone, eyesOf, isAdmin, memberOf, newContacts, noRight, who, standIns } from './members.ts'
-import { BLOCKED, isStickyBlocked, neverEmail } from './never-email.ts'
+import { block, BLOCKED, isStickyBlocked, neverEmail } from './never-email.ts'
 import { assertNotLockedByOther } from './locks.ts'
 import { agentNumbers, numberFor } from './phone-numbers.ts'
 import { assertCarriersTake, confirmFirst } from './registration.ts'
@@ -79,11 +80,11 @@ export const htmlToText = (html: string) => html.replace(/<(style|script)\b[\s\S
 const preview = (m: Pick<Message, 'channel' | 'body' | 'subject' | 'provider'>) => (m.channel === 'email' && m.subject && m.provider !== 'widget' ? `${m.subject}: ${m.body}` : m.body).replace(/\s+/g, ' ').trim().slice(0, 160) || 'Attachment'
 
 /** Texts that turn texts off. Whoever sends only that has not answered. */
-export const STOP = /^[\s.!]*(stop|stopall|unsubscribe|cancel|end|quit|revoke|opt[ -]?out)[\s.!]*$/i
+export const STOP = /^[\s.!?,]*(stop|stopall|stopp|unsubscribe|cancel|end|quit|revoke|opt[ -]?out|abmelden|d[eé]sabonner|d[eé]sinscrire|dar(?:me)? de baja|desuscribir(?:me)?|cancellami|descadastrar|afmelden|uitschrijven)[\s.!?,]*$/i
 const START = /^[\s.!]*(start|unstop|yes)[\s.!]*$/i
 /** The same in their own words, which counts just as much. Only what can mean nothing else: "Don't text me before nine" is no such thing. */
-const NO_TEXTS = /\b(stop|quit) (texting|txting|messaging|contacting|spamming|bothering) (me|us|this number)\b|\bstop sending (me |us )?(any |more |these |your )*(texts?|sms|messages)\b|\b(do not|don'?t|never) (text|txt|message|contact) (me|us|this number)( again| any ?more| ever| please)*\s*([.!,;]|$)|\bno more (texts?|text messages|sms)\b|\b(take|remove) (me|us|my number|this number) (off|from) (your|the|this) (?!wait|guest)(\w+ )?list( please| now)?\s*([.!,;]|$)/i
-export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && NO_TEXTS.test(text.replace(/[’‘]/g, "'")))
+const NO_TEXTS = /\b(stop|quit) (texting|txting|messaging|contacting|spamming|bothering) (me|us|this number)\b|\bstop sending (me |us )?(any |more |these |your )*(texts?|sms|messages)\b|\b(do not|don'?t|never) (text|txt|message|contact) (me|us|this number)( again| any ?more| ever| please)*\s*([.!,;]|$)|\bno more (texts?|text messages|sms)\b|\b(take|remove) (me|us|my number|this number) (off|from) (your|the|this) (?!wait|guest)(\w+ )?list( please| now)?\s*([.!,;]|$)|\bunsubscribe (?:me|us)\b|\b(?:cease and desist|do not call|dar(?:me)? de baja|no me escriban?|bitte abmelden|me d[eé]sabonner|me d[eé]sinscrire|cancellami|afmelden|uitschrijven)\b/i
+export const saysNoTexts = (text: string) => STOP.test(text) || isStopWord(text) || isMinorMention(text) || (text.length < 300 && NO_TEXTS.test(text.replace(/[’‘]/g, "'")))
 /** `history` is old mail being filed: it never reopens or wakes a conversation. Nobody waits for an answer to an automatic one. `written`: when you wrote it, which can be long before it goes out. */
 function bumpConversation(m: Message, history = false, automatic = false, written = m.createdAt) {
   const inbound = m.direction === 'in'
@@ -471,7 +472,7 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
   const { channel, provider, providerId } = input
   if (withDeleted(() => db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get())) return null
   // In a chat these are words like any other. Carriers only listen for them in texts.
-  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body)
+  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, minor = inbound && !input.history && !input.automatic && !input.website && isMinorMention(input.body), stop = inbound && texted && saysNoTexts(input.body)
   const other = inbound ? input.from : input.to ?? ''
   const address = channel === 'sms' ? { phone: other } : { email: other }
   let contact = input.contactId ? withDeleted(() => getContact(input.contactId!)) : anybody(address)
@@ -517,6 +518,18 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
     db.update(conversations).set({ unread: sql`${conversations.unread} + 1` }).where(eq(conversations.id, conversation.id)).run()
     newsFor(conversation.id, row.createdAt)
     logActivity({ type: input.website ? 'website_message' : `${channel}_received`, title: input.website ? input.subject! : channel === 'sms' ? 'Text received' : `Email received: ${input.subject ?? ''}`, contactId, meta: { messageId: row.id, preview: input.website ? row.body.slice(0, 160) : preview(row) } })
+    if (minor) {
+      setDnd(contactId, { all: true }, 'Possible minor — paused all outreach')
+      const email = contact.email || (channel === 'email' ? input.from : null)
+      if (email) try { block([email], 'unsubscribed') } catch { /* ignore non-email */ }
+      if (texted) {
+        const phone = normalizePhone(other)
+        if (phone) noteConsent(contactId, { at: row.createdAt, how: 'text', phone, info: false, marketing: false, note: 'Possible minor — outreach stopped' })
+      }
+      engine.stopAllForContact(contactId, 'Possible minor — paused all outreach')
+      notify('Possible minor — paused all outreach', { body: preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, box) })
+      return getMessage(row.id)
+    }
     if (stop) sayNo(row)
     else if (texted && START.test(input.body) && dnd.sms) setDnd(contactId, { sms: false }, 'Replied START. Texts turned back on')
     notify(`${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })

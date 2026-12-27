@@ -1,6 +1,6 @@
 import { queryOptions, useMutation, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { COMPANY, companyOf, fullName, isTier, plainName, ranOn, unfit, type CompanyKey, type CompanyState, type ConnectInput, type Model, type ModelChoice, type ModelId, type ModelsView, type ModelTier, type ModelUse } from '@shared/models'
+import { COMPANY, companyOf, fullName, isTier, plainName, ranOn, unfit, type AiEffort, type AiSpeed, type CompanyKey, type CompanyState, type ConnectInput, type Model, type ModelChoice, type ModelId, type ModelsView, type ModelTier, type ModelUse } from '@shared/models'
 import { api, showError } from '@/lib/api'
 import { queryClient } from '@/lib/queries'
 
@@ -44,10 +44,19 @@ export function brokenAt(view: ModelsView | undefined, model: string | null) {
 
 /** What new chats start with, when you picked something in one. */
 export const CHAT_PREF = 'ai_chat_model'
-/** Changes the default, the one for quick jobs, or both, for everything that follows them. New chats follow the default again too. */
-export async function choose(patch: { smart?: ModelId | null; fast?: ModelId | null }) {
+/** Changes the default, the one for quick jobs, or default thinking/speed, for everything that follows them. New chats follow the default again when smart changes. */
+export async function choose(patch: { smart?: ModelId | null; fast?: ModelId | null; effort?: AiEffort | null; speed?: AiSpeed | null }) {
   const before = queryClient.getQueryData<ModelsView>(MODELS_KEY)
-  if (before) put({ ...before, chosen: { ...before.chosen, ...patch }, uses: { ...before.uses, ...Object.fromEntries(Object.entries(patch).filter(([, id]) => id)) } })
+  if (before) {
+    const modelPatch = Object.fromEntries(Object.entries(patch).filter(([k, v]) => (k === 'smart' || k === 'fast') && v))
+    put({
+      ...before,
+      chosen: { ...before.chosen, ...(patch.smart !== undefined && { smart: patch.smart }), ...(patch.fast !== undefined && { fast: patch.fast }) },
+      uses: { ...before.uses, ...modelPatch },
+      ...(patch.effort !== undefined && { effort: patch.effort ?? 'low' }),
+      ...(patch.speed !== undefined && { speed: patch.speed ?? 'standard' }),
+    })
+  }
   try {
     const view = put(await api.patch<ModelsView>('/ai/models', patch))
     if (patch.smart !== undefined && queryClient.getQueryData<Record<string, unknown>>(['prefs'])?.[CHAT_PREF]) { queryClient.setQueryData<Record<string, unknown>>(['prefs'], p => ({ ...p, [CHAT_PREF]: null })); void api.put(`/prefs/${CHAT_PREF}`, { value: null }) }
