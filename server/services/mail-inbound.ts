@@ -10,7 +10,7 @@ import { noteEvent } from './email-log.ts'
 import { deleteFile, saveFile } from './files.ts'
 import { mailRules } from './mailboxes.ts'
 import { alone, team } from './members.ts'
-import { CAME_BACK, failMessage, htmlToText, receiveMessage, tellAlso, toWriter } from './messages.ts'
+import { BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage, tellAlso, toWriter } from './messages.ts'
 import { isWarmupCode, saidPerson, staysOut } from './strangers.ts'
 
 const DAY = 86_400_000
@@ -138,11 +138,11 @@ function handleBounce(mailboxId: string, provider: string, mail: NormalizedInbou
   const other = failed.length && !failed.some(a => inboxAddress(a) === inboxAddress(original.toAddress ?? '')) ? failed.join(', ') : null
   if (!other) {
     noteEvent(original.id, { type: 'bounce', at, detail: reason, hard, ref: `bounce:${provider}:${mailboxId}/${mail.id}` })
-    if (original.error?.startsWith(CAME_BACK)) return true
-    failMessage(original.id, `${CAME_BACK} ${reason}`, false)
+    if (hasBounced(original.error)) return true
+    failMessage(original.id, `${BOUNCED} ${reason}`, false)
   }
   const to = findContact(original.contactId)
-  if (original.source !== 'campaign' && to) notify(`Your email to ${other ?? to.name} came back`, { body: reason, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
+  if (original.source !== 'campaign' && to) notify(`Your email to ${other ?? to.name} bounced`, { body: reason, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
   return true
 }
 

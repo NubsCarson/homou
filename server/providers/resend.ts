@@ -11,7 +11,7 @@ import { findContact } from '../services/contacts.ts'
 import type { Outgoing } from '../services/email-dress.ts'
 import { noteEvent } from '../services/email-log.ts'
 import { ingestInboundEmail, type IngestResult } from '../services/mail-inbound.ts'
-import { CAME_BACK, failMessage, setDeliveryStatus, toWriter } from '../services/messages.ts'
+import { BOUNCED, failMessage, hasBounced, setDeliveryStatus, toWriter } from '../services/messages.ts'
 import { formatFromHeader, prepareOutgoing, threadOf } from './email-compose.ts'
 import type { SendResult } from './index.ts'
 import { domainOf } from './mail-kind.ts'
@@ -268,9 +268,9 @@ function handleResendDeliveryEvent(mailboxId: string, event: { type: string; cre
     const detail = bounce.message || 'It could not be delivered.'
     const hard = !/soft|transient|temporary|full|quota/i.test(`${bounce.type ?? ''} ${bounce.subType ?? ''} ${detail}`)
     noteEvent(original.id, { type: 'bounce', at, detail, hard, ref: `bounce:resend:${mailboxId}/${emailId}` })
-    if (!original.error?.startsWith(CAME_BACK)) failMessage(original.id, `${CAME_BACK} ${detail}`, false)
+    if (!hasBounced(original.error)) failMessage(original.id, `${BOUNCED} ${detail}`, false)
     const to = findContact(original.contactId)
-    if (original.source !== 'campaign' && to) notify(`Your email to ${to.name} came back`, { body: detail, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
+    if (original.source !== 'campaign' && to) notify(`Your email to ${to.name} bounced`, { body: detail, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
     return { ok: true, event: event.type }
   }
 

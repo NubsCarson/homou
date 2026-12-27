@@ -458,7 +458,7 @@ describe('Resend provider & Cloudflare Email Routing inbound webhook', () => {
     )
     expect(await bounceRes.json()).toEqual({ ok: true, event: 'email.bounced' })
     await eventsSettled()
-    expect(db.select().from(messages).where(eq(messages.id, out5.id)).get()).toMatchObject({ status: 'failed', error: expect.stringMatching(/came back/) })
+    expect(db.select().from(messages).where(eq(messages.id, out5.id)).get()).toMatchObject({ status: 'failed', error: expect.stringMatching(/^This email bounced\./) })
     expect(sendOf(out5.id).bouncedAt).toBeGreaterThan(0)
     expect(findContact(c5.id)?.emailStatus).toBe('invalid')
     expect(neverEmail(c5.id, 'bounced@client.test')).toBe('bounced')
