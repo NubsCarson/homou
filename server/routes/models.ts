@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import { AI_EFFORTS, AI_SPEEDS, COMPANY, isCompany, type CompanyKey, type ModelId } from '../../shared/models.ts'
+import { COMPANY, isCompany, type CompanyKey, type ModelId } from '../../shared/models.ts'
 import { stopLogin } from '../ai/claude-login.ts'
 import { connect, disconnect, lookAgain, models, signInToClaude } from '../ai/client.ts'
 import { choose, connectCompany, disconnectCompany, modelChoice, refreshCompany } from '../ai/companies.ts'
@@ -16,7 +16,7 @@ const company = (c: Context): CompanyKey => { const key = c.req.param('company')
 const oneModel = modelChoice.refine(v => v.includes('/'), 'That is not a model').transform(v => v as ModelId).nullable()
 
 modelsRoutes.get('/models', c => c.json(models()))
-modelsRoutes.patch('/models', async c => { choose(await body(c, z.object({ smart: oneModel, fast: oneModel, effort: z.enum(AI_EFFORTS).nullable(), speed: z.enum(AI_SPEEDS).nullable() }).partial())); return c.json(models()) })
+modelsRoutes.patch('/models', async c => { choose(await body(c, z.object({ smart: oneModel, fast: oneModel }).partial())); return c.json(models()) })
 modelsRoutes.post('/companies/:company/connect', async c => {
   const key = company(c), input = await body(c, z.discriminatedUnion('mode', [
     z.object({ mode: z.literal('signin') }), z.object({ mode: z.literal('key'), key: z.string().trim().min(1, 'Paste the key first').max(500) }), z.object({ mode: z.literal('local'), address: z.string().trim().max(200).optional() }),

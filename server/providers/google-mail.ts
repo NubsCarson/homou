@@ -10,7 +10,7 @@ import { noteEvent, noteSent } from '../services/email-log.ts'
 import { deleteFile, saveFile } from '../services/files.ts'
 import { mailRules } from '../services/mailboxes.ts'
 import { alone, team } from '../services/members.ts'
-import { asWriter, CAME_BACK, failMessage, htmlToText, receiveMessage, retryMessage, tellAlso, toWriter } from '../services/messages.ts'
+import { asWriter, BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage, retryMessage, tellAlso, toWriter } from '../services/messages.ts'
 import { blockedAs } from '../services/never-email.ts'
 import { forgetLeftOut, isWarmupCode, isWelcome, learnCodes, leaveOut, saidPerson, staysOut, warmupTalk, wronglyHeld } from '../services/strangers.ts'
 import { bringBack } from '../services/trash.ts'
@@ -18,7 +18,7 @@ import { findWorkflow, getRun } from '../workflows/runs.ts'
 import { nextOpening } from '../workflows/time.ts'
 import { accountIds, call, currentAccount, GoogleError, inAccount, isConnected, MAIN, patchState, state, timing, urls } from './google-auth.ts'
 import { inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
-import { BOUNCE_REASONS, BOUNCE_SUBJECT, DAEMON, decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
+import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
 
 const DAY = 86_400_000
 const HISTORY_DAYS = 90
@@ -102,6 +102,16 @@ const related = (messageIds: string[], threadId: string, after = 0) => withDelet
 )).orderBy(desc(messages.createdAt)).all())
 const lastRow = () => db.get<{ n: number | null }>(sql`select max(rowid) n from ${messages}`)?.n ?? 0
 
+/** What the other side said, whether another try could work, in the order they are looked for. */
+const BOUNCE_REASONS: [pattern: RegExp, reason: string, hard: boolean][] = [
+  [/\b5\.1\.[0136]\b|does ?n.t exist|does not exist|address not found|no such (user|recipient|mailbox)|user unknown|unknown (user|recipient)|invalid (recipient|mailbox)|couldn.t be found|recipient (address )?rejected: (access|user|undeliverable)/i, 'That email address does not exist.', true],
+  [/\b5\.(1\.2|4\.4)\b|domain (name )?(not found|does ?n.t exist)|host (or domain name )?not found|no mx/i, 'Nothing takes email at that domain.', true],
+  [/\b[45]\.2\.2\b|mailbox (is )?full|over ?quota|quota exceeded|out of storage/i, 'Their mailbox is full.', false],
+  [/\b5\.7\.|blocked|spam|policy|refused|rejected/i, 'Their mail server refused it.', false],
+  [/\b4\.\d+\.\d+/, 'Their mail server did not take it.', false],
+]
+const DAEMON = /^(mailer-daemon|postmaster)@/
+const BOUNCE_SUBJECT = /^\s*(undeliver(ed|able)|delivery status notification \(failure\)|mail delivery (failed|failure|subsystem)|delivery (failed|failure|has failed)|returned mail|failure notice|message not delivered|unzustellbar|non remis|no se (pudo|puede) entregar|mancata consegna|onbestelbaar|não entregue)/i
 /** Handles "delivery failed" notices, also ones that come hours later or from another mail server. Returns false when this is an ordinary email. */
 async function handleBounce(mail: Mail, history: boolean) {
   const { payload } = mail, at = Number(mail.internalDate), told = people(payload, 'X-Failed-Recipients')
@@ -124,11 +134,11 @@ async function handleBounce(mail: Mail, history: boolean) {
   const other = failed.length && !failed.some(a => inbox(a) === inbox(original.toAddress ?? '')) ? failed.join(', ') : null
   if (!other) {
     noteEvent(original.id, { type: 'bounce', at, detail: reason, hard, ref: `bounce:${refOf(mail.id)}` })
-    if (original.error?.startsWith(CAME_BACK)) return true
-    failMessage(original.id, `${CAME_BACK} ${reason}`, false)
+    if (hasBounced(original.error)) return true
+    failMessage(original.id, `${BOUNCED} ${reason}`, false)
   }
   const to = findContact(original.contactId)
-  if (original.source !== 'campaign' && to) notify(`Your email to ${other ?? to.name} came back`, { body: reason, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
+  if (original.source !== 'campaign' && to) notify(`Your email to ${other ?? to.name} bounced`, { body: reason, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
   return true
 }
 
@@ -214,7 +224,7 @@ async function bringIn(id: string, how: How = {}): Promise<number | undefined> {
   const ours = sent ? here.find(m => m.direction === 'out' && ids.includes(m.rfcMessageId!)) : undefined
   if (ours) {
     // Sent by the CRM. If that attempt was marked failed because Google went quiet, this proves it went out.
-    if (ours.status === 'failed' && !ours.error?.startsWith(CAME_BACK)) {
+    if (ours.status === 'failed' && !hasBounced(ours.error)) {
       db.update(messages).set({ status: 'sent', error: null, provider: 'gmail', providerId: refOf(id), threadId: mail.threadId, rfcMessageId }).where(eq(messages.id, ours.id)).run()
       noteSent(ours.id, false, at)
       changed('messages', 'conversations')
@@ -472,7 +482,7 @@ async function bringInEveryone(stopped: () => boolean) {
 function tooLate(m: Message): string | null {
   if (Date.now() - m.createdAt > MAX_WAIT) return 'This waited too long to go out by itself. Send it again if it still matters.'
   const w = m.workflowId ? findWorkflow(m.workflowId) : undefined
-  if ((m.source === 'campaign' || w?.settings.stopOnResponse) && db.get<{ n: number }>(sql`select exists (select 1 from messages a where a.contact_id = ${m.contactId} and a.direction = 'in' and a.created_at > ${m.createdAt} and not exists (select 1 from email_events e where e.ref = 'message:' || a.id and e.type = 'auto_reply')) n`).n) return 'They answered before this could go out, so it was held back.'
+  if ((m.source === 'campaign' || w?.settings.stopOnResponse) && db.get<{ n: number }>(sql`select exists (select 1 from messages a where a.contact_id = ${m.contactId} and a.direction = 'in' and a.created_at > ${m.createdAt} and not exists (select 1 from email_events e where e.ref = 'message:' || a.id and e.type = 'auto_reply')) n`).n) return 'They replied before this could go out, so it was held back.'
   if (!m.workflowId) return null
   if (blockedAs(m.toAddress ?? '')) return 'They are on your never-email list now, so it was held back.'
   return m.runId && (getRun(m.runId)?.status ?? 'removed') === 'removed' ? 'The automation was over for them before this could go out, so it was held back.' : null

@@ -1,7 +1,7 @@
 import { gte, sql, sum } from 'drizzle-orm'
 import { z } from 'zod'
 import { FIRST_ID } from '../../shared/team.ts'
-import { COMPANIES, COMPANY, companyOf, fullName, isModelChoice, isTier, nameAt, TIERS, type AiEffort, type AiProblem, type AiSpeed, type CompanyKey, type CompanyState, type ConnectInput, type Model, type ModelChoice, type ModelErrorData, type ModelId, type ModelsView, type ModelTier } from '../../shared/models.ts'
+import { COMPANIES, COMPANY, companyOf, fullName, isModelChoice, isTier, nameAt, TIERS, type AiProblem, type CompanyKey, type CompanyState, type ConnectInput, type Model, type ModelChoice, type ModelErrorData, type ModelId, type ModelsView, type ModelTier } from '../../shared/models.ts'
 import { aiRuns, db, withDeleted } from '../db/index.ts'
 import { asCrm, changed, currentActor } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
@@ -25,11 +25,9 @@ export type Other = Exclude<CompanyKey, 'claude'>
 /** One of the three words, or a model by its id. */
 export const modelChoice = z.custom<ModelChoice>(isModelChoice, 'That is not a model')
 type State = { mode: 'signin' | 'key' | 'local'; keyHint: string | null; address: string | null; problem: AiProblem | null }
-type Saved = { companies: Partial<Record<Other, State>>; smart: ModelId | null; fast: ModelId | null; effort?: AiEffort | null; speed?: AiSpeed | null }
+type Saved = { companies: Partial<Record<Other, State>>; smart: ModelId | null; fast: ModelId | null }
 const SETTING = 'ai_companies'
-const saved = (): Saved => ({ companies: {}, smart: null, fast: null, effort: null, speed: null, ...getSetting<Partial<Saved>>(SETTING) })
-export const defaultEffort = (): AiEffort | null => saved().effort ?? null
-export const defaultSpeed = (): AiSpeed => saved().speed ?? 'standard'
+const saved = (): Saved => ({ companies: {}, smart: null, fast: null, ...getSetting<Partial<Saved>>(SETTING) })
 /** Agents wait for an AI. What is missing is not the same for everybody in a team. */
 export const aiChanged = () => changed('ai', 'agents', ...(alone() ? [] : ['needs']))
 const save = (patch: Partial<Saved>) => { setSetting(SETTING, { ...saved(), ...patch }); aiChanged() }
@@ -49,7 +47,7 @@ const withKey = (company: Other, key: string, address?: string | null): Access =
 })
 /** Signing in with a plan instead of a key puts its own way in here, because that one runs out every hour. */
 export const plans: Partial<Record<Other, { access: () => Promise<Access>; end: () => void }>> = {}
-const accessOf = (company: Other) => {
+export const accessOf = (company: Other) => {
   const s = saved().companies[company]
   return async (): Promise<Access> => (s?.mode === 'signin' ? plans[company]!.access() : withKey(company, getSetting<string>(keyName(company)) ?? '', s?.address))
 }
@@ -69,14 +67,12 @@ export const isConnected = (company: CompanyKey) => !!modeOf(company)
 const worksFor = (company: CompanyKey, who: string) => isConnected(company) && (who === FIRST_ID || modeOf(company) !== 'signin')
 /** Any of them. The CRM works with one alone, whichever it is. `who`: for whom, by id. */
 export const anyConnected = (who = asking()) => COMPANIES.some(c => worksFor(c, who))
+export const dictationCompany = (who = asking()) => (['openai', 'groq'] as const).find(c => modeOf(c) === 'key' && worksFor(c, who)) ?? null
 /** Why there is no AI for this person. Null: there is, or they can connect one themselves. `you`: they read it themselves. */
 export function whyOff(who = asking(), you = currentActor().actor === 'me' && who === (currentActor().by ?? FIRST_ID)): string | null {
   if (anyConnected(who)) return null
-  const p = memberOf(who), owner = firstPerson().name.split(' ')[0] || 'the owner', mine = !p || p.role === 'owner'
-  if (!COMPANIES.some(isConnected)) {
-    if (process.env.CRM_HOST) return mine ? 'Local Claude and ChatGPT logins only work on your own computer. Add an API key here to use Ask AI and 24/7 cloud agents online, or run Homou on your computer to use your personal subscription.' : you ? `Your team has no AI API key yet. Ask ${owner} to add one.` : null
-    return mine ? null : you ? `Your team has no AI yet. Ask ${owner} to connect one.` : null
-  }
+  const p = memberOf(who), owner = firstPerson().name.split(' ')[0] || 'the owner', mine = p?.role === 'owner'
+  if (!COMPANIES.some(isConnected)) return mine ? null : you ? `Your team has no AI yet. Ask ${owner} to connect one.` : null
   const why = `AI is connected with ${owner === 'the owner' ? 'the' : `${owner}'s`} own plan, and that may only work for ${owner}.`
   return you ? `${why} For you it needs an API key.${mine ? '' : ` Ask ${owner} to add one.`}` : `${why} What ${p?.name || 'a teammate'} asks or makes needs an API key.`
 }
@@ -148,10 +144,8 @@ export function assertCan(choice: ModelChoice, fileIds: string[]) {
 export const driverFor = ({ company, spec }: Target) => viaCompany(spec!, accessOf(company as Other))
 
 /** `null` goes back to choosing by itself. */
-export function choose(patch: { smart?: ModelId | null; fast?: ModelId | null; effort?: AiEffort | null; speed?: AiSpeed | null }) {
-  for (const what of ['smart', 'fast'] as const) {
-    const id = patch[what]
-    if (!id) continue
+export function choose(patch: { smart?: ModelId | null; fast?: ModelId | null }) {
+  for (const [what, id] of Object.entries(patch)) if (id) {
     const { spec, name } = target(id, FIRST_ID)!
     if (what === 'smart' && spec && !spec.can.tools) throw new AppError(`${spec.name} by ${name} cannot look things up or change anything here, so it cannot be the default for everything. It can do the small quick jobs.`, { code: 'invalid' })
   }
@@ -268,8 +262,8 @@ export async function refreshLists(now = Date.now()) {
 const CLAUDE: [ModelTier, name: string][] = [['smart', 'Sonnet 5.6'], ['fast', 'Haiku 5.5'], ['best', 'Opus 5.6']]
 const CLAUDE_PRICES: Record<ModelTier, Model['price']> = { fast: { input: 0.1, output: 0.5 }, smart: { input: 2, output: 10 }, best: { input: 4, output: 20 } }
 function modelsAt(company: CompanyKey): Model[] {
-  if (company === 'claude') return CLAUDE.map(([tier, name]) => ({ id: claudeId(tier), company, name, top: true, tier, price: CLAUDE_PRICES[tier], can: { tools: true, pictures: true, pdf: true }, context: 1_000_000, efforts: ['low', 'medium', 'high', 'xhigh'], fast: true }))
-  return specsOf(company).map(({ id, name, can, context, price, endsOn, efforts }) => ({ id: `${company}/${id}` as ModelId, company, name, top: company === 'ollama' || KNOWN[company].some(k => k.id === id && !k.quiet), tier: tierOf(company, id), price: price && { input: price.input, output: price.output }, can, context, ...(endsOn && { endsOn }), ...(efforts?.length && { efforts }), ...(company === 'openai' && { fast: true }) }))
+  if (company === 'claude') return CLAUDE.map(([tier, name]) => ({ id: claudeId(tier), company, name, top: true, tier, price: CLAUDE_PRICES[tier], can: { tools: true, pictures: true, pdf: true }, context: 1_000_000 }))
+  return specsOf(company).map(({ id, name, can, context, price, endsOn }) => ({ id: `${company}/${id}` as ModelId, company, name, top: company === 'ollama' || KNOWN[company].some(k => k.id === id && !k.quiet), tier: tierOf(company, id), price: price && { input: price.input, output: price.output }, can, context, ...(endsOn && { endsOn }) }))
 }
 /** What was billed this month, for each company. */
 export function spentBy(since: number): Partial<Record<CompanyKey, number>> {
@@ -291,8 +285,7 @@ export function modelsView(claude: Pick<CompanyState, 'keyHint' | 'signin' | 'lo
       }
     }),
     models: COMPANIES.filter(c => worksFor(c, who)).flatMap(modelsAt).sort((a, b) => Number(b.top) - Number(a.top)),
-    uses: Object.fromEntries(TIERS.map(t => [t, idOf(t, who)])) as ModelsView['uses'], chosen: { smart: chosen('smart', who), fast: chosen('fast', who) },
-    effort: defaultEffort() ?? 'low', speed: defaultSpeed(),
+    uses: Object.fromEntries(TIERS.map(t => [t, idOf(t, who)])) as ModelsView['uses'], chosen: { smart: chosen('smart', who), fast: chosen('fast', who) }, listens: dictationCompany(who),
   }
 }
 /** The ones with a page of their own to sign in on. signin.ts adds itself. */

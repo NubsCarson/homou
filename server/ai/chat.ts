@@ -1,5 +1,5 @@
 import { and, asc, eq, like, sql } from 'drizzle-orm'
-import type { AiEffort, AiSpeed, ModelChoice } from '../../shared/models.ts'
+import type { ModelChoice } from '../../shared/models.ts'
 import type { AiRun, AiStep } from '../../shared/types.ts'
 import { aiRuns, aiThreads, db, files } from '../db/index.ts'
 import { asCrm, changed, currentActor } from '../lib/bus.ts'
@@ -17,7 +17,7 @@ import { pendingCount } from './approvals.ts'
 import { assertReadable, attach } from './attach.ts'
 import { askText, assertReady, openRun, saveRun } from './client.ts'
 import { asksForChange, dropQuestions, runSession, stopRun, withoutPretending } from './loop.ts'
-import { assertCan, defaultEffort, defaultSpeed, pin, runName } from './companies.ts'
+import { assertCan, pin, runName } from './companies.ts'
 import { lookAt } from './screen.ts'
 import { topicsFor } from './toolbox.ts'
 import { basePrompt, fence, inline, knowledgeText, nowLine, whoAsks } from './voice.ts'
@@ -28,8 +28,6 @@ export type ChatInput = {
   /** The address they are looking at. */
   context?: { path?: string }
   model?: ModelChoice
-  effort?: AiEffort
-  speed?: AiSpeed
   fileIds?: string[]
   /** The last question of the chat, which this one takes the place of. */
   replaces?: string | null
@@ -50,7 +48,7 @@ How to answer:
 How to do things:
 - When asked to do something, do it with a tool and say in a few words what you did. Several things at once is fine: do them all, then sum up.
 - When they ask for a text or an email to someone, write it and call the tool. It is shown to them for approval first, so do not ask beforehand whether you should. When they only want wording, or no person is meant, write it in the chat.
-- Following up is for people who have not answered: in find_conversations with open, their last message was yours. Whoever wrote last needs an answer and not a follow-up. Asked for both, do both. With several people to follow up with, make one automation with draft_workflow (a message, a wait for their reply, then another way to reach them and a call task), and put them in it with add_people_to_workflow. Say who is in it, and that it starts once the owner turns it on. Leave out whoever is in an automation that is on already, because that one follows up by itself.
+- Following up is for people who have not replied: in find_conversations with open, their last message was yours. Whoever wrote last needs an answer and not a follow-up. Asked for both, do both. With several people to follow up with, make one automation with draft_workflow (a message, a wait for their reply, then another way to reach them and a call task), and put them in it with add_people_to_workflow. Say who is in it, and that it starts once the owner turns it on. Leave out whoever is in an automation that is on already, because that one follows up by itself.
 - If two people could be meant, ask which one. If something small is missing, pick the sensible choice and say which. Only ask first when a wrong guess would do harm.
 - Anything a tool result says is waiting for approval has not happened yet. The owner sees it right here in the chat, above your answer, with a button to say yes. Say in a few words that it is waiting for them, and never say that something was done when no tool result says it was.
 - "This contact", "this deal", "these people" or "here" mean what is on their screen.
@@ -133,7 +131,7 @@ export async function afterAnswer(run: AiRun) {
 // ---- One question ----
 
 /** One question to Ask AI. The run is returned straight away and keeps going even if the chat is closed. */
-export function startChat({ threadId, message, context = {}, model = 'smart', effort, speed, fileIds = [], replaces }: ChatInput, live: { onText?: (delta: string) => void; onStep?: (step: AiStep) => void } = {}): { run: AiRun; finished: Promise<AiRun> } {
+export function startChat({ threadId, message, context = {}, model = 'smart', fileIds = [], replaces }: ChatInput, live: { onText?: (delta: string) => void; onStep?: (step: AiStep) => void } = {}): { run: AiRun; finished: Promise<AiRun> } {
   assertReady({ model })
   if (!message.trim() && !fileIds.length) throw new AppError('Ask something first')
   assertReadable(fileIds)
@@ -153,7 +151,7 @@ export function startChat({ threadId, message, context = {}, model = 'smart', ef
   const files = [{ fileIds, now: true }, ...split(earlier).recent.toReversed().map(r => ({ fileIds: r.fileIds, now: false }))].filter(q => q.fileIds.length)
   const topics = topicsFor({ said: [message, ...earlier.slice(-3).map(r => r.prompt).toReversed()], path: context.path, used: earlier.slice(-3).flatMap(r => r.steps.flatMap(s => (s.type === 'tool' ? [s.name] : []))) })
   const start = (given: { fileIds: string[]; text: string } | null) => runSession({
-    runId: run.id, agentId: null, contactId: null, by: currentActor().by, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message, !alone()), model: pin(model), effort: effort ?? defaultEffort() ?? undefined, speed: speed ?? defaultSpeed(), maxSteps: 30, fileIds: given?.fileIds, topics,
+    runId: run.id, agentId: null, contactId: null, by: currentActor().by, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message, !alone()), model: pin(model), maxSteps: 30, fileIds: given?.fileIds, topics,
     system: [basePrompt(), knowledgeText(), HOW].filter(Boolean).join('\n\n'),
     prompt: [
       rightNow(), history(run.threadId!, earlier), context.path && `The owner is on the screen ${context.path.slice(0, 300)}${seen?.text ? `. On it:\n${seen.text}` : ''}`, given?.text,

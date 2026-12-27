@@ -3,17 +3,16 @@ import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 import type { AiRunView } from '../../shared/ai.ts'
-import { AI_EFFORTS, AI_SPEEDS } from '../../shared/models.ts'
 import type { AiRun, WorkflowGraph } from '../../shared/types.ts'
 import { agentInput, agentReport, agentView, catchUp, deleteAgent, draftAgent, getAgent, listAgents, listRuns, markHandled, saveAgent, startAgent, templates } from '../ai/agents.ts'
 import { approvalView, approve, deny, editApproval, listApprovals, pendingCount } from '../ai/approvals.ts'
 import { afterAnswer, deleteThread, getThread, listThreads, restoreThread, startChat, updateThread } from '../ai/chat.ts'
 import { aiStatus, connect, disconnect, saveAiSettings } from '../ai/client.ts'
 import { modelChoice } from '../ai/companies.ts'
-import { draftReply, getBrief, morningText, rewrite, runAction, suggestUpdates, writeBrief } from '../ai/helpers.ts'
+import { draftReply, getBrief, morningText, rewrite, runAction, suggestUpdates, writeAbout, writeBrief } from '../ai/helpers.ts'
+import { listen, MOST } from '../ai/listen.ts'
 import { stopLive, stopRun } from '../ai/loop.ts'
 import { lookAt } from '../ai/screen.ts'
-import { MAX_AUDIO_BYTES, speakAudio, transcribeAudio } from '../ai/transcribe.ts'
 import { toolInfo } from '../ai/all-tools.ts'
 import { draftWorkflow } from '../ai/workflow-draft.ts'
 import { agents, aiRuns, db, files as fileRows } from '../db/index.ts'
@@ -24,6 +23,7 @@ import { contactsById, getContact } from '../services/contacts.ts'
 
 export const aiRoutes = new Hono()
 const id = z.string().min(1).max(64)
+const TOO_LONG = `That is too long. Dictate up to ${MOST.seconds / 60} minutes at a time.`
 const ask = z.string().trim().min(1).max(10_000)
 
 function runViews(rows: AiRun[]): AiRunView[] {
@@ -89,7 +89,7 @@ aiRoutes.get('/screen', c => { const { label, ideas = [] } = lookAt(c.req.query(
 aiRoutes.post('/chat', async c => {
   const input = await body(c, z.object({
     threadId: id.nullish(), message: z.string().max(60_000), context: z.object({ path: z.string().max(4000) }).partial().optional(),
-    model: modelChoice.optional(), effort: z.enum(AI_EFFORTS).optional(), speed: z.enum(AI_SPEEDS).optional(), fileIds: z.array(id).max(20).optional(), replaces: id.nullish(),
+    model: modelChoice.optional(), fileIds: z.array(id).max(20).optional(), replaces: id.nullish(),
   }))
   const events: { event: string; data: string }[] = []
   let wake = () => {}
@@ -112,31 +112,12 @@ aiRoutes.post('/chat', async c => {
   })
 })
 
-aiRoutes.post('/transcribe', async c => {
-  if (Number(c.req.header('content-length') ?? 0) > MAX_AUDIO_BYTES + 65_536) throw new AppError('That recording is too long. Keep voice notes under 25 MB.', { status: 413, code: 'too_big' })
-  const type = c.req.header('content-type') ?? ''
-  if (/^multipart\/form-data\b/i.test(type)) {
-    const form = await c.req.formData().catch(() => { throw new AppError('Could not read the audio upload', { status: 400, code: 'invalid' }) })
-    const file = form.get('file')
-    if (!(file instanceof Blob)) throw new AppError('No audio was sent', { status: 400, code: 'invalid' })
-    const lang = form.get('language')
-    return c.json(await transcribeAudio({ audio: new Uint8Array(await file.arrayBuffer()), mime: file.type || 'audio/webm', filename: file instanceof File ? file.name : undefined, language: typeof lang === 'string' ? lang : undefined }))
-  }
-  const bytes = new Uint8Array(await c.req.arrayBuffer())
-  return c.json(await transcribeAudio({ audio: bytes, mime: type || 'audio/webm', filename: c.req.query('name'), language: c.req.query('lang') ?? c.req.query('language') }))
-})
-aiRoutes.post('/speak', async c => {
-  const { text, voice } = await body(c, z.object({ text: z.string().trim().min(1).max(4000), voice: z.string().max(64).optional() }))
-  const { audio, mime, provider } = await speakAudio(text, voice)
-  c.header('Content-Type', mime)
-  c.header('X-Voice-Provider', provider)
-  return c.body(audio)
-})
-
 // ---- Helpers ----
 
+aiRoutes.post('/listen', async c => c.json(await listen(await body(c, z.object({ audio: z.base64().min(1).max(Math.ceil(MOST.bytes / 3) * 4, TOO_LONG), mime: z.string().max(100), seconds: z.number().min(0).max(MOST.seconds + 5, TOO_LONG) })))))
 aiRoutes.post('/reply', async c => c.json(await draftReply(await body(c, z.object({ contactId: id, channel: z.enum(['sms', 'email']), instruction: z.string().max(5000).optional() })))))
 aiRoutes.post('/rewrite', async c => { const { text, how } = await body(c, z.object({ text: z.string().min(1).max(20_000), how: z.string().trim().min(1).max(1000) })); return c.json(await rewrite(text, how)) })
+aiRoutes.post('/about', async c => { const { website, text } = await body(c, z.object({ website: z.string().trim().min(1).max(500), text: z.string().max(20_000).optional() })); return c.json(await writeAbout(website, text)) })
 aiRoutes.post('/action', async c => c.json({ result: await runAction(await body(c, z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()), contactId: id.nullish() }))) }))
 aiRoutes.get('/brief/:contactId', c => c.json(getBrief(c.req.param('contactId'))))
 aiRoutes.post('/brief/:contactId', async c => c.json(await writeBrief(c.req.param('contactId'))))

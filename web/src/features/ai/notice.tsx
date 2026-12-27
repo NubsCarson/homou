@@ -6,7 +6,6 @@ import { NEEDS, needText } from '@shared/needs'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { failedModel, UseInstead } from '@/features/models/instead'
-import { useOnline } from '@/features/needs/sleep'
 import { useGo } from '@/features/needs/use-need'
 import { api, type ApiError } from '@/lib/api'
 import { dateTime } from '@/lib/format'
@@ -26,18 +25,16 @@ export function AiNotice({ problem: { code: given, message, data }, use = 'use A
   // A test of a workflow step only passes on the words.
   const go = useGo(), code = message === needText('ai') ? 'not_connected' : given
   // One company does not answer. Without it, nothing is connected at all or your own limit is reached.
-  const company = failedModel(data)?.company, none = code === 'not_connected' && !company, mine = useOwnsAi(), why = useWhyOff(), online = useOnline()
-  const cloudNoKey = none && online && mine
+  const company = failedModel(data)?.company, none = code === 'not_connected' && !company, mine = useOwnsAi(), why = useWhyOff()
   return (
     <div role="status" className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]', className)}>
-      <p className="flex min-w-40 flex-1 items-start gap-2 text-pretty text-muted-foreground"><Sparkles className="mt-0.5 size-3.5 shrink-0" />{cloudNoKey ? (why ?? 'Local Claude and ChatGPT logins only work on your own computer. Add an API key here to use Ask AI and 24/7 cloud agents online, or run Homou on your computer to use your personal subscription.') : none ? why ?? `${NEEDS.ai.action} to ${use}.` : code === 'ai_paused' ? (mine ? 'AI is paused.' : 'AI is paused for the whole team. An owner can turn it back on.') : message}</p>
+      <p className="flex min-w-40 flex-1 items-start gap-2 text-pretty text-muted-foreground"><Sparkles className="mt-0.5 size-3.5 shrink-0" />{none ? why ?? `${NEEDS.ai.action} to ${use}.` : code === 'ai_paused' ? (mine ? 'AI is paused.' : 'AI is paused for the whole team. An owner can turn it back on.') : message}</p>
       <UseInstead code={code} data={data} onSwitch={onSwitch} onRetry={onRetry} />
       {!mine && ['ai_paused', 'not_connected', 'ai_limit'].includes(code) ? data === 'agent' && <Button size="xs" variant="outline" asChild><Link to="/agents">See your agents</Link></Button>
-        : code === 'ai_paused' ? <Button size="xs" variant="outline" disabled={resume.isPending} onClick={() => resume.mutate()}>{resume.isPending && <Spinner />}Turn back on</Button>
-        : cloudNoKey ? <Button size="xs" variant="outline" onClick={() => go('ai')}>Add an API key</Button>
-        : none ? <Button size="xs" variant="outline" onClick={() => go('ai')}>{NEEDS.ai.action}</Button>
+        : code === 'ai_paused' ? <Button type="button" size="xs" variant="outline" disabled={resume.isPending} onClick={() => resume.mutate()}>{resume.isPending && <Spinner />}Turn back on</Button>
+        : none ? <Button type="button" size="xs" variant="outline" onClick={() => go('ai')}>{NEEDS.ai.action}</Button>
         : code === 'not_connected' || code === 'ai_limit' ? <Button size="xs" variant="outline" asChild><Link to={company ? `/settings/connections#${company}` : data === 'agent' ? '/agents' : '/settings/ai'}>{data === 'agent' ? 'See your agents' : 'Open settings'}</Link></Button>
-        : onRetry && !/^model_(gone|closed)$/.test(code) && <Button size="xs" variant="outline" onClick={onRetry}>Try again</Button>}
+        : onRetry && !/^model_(gone|closed)$/.test(code) && <Button type="button" size="xs" variant="outline" onClick={onRetry}>Try again</Button>}
     </div>
   )
 }

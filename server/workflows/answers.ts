@@ -1,6 +1,6 @@
 import { TZDate } from '@date-fns/tz'
 import { format } from 'date-fns'
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { INTEREST_LABELS, INTERESTS, POSITIVE, type Interest, type WorkflowPerson } from '../../shared/campaigns.ts'
 import type { Who } from '../../shared/team.ts'
@@ -12,7 +12,6 @@ import { activities, contacts, db, emailSends, messages, withDeleted, workflowPe
 import { changed, currentActor, emit, runAs, type CrmEvent } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { getSetting } from '../lib/settings.ts'
-import { isMinorMention, stripQuotedReply } from '../providers/mail-kind.ts'
 import { logActivity, notify, takeBack } from '../services/activity.ts'
 import { findContact, setDnd, updateContact } from '../services/contacts.ts'
 import { noteEvent } from '../services/email-log.ts'
@@ -25,46 +24,26 @@ import { isDeleted } from '../services/trash.ts'
 import { endRun } from './engine.ts'
 import { addNote, endPerson, resumeHoles, sameCompany } from './people.ts'
 import { DAY, PRACTICE_DAY } from './plan.ts'
-import { engine, findPerson, findWorkflow, getRun, getVersion, getWorkflow, GOING, setPerson } from './runs.ts'
+import { engine, findPerson, findWorkflow, getRun, getVersion, getWorkflow, setPerson } from './runs.ts'
 import { BOUNCES, BOUNCES_FROM, pauseWorkflow } from './store.ts'
 
 // ---- What an answer says, by simple rules ----
 
-const SIGNATURE = /^(?:--|—|_{3,}|\*{3,}|sent from|get outlook|(?:best(?: regards)?|regards|kind regards|warm regards|many thanks|thanks|thank you|cheers|sincerely)[,.!]?$)/i
-const GREETING = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i
-function bodyLines(text: string) {
-  const lines = stripQuotedReply(text).split(/\r?\n/).map(l => l.trim()).filter(l => l && !GREETING.test(l))
-  const end = lines.findIndex((l, i) => i > 0 && SIGNATURE.test(l))
-  return end < 0 ? lines : lines.slice(0, end)
-}
 /** The first things they wrote, without the greeting, the signature and anything below it. */
 function opener(text: string) {
-  return bodyLines(text).slice(0, 6)
+  const lines = text.replace(/[’‘]/g, "'").split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i.test(l))
+  const end = lines.findIndex((l, i) => i > 0 && /^(--|—|_{3,}|\*{3,}|sent from|get outlook|best|regards|kind regards|warm regards|thanks|thank you|cheers|sincerely|>)/i.test(l))
+  return (end < 0 ? lines : lines.slice(0, end)).slice(0, 4)
 }
-const STOP_ALONE = /^\W*(?:(?:please|pls|kindly|bitte|por favor|s'il vous pla[iî]t)\s+)?(?:stop|stopall|stopp|unsubscribe|remove|opt[ -]?out|optout|take me off|unlist|dnc|cease and desist|do not call|abmelden|abbestellen|austragen|d[eé]sabonner|me d[eé]sabonner|d[eé]sinscrire|me d[eé]sinscrire|arr[eê]ter|dar(?:me)? de baja|baja|desuscribir(?:me)?|cancelar suscripci[oó]n|no me escriban?|cancellami|disiscrivimi|rimuovimi|annulla iscrizione|descadastrar|me descadastrar|cancelar inscri[cç][aã]o|afmelden|uitschrijven|verwijder mij)(?:[ ,]+(?:me|us|it|this|now|please|pls|thanks|thank you|asap|immediately|emails?|from (?:the|your|this) (?:list|emails?|mailing list)))*\W*$/i
-const STOP_ASKED = /\b(?:(?:please|kindly) unsubscribe|unsubscribe (?:me|us)|remove (?:me|us|my (?:e-?mail|name|address|info|number))|take (?:me|us|my (?:e-?mail|name)|this e-?mail) off|opt(?:ing)? (?:me |us )?out|stop (?:e-?mailing|mailing|sending|contacting|messaging|writing|spamming|bothering|reaching out)|(?:do not|don't|dont|never) (?:e-?mail|contact|write|message|send|bother|reach out)(?: to)? (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|(?:do not|don't|dont) call\b|never e-?mail\b|cease and desist|wrong e-?mail,? (?:please )?remove|no more (?:e-?mails|messages)|leave (?:me|us) alone|\bunlist\b|\bdnc\b|dar(?:me)? de baja|no me escriban?|cancelar suscripci[oó]n|desuscribirme|me d[eé]sabonner|me d[eé]sinscrire|ne plus m'[eé]crire|ne m'envoyez plus|bitte abmelden|nicht mehr (?:kontaktieren|schreiben)|keine (?:e-?mails|nachrichten) mehr|cancellami|disiscrivimi|non (?:scrivermi|contattarmi) pi[uù]|cancelar inscri[cç][aã]o|me descadastrar|n[aã]o me envie mais|afmelden|uitschrijven|geen e-?mails meer)\b/i
-const EXPLICIT_DIRECT_STOP = /\b(?:unsubscribe|stop (?:e-?mailing|contacting|messaging)|(?:do not|don't|dont|never) (?:e-?mail|contact) (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|cease and desist|dar(?:me)? de baja|bitte abmelden|me d[eé]sinscrire|me d[eé]sabonner|cancellami|afmelden)\b/i
-
-export { isMinorMention as isMinorReply, stripQuotedReply }
+const STOP_ALONE = /^\W*(?:please |pls )?(?:stop|unsubscribe|remove|opt[ -]?out|take me off)(?:[ ,]+(?:me|us|it|this|now|please|pls|thanks|thank you|asap|immediately|emails?|from (?:the|your|this) (?:list|emails?|mailing list)))*\W*$/i
+const STOP_ASKED = /\b(?:(?:please|kindly) unsubscribe|unsubscribe (?:me|us)|remove (?:me|us|my (?:e-?mail|name|address|info))|take (?:me|us|my (?:e-?mail|name)) off|opt(?:ing)? (?:me |us )?out|stop (?:e-?mailing|mailing|sending|contacting|messaging|writing|spamming|bothering)|(?:do not|don't|dont|never) (?:e-?mail|contact|write|message|send|bother)(?: to)? (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|no more e-?mails|leave (?:me|us) alone)\b/i
+/** Whether a short answer asks to be left alone. A long one is for a person to read. */
 export function asksToStop(text: string) {
-  if (isMinorMention(text)) return true
-  const lines = bodyLines(text), body = lines.join(' ')
-  if (!body) return false
-  return lines.some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(body.slice(0, 4000))
-}
-const isExplicitStop = (text: string) => {
-  const lines = bodyLines(text), body = lines.join(' ')
-  return !!body && (lines.some(l => STOP_ALONE.test(l)) || EXPLICIT_DIRECT_STOP.test(body.slice(0, 4000)))
-}
-export function stopAllForContact(contactId: string, reason: string) {
-  const active = db.select().from(workflowRuns).where(and(eq(workflowRuns.contactId, contactId), inArray(workflowRuns.status, [...GOING]))).all()
-  for (const run of active) endRun(run, 'stopped', reason)
-  for (const p of db.select().from(workflowPeople).where(eq(workflowPeople.contactId, contactId)).all()) {
-    if (!p.leftOut) endPerson(p, 'stopped', reason)
-  }
+  const lines = opener(text), head = lines.join(' ')
+  if (!head || head.split(/\s+/).length > 45) return false
+  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head)
 }
 engine.asksToStop = asksToStop
-engine.stopAllForContact = stopAllForContact
 const RULES: [Interest, RegExp, sure?: boolean][] = [
   ['wrong_person', /\b(wrong (person|contact|guy)|not the (right|best|correct) (person|contact)|no longer (with|at|works?|working)|(has|have) left the (company|firm|team|business)|doesn't work here|(you should|please|try to) (contact|reach out to|speak (to|with)|talk to|e-?mail) (?!me\b|us\b)|i('ve| have) (forwarded|passed) (this|your|it)|cc'?ing)/i],
   ['later', /\b(not (right )?now|not at (this|the) (time|moment)|maybe (later|next)|(next|early|later|end of|after the) (year|quarter|month|spring|summer|fall|autumn|winter|q[1-4]|new year|holidays)|in (a few|\d+|two|three|six|several|a couple of) (weeks|months)|(check|circle|come|touch|follow|reach) (back|base|up|out)( again)? (in|next|after|later)|too busy (right )?now|bad timing)\b/i],
@@ -133,16 +112,16 @@ function tell(contact: ContactView, w: Workflow, reply: Message, interest: Inter
   const title = NEWS[interest] && `${contact.name} ${NEWS[interest]}`, link = `/conversations/${reply.conversationId}`
   if (!title) return
   const line = takeBack('messages', link)
-  if (line || Date.now() - reply.createdAt < DAY) notify(title, { body: line?.body ?? `Answered "${w.name}"`, link, group: 'answers', who: contact.name, kind: 'message', about: contact.id, to: theirs(contact, reply) })
+  if (line || Date.now() - reply.createdAt < DAY) notify(title, { body: line?.body ?? `Replied to "${w.name}"`, link, group: 'answers', who: contact.name, kind: 'message', about: contact.id, to: theirs(contact, reply) })
 }
 
-const reading = (contact: ContactView, reply: Message, ours: Message | undefined) => [ours && `The business wrote: ${inline(ours.subject)}. ${inline(ours.body, 1000)}`, `The answer:\n${fence(contact.name, reply.body, 3000)}`].filter(Boolean).join('\n\n')
+const reading = (contact: ContactView, reply: Message, ours: Message | undefined) => [ours && `The business wrote: ${inline(ours.subject)}. ${inline(ours.body, 1000)}`, `The reply:\n${fence(contact.name, reply.body, 3000)}`].filter(Boolean).join('\n\n')
 /** Claude reads the answer when it is connected. Whatever goes wrong there, the label from the rules stays. */
 async function ask<T extends z.ZodType>(contact: ContactView, reply: Message, sendId: string, schema: T, system: string): Promise<z.infer<T> | null> {
   if (!claudeReady()) return null
   const ours = db.select().from(messages).where(eq(messages.id, sendId)).get()
   // On the AI of whoever this automation belongs to.
-  try { return (await runAs({ ...currentActor(), actor: 'workflow', runId: ours?.runId ?? undefined }, () => askJson({ kind: 'workflow', title: 'Read an answer to an email', contactId: contact.id, model: 'fast', schema, system, prompt: reading(contact, reply, ours) }))).data } catch (err) {
+  try { return (await runAs({ ...currentActor(), actor: 'workflow', runId: ours?.runId ?? undefined }, () => askJson({ kind: 'workflow', title: 'Read a reply to an email', contactId: contact.id, model: 'fast', schema, system, prompt: reading(contact, reply, ours) }))).data } catch (err) {
     if (!(err instanceof AppError)) console.error('[answer]', err)
     return null
   }
@@ -155,14 +134,14 @@ function stopColleagues(contact: ContactView, practice: boolean) {
   const domain = domainOf(contact.email)
   for (const { p, w, them } of db.select({ p: workflowPeople, w: workflows, them: { id: contacts.id, companyId: contacts.companyId, email: contacts.email } }).from(workflowPeople).innerJoin(workflows, eq(workflows.id, workflowPeople.workflowId)).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).leftJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId))
     .where(and(eq(workflows.practice, practice), sql`${contacts.id} <> ${contact.id}`, sql`(${contacts.companyId} = ${contact.companyId} or substr(${contacts.email}, ${-domain.length - 1}) = ${`@${domain}`})`, sql`((${workflowPeople.runId} is null and ${workflowPeople.leftOut} is null) or ${workflowRuns.status} in ('active', 'waiting'))`)).all())
-    if (w.settings.sending?.stopForCompany && sameCompany(contact, them)) endPerson(p, 'stopped', `${contact.name} at the same company answered`)
+    if (w.settings.sending?.stopForCompany && sameCompany(contact, them)) endPerson(p, 'stopped', `${contact.name} at the same company replied`)
 }
 
 type Sent = { sendId: string; workflowId: string | null }
 /** They asked for no more emails in an answer. */
 function leaves(e: CrmEvent, reply: Message) {
   const { sendId, workflowId } = e.data as Sent, p = findPerson(workflowId ?? '', e.contactId)
-  noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in an answer', ref: `unsubscribe:${reply.id}` })
+  noteEvent(sendId, { type: 'unsubscribe', at: reply.createdAt, detail: 'Asked for it in a reply', ref: `unsubscribe:${reply.id}` })
   if (p) setInterest(p, 'not_interested', reply.id)
 }
 /** All that counts of an answer from somebody who is deleted and did not come back for it. */
@@ -175,17 +154,9 @@ async function replied(e: CrmEvent) {
   const { sendId, workflowId, automatic } = e.data as Sent & { automatic: boolean }
   const contact = findContact(e.contactId), reply = db.select().from(messages).where(eq(messages.id, e.messageId ?? '')).get(), w = workflowId ? findWorkflow(workflowId) : undefined, p = findPerson(workflowId ?? '', contact?.id), sending = w?.settings.sending
   if (!contact || !reply) return
-  if (!automatic && isMinorMention(reply.body)) {
-    if (!contact.dnd.all) setDnd(contact.id, { all: true }, 'Possible minor — paused all outreach')
-    const address = addressOf(sendId, contact)
-    if (address) try { block([address], 'unsubscribed') } catch {}
-    stopAllForContact(contact.id, 'Possible minor — paused all outreach')
-    if (p) setInterest(p, 'not_interested', reply.id)
-    notify('Possible minor — paused all outreach', { body: `${contact.name} may be a minor. Do not disturb is on for all channels and active automations were stopped.`, link: `/conversations/${reply.conversationId}`, group: 'messages', who: contact.name, kind: 'message', about: contact.id, to: theirs(contact, reply) })
-    return
-  }
   const leave = () => leaves(e, reply)
-  if (!workflowId) return !automatic && asksToStop(reply.body) && (saysHowToStop({ workflowId, messageId: sendId }) || isExplicitStop(reply.body)) ? leave() : undefined
+  // What you write by hand is between you and them, unless it went to many at once: that one says to answer "stop".
+  if (!workflowId) return !automatic && asksToStop(reply.body) && saysHowToStop({ workflowId, messageId: sendId }) ? leave() : undefined
   if (automatic) return w && p && sending ? away(w, p, contact, reply, sendId) : undefined
 
   if (w && p) {
@@ -205,7 +176,7 @@ async function replied(e: CrmEvent) {
   // Rules are enough for a welcome email. Only answers to a list are worth asking Claude about.
   if (!sending) return
   const after = current(p)?.interest ?? null
-  const read = await ask(contact, reply, sendId, z.object({ meaning: z.enum([...INTERESTS.filter(i => i !== 'out_of_office'), 'stop', 'unclear']) }), `You sort answers to cold emails. Pick what this answer means:
+  const read = await ask(contact, reply, sendId, z.object({ meaning: z.enum([...INTERESTS.filter(i => i !== 'out_of_office'), 'stop', 'unclear']) }), `You sort replies to cold emails. Pick what this reply means:
 interested: wants to know more or go on. meeting: wants to talk or meet, or gives a time. question: asks something before deciding. later: not now, maybe another time. not_interested: says no. wrong_person: someone else decides this, or they left. stop: clearly asks not to be emailed again. unclear: none of these, such as only "thanks".`)
   // Labelled by hand while Claude was reading.
   if (!read || read.meaning === 'unclear' || (current(p)?.interest ?? null) !== after) return
@@ -240,7 +211,7 @@ function bounced(e: CrmEvent) {
     db.update(contacts).set({ emailStatus: 'invalid' }).where(eq(contacts.email, address)).run()
   }
   // A text or a call later on can still reach them. Their emails are passed over.
-  if (run && (!run.stepId || onlyEmailsAhead(getVersion(run.versionId)!.graph, run.stepId))) endRun(run, 'bounced', detail ?? 'The email came back')
+  if (run && (!run.stepId || onlyEmailsAhead(getVersion(run.versionId)!.graph, run.stepId))) endRun(run, 'bounced', detail ?? 'The email bounced')
   const w = workflowId ? findWorkflow(workflowId) : undefined
   if (w) checkWorkflowBounces(w)
   // After the automation, so that one bad list pauses that and not also every mailbox it used.
@@ -253,7 +224,7 @@ function checkWorkflowBounces(w: Workflow) {
   const since = getSetting<Record<string, number>>(BOUNCES_FROM)?.[w.id] ?? 0
   const n = db.select({ sent: sql<number>`count(*)`, back: sql<number>`count(${emailSends.bouncedAt})` }).from(emailSends).where(and(eq(emailSends.workflowId, w.id), eq(emailSends.practice, w.practice), sql`${emailSends.sentAt} > ${since}`)).get()!
   if (!tooManyBack(n, s.bounceLimit)) return
-  pauseWorkflow(w.id, `${BOUNCES}, ${n.back} of ${n.sent}. Check the addresses before you carry on`, { body: `${n.back} of its ${n.sent} emails came back. More of them would hurt your mailboxes, so check the addresses first.` })
+  pauseWorkflow(w.id, `${BOUNCES}, ${n.back} of ${n.sent}. Check the addresses before you carry on`, { body: `${n.back} of its ${n.sent} emails bounced. More of them would hurt your mailboxes, so check the addresses first.` })
 }
 
 function unsubscribed(e: CrmEvent) {

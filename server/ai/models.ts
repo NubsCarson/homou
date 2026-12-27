@@ -5,7 +5,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
 import type { AiStatus } from '../../shared/ai.ts'
-import type { AiEffort, AiSpeed, ClaudeSignIn, ModelTier } from '../../shared/models.ts'
+import type { ClaudeSignIn, ModelTier } from '../../shared/models.ts'
 import { AppError } from '../lib/errors.ts'
 import { DATA_DIR } from '../lib/paths.ts'
 import { claudeCode, findClaudeCode } from './claude-code.ts'
@@ -23,8 +23,7 @@ export type ModelRequest = {
   prompt: string
   files?: ModelFile[]
   model: ModelTier
-  effort: AiEffort
-  speed?: AiSpeed
+  effort: 'low' | 'medium'
   schema?: z.ZodType
   tools?: ModelTool[]
   /** How many times it may go back and forth with tools. */
@@ -85,11 +84,9 @@ function lockedDown(signal: AbortSignal): Options {
   return { title: 'Homou', tools: [], strictMcpConfig: true, permissionMode: 'dontAsk', settingSources: [], skills: [], plugins: [], persistSession: false, verbatimPrompts: true, cwd, env: childEnv(), abortController }
 }
 
-const claudeEffort = (effort: AiEffort): 'low' | 'medium' | 'high' | 'xhigh' | undefined => (effort === 'off' ? undefined : effort === 'minimal' ? 'low' : effort)
-
 export const viaSignin: Driver = async req => {
   const tools = req.tools?.map(t => tool(t.name, t.description, (z.fromJSONSchema(leanSchema(t.input)) as z.ZodObject).shape, async args => { const r = await t.run(args); return { content: [{ type: 'text' as const, text: r.text }], isError: r.failed } }))
-  const content = contentOf(req), effort = claudeEffort(req.effort)
+  const content = contentOf(req)
   const asMessage = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null } }
   let result: SDKResultMessage | undefined, limit: SDKRateLimitInfo | undefined, reason: string | undefined
   const program = await claudeCode().catch(() => { throw notInstalled() })
@@ -97,7 +94,7 @@ export const viaSignin: Driver = async req => {
     for await (const m of query({
       prompt: typeof content === 'string' ? content : asMessage(),
       options: {
-        ...lockedDown(req.signal), pathToClaudeCodeExecutable: program, systemPrompt: req.system, model: MODELS[req.model], ...(effort ? { effort } : {}), maxTurns: req.maxTurns, includePartialMessages: !!req.onText,
+        ...lockedDown(req.signal), pathToClaudeCodeExecutable: program, systemPrompt: req.system, model: MODELS[req.model], effort: req.effort, maxTurns: req.maxTurns, includePartialMessages: !!req.onText,
         ...(tools?.length ? { mcpServers: { crm: createSdkMcpServer({ name: 'crm', version: '1.0.0', tools, alwaysLoad: true }) }, allowedTools: ['mcp__crm__*'] } : {}),
         ...(req.schema ? { outputFormat: { type: 'json_schema' as const, schema: z.toJSONSchema(req.schema, { target: 'draft-7' }) as Record<string, unknown> } } : {}),
       },
@@ -152,17 +149,14 @@ export const viaKey = (apiKey: string): Driver => async req => {
   const client = new Anthropic({ apiKey, authToken: null, baseURL: 'https://api.anthropic.com', timeout: 60_000, maxRetries: 2 })
   const messages: Anthropic.MessageParam[] = [{ role: 'user', content: contentOf(req) }]
   try {
-    const effort = claudeEffort(req.effort), fast = req.speed === 'fast'
-    const outputConfig = { ...(effort ? { effort } : {}), ...(req.schema ? { format: zodOutputFormat(req.schema) } : {}) }
     for (let turn = 0; turn < req.maxTurns; turn++) {
       if (turn) req.goOn?.()
       const stream = client.messages.stream({
         model: MODELS[req.model], max_tokens: 16_000, messages, cache_control: { type: 'ephemeral' },
         system: [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }],
-        ...(Object.keys(outputConfig).length ? { output_config: outputConfig } : {}),
-        ...(fast ? { speed: 'fast' as const } : {}),
+        output_config: { effort: req.effort, ...(req.schema ? { format: zodOutputFormat(req.schema) } : {}) },
         ...(req.tools?.length ? { tools: req.tools.map(t => ({ name: t.name, description: t.description, input_schema: leanSchema(t.input) as Anthropic.Tool.InputSchema })) } : {}),
-      }, { signal: req.signal, ...(fast ? { headers: { 'anthropic-beta': 'fast-mode-2026-02-01' } } : {}) })
+      }, { signal: req.signal })
       if (req.onText) stream.on('text', req.onText)
       const reply = await stream.finalMessage()
       const used = { input: reply.usage.input_tokens, output: reply.usage.output_tokens, cacheRead: reply.usage.cache_read_input_tokens ?? 0, cacheWrite: reply.usage.cache_creation_input_tokens ?? 0 }

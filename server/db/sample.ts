@@ -1,6 +1,6 @@
 import { TZDate } from '@date-fns/tz'
 import { format } from 'date-fns'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { Channel } from '../../shared/types.ts'
 import { bookAppointment, listCalendars } from '../services/calendars.ts'
 import { createCompany } from '../services/companies.ts'
@@ -11,7 +11,7 @@ import { createNote, createTask } from '../services/tasks.ts'
 import { changed, runAs } from '../lib/bus.ts'
 import { getAccount, getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { addSampleAutomations, removeSampleAutomations, stageAt } from './sample-automations.ts'
-import { activities, appointments, calls, companies, contacts, contactTags, conversations, db, messages, notifications, opportunities, tags, tasks, withDeleted } from './index.ts'
+import { activities, appointments, calls, companies, contacts, conversations, db, messages, opportunities, withDeleted } from './index.ts'
 
 const HOUR = 3_600_000, DAY = 24 * HOUR
 type Line = [hoursAgo: number, direction: 'in' | 'out', channel: Channel, body: string, subject?: string]
@@ -96,40 +96,15 @@ export function addSampleData() {
   changed('workflows', 'emails', 'contacts', 'companies', 'opportunities', 'conversations', 'messages', 'tasks', 'notes', 'appointments', 'activities', 'dashboard', 'reports')
 }
 
-const SAMPLE_TAGS = [...new Set(PEOPLE.map(p => p.tag))]
-
 /** Removes only the made-up people and companies. Anything you added stays. */
 export function removeSampleData() {
   // For good, also the ones you deleted yourself. They were never real.
-  const { contactIds, links } = withDeleted(() => {
-    const contactIds = db.select({ id: contacts.id }).from(contacts).where(eq(contacts.sample, true)).all().map(c => c.id)
-    if (!contactIds.length) return { contactIds, links: [] as string[] }
-    const convIds = db.select({ id: conversations.id }).from(conversations).where(inArray(conversations.contactId, contactIds)).all().map(r => r.id)
-    const taskIds = db.select({ id: tasks.id }).from(tasks).where(inArray(tasks.contactId, contactIds)).all().map(r => r.id)
-    const dealIds = db.select({ id: opportunities.id }).from(opportunities).where(inArray(opportunities.contactId, contactIds)).all().map(r => r.id)
-    const apptIds = db.select({ id: appointments.id }).from(appointments).where(inArray(appointments.contactId, contactIds)).all().map(r => r.id)
-    return {
-      contactIds,
-      links: [
-        ...contactIds.map(id => `/contacts/${id}`),
-        ...convIds.map(id => `/conversations/${id}`),
-        ...taskIds.map(id => `/tasks?open=${id}`),
-        ...dealIds.map(id => `/opportunities?deal=${id}`),
-        ...apptIds.map(id => `/calendar?appointment=${id}`),
-      ],
-    }
-  })
-  eraseContacts(contactIds)
+  eraseContacts(withDeleted(() => db.select({ id: contacts.id }).from(contacts).where(eq(contacts.sample, true)).all()).map(c => c.id))
   removeSampleAutomations()
   for (const id of getSetting<string[]>('sample_companies') ?? []) {
     const inUse = withDeleted(() => db.select({ id: contacts.id }).from(contacts).where(eq(contacts.companyId, id)).get())
     if (!inUse) db.delete(companies).where(eq(companies.id, id)).run()
   }
-  for (const tag of db.select({ id: tags.id }).from(tags).where(inArray(tags.name, SAMPLE_TAGS)).all()) {
-    const used = db.select({ id: contactTags.contactId }).from(contactTags).where(eq(contactTags.tagId, tag.id)).limit(1).get()
-    if (!used) db.delete(tags).where(eq(tags.id, tag.id)).run()
-  }
-  if (links.length) db.delete(notifications).where(inArray(notifications.link, links)).run()
   removeSetting('sample_companies')
-  changed('workflows', 'emails', 'contacts', 'companies', 'opportunities', 'conversations', 'messages', 'tasks', 'notes', 'appointments', 'tags', 'notifications', 'activities', 'dashboard', 'reports')
+  changed('workflows', 'emails', 'companies', 'activities', 'dashboard', 'reports')
 }

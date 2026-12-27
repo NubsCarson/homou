@@ -186,7 +186,7 @@ async function inTurn<T>(line: Line, signal: AbortSignal | undefined, fn: () => 
 }
 
 export type Usage = { inputTokens: number; outputTokens: number; costUsd: number; valueUsd: number }
-export type CallOptions = Pick<ModelRequest, 'system' | 'prompt' | 'files' | 'schema' | 'tools' | 'onText'> & Partial<Pick<ModelRequest, 'effort' | 'speed' | 'maxTurns' | 'signal'>> & {
+export type CallOptions = Pick<ModelRequest, 'system' | 'prompt' | 'files' | 'schema' | 'tools' | 'onText'> & Partial<Pick<ModelRequest, 'effort' | 'maxTurns' | 'signal'>> & {
   model?: ModelChoice
   /** Whose question it is, by id. Left out: whoever asks right now. */
   who?: string
@@ -234,7 +234,7 @@ export async function callModel({ urgent = true, timeoutMs = 120_000, driver, on
     throw problemError(err, about(err.until))
   }
 }
-function problemError({ code, message }: ClaudeProblem, data: ModelErrorData) {
+export function problemError({ code, message }: ClaudeProblem, data: ModelErrorData) {
   if (code === 'signin' || code === 'key') return new AppError(message, { status: 409, code: 'not_connected', data })
   if (code === 'plan_limit' || code === 'credits') return new AppError(message, { status: 429, code: 'ai_limit', data })
   return new AppError(message, { status: 503, code: code === 'offline' ? 'offline' : 'ai_busy', data })
