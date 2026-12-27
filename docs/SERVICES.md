@@ -96,7 +96,7 @@ Read on 2026-12-24. One driver for each way of talking, in `server/ai/providers/
 - `prepareCall` answers with everything there is and not with the id of the new call. It is the last one to that number that is still `CallPrepared`.
 - A real call needs a yes there, the number on its list, a posture other than `LocalSafe` and no kill switch. `inTheWay` says which one is missing.
 - It does not say when a call began or ended. The first and the last thing that was said do, and otherwise when the CRM saw it, which looks every 3 seconds while a call is open.
-- A real call is started with `pnpm bluebox call live` and gets an id of its own. It is the first one to that number that was not there when the CRM made its call ready. Only a practice call keeps the id.
+- A real call is started with the command from `metadata.preparedCalls`. The CRM shows it as it is and never puts one together. A call through a phone company gets an id of its own then: the first one to that number that was not there when the CRM made its call ready. The others keep the id.
 - It records nothing.
 - There is no word on whether somebody picked up. When only we spoke, it counts as no answer.
 

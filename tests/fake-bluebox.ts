@@ -23,11 +23,14 @@ export async function startFakeBluebox(port = 0) {
     asked: [] as { action: string; payload: Record<string, unknown> }[], requests: [] as string[],
     of(sid: string) { const call = fake.calls.find(c => c.callId === sid); if (!call) throw new Error(`Unknown callId "${sid}".`); return call },
     person: {
-      /** In a terminal, with the fingerprint. It gets an id of its own, and the one that was made ready stays as it is. */
-      live(destination: string, mode = 'MacContinuity') {
-        const { posture, killSwitch, allowlist } = fake.policy, callId = `call-live-${Date.now()}${++count}`
-        if (killSwitch || posture === 'LocalSafe' || !allowlist.includes(destination)) throw new Error(`Live dial blocked under ${posture}`)
-        fake.calls.push({ callId, destination, voiceId: 'af_heart', mode, status: 'CallLive', turnCount: 0 })
+      /** In a terminal, with the fingerprint. Through a phone company it gets an id of its own. */
+      live(sid: string) {
+        const call = fake.of(sid), { posture, killSwitch, allowlist } = fake.policy
+        if (killSwitch || posture === 'LocalSafe' || !allowlist.includes(call.destination)) throw new Error(`Live dial blocked under ${posture}`)
+        if (call.mode !== 'Carrier') { call.status = 'CallLive'; return sid }
+        call.status = 'CallEnded'
+        const callId = `call-live-${Date.now()}${++count}`
+        fake.calls.push({ ...call, callId, status: 'CallLive' })
         return callId
       },
       approve(sid: string) {
@@ -47,7 +50,7 @@ export async function startFakeBluebox(port = 0) {
   }
   const snapshot = () => ({
     mode: 'live', version: '0.1.0', dataDir, baseUrl: fake.url, policy: fake.policy, voice: { daemonStatus: 'DaemonReady', voices: fake.voices }, call: { audioLeaseOwner: '', callIds: fake.calls.map(c => c.callId), calls: fake.calls },
-    metadata: { transcripts: Object.fromEntries(fake.calls.filter(c => c.turnCount > 0 || !OVER.includes(c.status)).slice(-25).flatMap(c => (fake.transcripts[c.callId] ? [[c.callId, fake.transcripts[c.callId]]] : []))), lastNotice: '', counter: count },
+    metadata: { transcripts: Object.fromEntries(fake.calls.filter(c => c.turnCount > 0 || !OVER.includes(c.status)).slice(-25).flatMap(c => (fake.transcripts[c.callId] ? [[c.callId, fake.transcripts[c.callId]]] : []))), preparedCalls: Object.fromEntries(fake.calls.filter(c => c.status === 'CallPrepared' && c.mode !== 'Rehearsal').map(c => [c.callId, { task: 'A call', command: `pnpm bluebox call live --id ${c.callId}` }])), lastNotice: '', counter: count },
   })
   function act(action: string, payload: Record<string, unknown>): [number, unknown] {
     fake.asked.push({ action, payload })

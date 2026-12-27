@@ -13,7 +13,7 @@ import { isTeammate } from './twilio-sync.ts'
 
 type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; unlisted?: boolean; before?: string[]; as?: string; live?: number; call?: Pick<Call, 'id' | 'contactId'> }
 const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000
-const NOT_YET = ['CallPrepared', 'CallArming', 'CallArmed'], VOICE = /^[\w.-]+$/
+const NOT_YET = ['CallPrepared', 'CallArming', 'CallArmed']
 const open = () => getSetting<Record<string, Open>>(OPEN) ?? {}
 function keep(sid: string, call: Open | null) {
   const { [sid]: _, ...rest } = open()
@@ -21,14 +21,14 @@ function keep(sid: string, call: Open | null) {
   changed('calls')
 }
 
-export async function prepareInBluebox({ phone, contactId, practice }: Dialed): Promise<Dialed['approve']> {
-  const s = blueboxSettings(), { call, policy } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, ...(s.voice && { voiceId: s.voice }) })
+/** `about` is what the call is for. Bluebox shows it when it asks for the yes. */
+export async function prepareInBluebox({ phone, contactId, practice }: Dialed, about?: string): Promise<Dialed['approve']> {
+  const s = blueboxSettings(), { call, policy, metadata } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, ...(about && { objective: about.slice(0, 300) }), ...(s.voice && { voiceId: s.voice }) })
   const known = open(), sid = call.calls.findLast(c => c.destination === phone && c.status === 'CallPrepared' && !known[c.callId])?.callId
   if (!sid || !SID.test(sid)) throw new AppError('Bluebox took the call, but did not say which one it is. Look for it there.', { status: 502, code: 'bluebox' })
-  const before = practice ? undefined : call.calls.filter(c => c.destination === phone).map(c => c.callId)
+  const before = s.mode === 'Carrier' ? call.calls.filter(c => c.destination === phone).map(c => c.callId) : undefined
   keep(sid, { phone, contactId, practice, by: currentActor().by, at: Date.now(), unlisted: !contactId && isTeammate(phone), before })
-  const start = s.mode === 'Rehearsal' ? null : `pnpm bluebox call live --mode ${s.mode} --to ${phone}${s.voice && VOICE.test(s.voice) ? ` --voice ${s.voice}` : ''}`
-  return { sid, url: consoleOf(s), note: inTheWay(policy, s.mode, phone), start }
+  return { sid, url: consoleOf(s), note: inTheWay(policy, s.mode, phone), start: metadata.preparedCalls[sid]?.command }
 }
 
 export function callInBluebox(sid: string): BlueboxCall {
@@ -55,7 +55,7 @@ function giveUp(sid: string, o: Open) {
   keep(sid, null)
 }
 
-/** A real call is started at the Mac itself and gets a number of its own there. It is the first one to that phone that was not there when this one was made ready. */
+/** A call through a phone company gets an id of its own when it is started. It is the first one to that phone that was not there when this one was made ready. */
 function realOne(o: Open, all: Snapshot['call']['calls']) {
   const taken = new Set(Object.values(open()).flatMap(other => other.as ?? []))
   return o.before && all.find(c => c.destination === o.phone && !NOT_YET.includes(c.status) && !o.before!.includes(c.callId) && !taken.has(c.callId))?.callId
@@ -63,8 +63,6 @@ function realOne(o: Open, all: Snapshot['call']['calls']) {
 async function follow(sid: string, was: Open, { call, metadata }: Snapshot, justLooked: boolean) {
   const as = was.as ?? realOne(was, call.calls), o = as ? { ...was, as } : was, there = call.calls.find(c => c.callId === (as ?? sid)), now = Date.now()
   if (!there || NOT_YET.includes(there.status)) return
-  // The one that was only made ready would wait there for ever.
-  if (as && !was.as && call.calls.some(c => c.callId === sid && NOT_YET.includes(c.status))) await tellBluebox('killCall', { callId: sid }).catch(() => undefined)
   const over = there.status !== 'CallLive', failed = there.status === 'CallFailed', turns = (metadata.transcripts[there.callId] ?? []).map(t => ({ ...t, at: Date.parse(t.timestamp) || now }))
   if (!over) return o.live || keep(sid, { ...o, live: now, ...(!o.unlisted && { call: logged(sid, o) }) })
   const began = Math.min(o.live ?? now, turns[0]?.at ?? now), nobodyWasCalled = !o.live && !there.turnCount && !failed && there.status !== 'CallCompleted'

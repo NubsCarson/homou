@@ -25,6 +25,7 @@ import { addResult, listResults, saveResults } from '../services/call-results.ts
 import { alone, isAdmin, noRight } from '../services/members.ts'
 import { byHand, cannotRing, personOf, usualNumber, usesOf, whoseNumber } from '../services/phone-numbers.ts'
 import { lookNow, numberBought } from '../services/registration.ts'
+import { getTask } from '../services/tasks.ts'
 
 export const phoneRoutes = new Hono()
 const short = z.string().max(200)
@@ -101,7 +102,7 @@ phoneRoutes.get('/from', c => c.json(usualNumber(c.req.query('contactId') || nul
 phoneRoutes.post('/dial', async c => {
   const b = await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional() })), to = prepareCall(b), start = to.provider && callProvider(to.provider)?.start
   if (!start) return c.json(to)
-  try { return c.json({ ...to, approve: await start(to) }) } catch (err) { if (b.tab) holdLine(b.tab, false); throw err }
+  try { return c.json({ ...to, approve: await start(to, b.taskId && getTask(b.taskId).title) }) } catch (err) { if (b.tab) holdLine(b.tab, false); throw err }
 })
 /** Which window is on a call, so that no other one starts a second. */
 phoneRoutes.post('/line', async c => { const b = await body(c, z.object({ tab: short, on: z.boolean() })); holdLine(b.tab, b.on); return c.json({ ok: true }) })

@@ -9,7 +9,7 @@ import { getSetting, setSetting } from '../lib/settings.ts'
 type Policy = { posture: string; killSwitch: boolean; allowlist: string[] }
 type Row = { callId: string; destination: string; status: string; turnCount: number }
 type Turn = { speaker: string; text: string; timestamp: string }
-export type Snapshot = { policy: Policy; voice: { voices: { voiceId: string; name: string; active: boolean }[] }; call: { calls: Row[] }; metadata: { transcripts: Record<string, Turn[]> } }
+export type Snapshot = { policy: Policy; voice: { voices: { voiceId: string; name: string; active: boolean }[] }; call: { calls: Row[] }; metadata: { transcripts: Record<string, Turn[]>; preparedCalls: Record<string, { command: string }> } }
 
 const USUAL: BlueboxSettings = { url: 'http://127.0.0.1:4290', mode: 'Rehearsal', voice: null }
 const ON_THIS_COMPUTER = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/
