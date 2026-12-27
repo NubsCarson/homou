@@ -11,7 +11,7 @@ import { acquireLock, releaseLock } from '../server/services/locks.ts'
 import { sendMessage } from '../server/services/messages.ts'
 import { block, digestOf, listBlocked, unblock } from '../server/services/never-email.ts'
 import { countOpportunities, createOpportunity, createPipeline, listOpportunities } from '../server/services/opportunities.ts'
-import { createToken, revokeToken } from '../server/services/tokens.ts'
+import { createToken, listTokens, revokeToken } from '../server/services/tokens.ts'
 import { onAnswer, parseOooReturnDate } from '../server/workflows/answers.ts'
 import { FIRST_ID } from '../shared/team.ts'
 
@@ -181,6 +181,57 @@ describe('personal API tokens and external approval staging', () => {
 
     revokeToken(FIRST_ID, agentToken.id)
     revokeToken(FIRST_ID, readOnly.id)
+  })
+
+  it('blocks always_ask tokens from minting new tokens or enrolling contacts into automations', async () => {
+    const contact = createContact({ firstName: 'Casey', lastName: 'Enrollee', email: 'casey-enrollee@example.com' })
+    const wfId = crypto.randomUUID(), verId = crypto.randomUUID()
+    const graph = { triggers: [], steps: [{ id: 's1', type: 'send_email', name: 'Email 1', config: {} }] }
+    const settings = { allowReentry: false, stopOnResponse: true, sending: { windows: [{ days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '09:00', end: '17:00' }], timezone: 'UTC', startDate: null, endDate: null, dailyLimit: 50, newPerDay: null, followUpsFirst: true, gapMin: null, gapRandom: null, perCompanyDay: null, stopOnAutoReply: false, stopForCompany: false, pauseOnBounces: false, bounceLimit: null, onInterested: null, includeCustomers: false, includeBusy: false, sharedAddresses: false } }
+    db.insert(workflows).values({ id: wfId, name: 'Live Outbound Sequence', status: 'published', draft: graph as any, settings: settings as any, versionId: verId, practice: false }).run()
+    db.insert(workflowVersions).values({ id: verId, workflowId: wfId, version: 1, graph: graph as any, settings: settings as any }).run()
+
+    const restricted = createToken(FIRST_ID, { name: 'Restricted Agent', outboundMode: 'always_ask' })
+    const trusted = createToken(FIRST_ID, { name: 'Trusted Agent', outboundMode: 'follow_user' })
+    const beforeTokenCount = listTokens(FIRST_ID).length
+
+    try {
+      for (const door of ['team', 'home'] as const) {
+        setSetting('team_address', door === 'team' ? 'https://crm.example.com' : null)
+
+        const mintUnrestricted = await jsonReq('POST', '/api/tokens', { name: 'Escalated Token', outboundMode: 'follow_user' }, { authorization: `Bearer ${restricted.token}` }, door)
+        expect(mintUnrestricted.status).toBe(403)
+        expect((await mintUnrestricted.json() as { code: string }).code).toBe('approval_required')
+
+        const mintRestricted = await jsonReq('POST', '/api/tokens', { name: 'Child Token', outboundMode: 'always_ask' }, { authorization: `Bearer ${restricted.token}` }, door)
+        expect(mintRestricted.status).toBe(403)
+        expect((await mintRestricted.json() as { code: string }).code).toBe('approval_required')
+
+        const enrollBlocked = await jsonReq('POST', `/api/workflows/${wfId}/people`, { contactIds: [contact.id] }, { authorization: `Bearer ${restricted.token}` }, door)
+        expect(enrollBlocked.status).toBe(403)
+        expect((await enrollBlocked.json() as { code: string }).code).toBe('approval_required')
+      }
+
+      expect(listTokens(FIRST_ID)).toHaveLength(beforeTokenCount)
+      expect(db.select().from(workflowPeople).where(eq(workflowPeople.workflowId, wfId)).all()).toHaveLength(0)
+
+      setSetting('team_address', 'https://crm.example.com')
+      const trustedEnroll = await jsonReq('POST', `/api/workflows/${wfId}/people`, { contactIds: [contact.id] }, { authorization: `Bearer ${trusted.token}` }, 'team')
+      expect(trustedEnroll.status).toBe(200)
+      expect(db.select().from(workflowPeople).where(eq(workflowPeople.workflowId, wfId)).all()).toHaveLength(1)
+
+      const trustedMint = await jsonReq('POST', '/api/tokens', { name: 'Trusted Child', outboundMode: 'always_ask' }, { authorization: `Bearer ${trusted.token}` }, 'team')
+      expect(trustedMint.status).toBe(201)
+      const minted = await trustedMint.json() as { id: string }
+      revokeToken(FIRST_ID, minted.id)
+    } finally {
+      revokeToken(FIRST_ID, restricted.id)
+      revokeToken(FIRST_ID, trusted.id)
+      db.delete(workflowPeople).where(eq(workflowPeople.workflowId, wfId)).run()
+      db.delete(workflowRuns).where(eq(workflowRuns.workflowId, wfId)).run()
+      db.delete(workflowVersions).where(eq(workflowVersions.workflowId, wfId)).run()
+      db.delete(workflows).where(eq(workflows.id, wfId)).run()
+    }
   })
 
   it('enforces team member RBAC and row visibility for Bearer API tokens', async () => {

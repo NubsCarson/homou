@@ -81,10 +81,13 @@ function tokenAllowsScope(token: ApiTokenView, path: string, reads: boolean): bo
 
 function tokenOutboundBlocked(token: ApiTokenView, method: string, reqPath: string, json: unknown): string | null {
   if (token.outboundMode !== 'always_ask') return null
-  if (method === 'POST' && /^\/api\/ai\/approvals\/[^/]+\/approve$/.test(reqPath)) return 'This API token cannot approve requests. Ask a person to approve it.'
-  if (method === 'POST' && reqPath === '/api/contacts/message') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
-  if (method === 'POST' && reqPath === '/api/messages' && (json as { channel?: string } | null)?.channel !== 'comment') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
-  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/publish$/.test(reqPath)) return 'This API token must ask before starting an automation. Ask a person to turn it on.'
+  const path = reqPath.replace(/\/+$/, '')
+  if (method === 'POST' && /^\/api\/ai\/approvals\/[^/]+\/approve$/.test(path)) return 'This API token cannot approve requests. Ask a person to approve it.'
+  if (method === 'POST' && path === '/api/tokens') return 'This API token cannot create API tokens. Ask a person to create one.'
+  if (method === 'POST' && path === '/api/contacts/message') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
+  if (method === 'POST' && path === '/api/messages' && (json as { channel?: string } | null)?.channel !== 'comment') return 'This API token must ask before sending. Stage a draft under /api/ai/approvals instead.'
+  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/publish$/.test(path)) return 'This API token must ask before starting an automation. Ask a person to turn it on.'
+  if (method === 'POST' && /^\/api\/workflows\/[^/]+\/people$/.test(path)) return 'This API token must ask before adding people to an automation. Ask a person to add them.'
   return null
 }
 
