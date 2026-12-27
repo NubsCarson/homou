@@ -63,6 +63,21 @@ Read on 2026-12-24. One driver for each way of talking, in `server/ai/providers/
 - An email that waited for Google asks again before it goes out by itself: a reply since, the never-email list, a pause, the hours, and whether the automation is over for them.
 - After waking up nothing goes on until every mailbox was read, or 10 minutes have passed.
 
+## Resend
+Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has tried it with a real account yet.
+- **It gives every email another Message-ID** than the one it was sent with. So our own ID also stands in `References`, and a reply carries it back. The inbox check cannot find such an email, so it is not offered.
+- **The webhook `email.received` has no text in it.** The email is fetched with its ID, which needs a key with full access. A webhook hears of the whole account, so what went to another address is left alone.
+- An answer that is not a 200 makes them send the same event again. The ID of the email keeps it from coming in twice.
+- The same `Idempotency-Key` sends an email once, for 24 hours.
+- A wrong key is a 400, 401 or 403, depending on what was asked. Only the words say which it is.
+
+## Mail servers
+- **Proton Mail Bridge** listens on this computer with a certificate it made itself. That one is taken here and nowhere else.
+- **A server elsewhere has to encrypt** before the password goes out, also when it says that it cannot.
+- Reading asks for the folder with `EXAMINE`, so nothing is marked as read over there. How far it got is the number of the last email (`UID`). When a server counts anew (`UIDVALIDITY`), the last week is read again, and the Message-ID keeps out what is here.
+- Gmail reads the Bcc line of an email and takes it out. Other servers pass it on to everybody, so it is not written at all.
+- A login that was refused is not tried again by itself, because some providers lock the account.
+
 ## Twilio
 - **No public address needed.** Incoming texts can be listed even when no webhook is set. Calls connect from the browser outwards. What happens while the CRM is closed (ringing, voicemail) is a small script in the owner's own Twilio account.
 - **A trial account does not work.** It blocks recording, calling a browser and texts in your own words.

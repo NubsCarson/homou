@@ -17,6 +17,7 @@
 **Connections**
 - When your CRM runs at Cloudflare for free, its card shows how much of the day's limit is used and warns you from 80%. Once it is used up, a proper page says at what time it is back, in your own time.
 - OpenAI, Gemini, Grok and the others work when your CRM runs at Cloudflare. Only Claude did.
+- **Email without Google:** connect Proton, Fastmail, Zoho or any other mail server with your password, or Resend with a key. Both are under Settings, Connections, below Google. Replies, bounces, automations and the daily limits work the same as with a Google mailbox, and only people in your contacts come in until you say otherwise.
 - When a connection stops working, a bar at the top of every screen says what is wrong, with one button to the fix. You can hide it until tomorrow, and it comes back if it is still not solved.
 
 **Contacts, companies and opportunities**
