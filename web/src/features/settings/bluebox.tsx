@@ -11,7 +11,6 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
 import { useOnline } from '@/features/needs/sleep'
 import { api, showError } from '@/lib/api'
 import { BLUEBOX } from '@/lib/queries'
@@ -40,7 +39,7 @@ function Connect({ usual }: { usual: string }) {
       <p className="text-pretty text-muted-foreground">{NEEDS.bluebox.why} Texts and calls to you still need Twilio.</p>
       <Steps>
         <li><Out href="https://blueboxphone.com">Get Bluebox</Out> and start it on this computer.</li>
-        <li>Connect it here. It begins with practice, so nobody is called until you change that, and every real call waits for your yes in Bluebox.</li>
+        <li>Connect it here. It begins with practice, so nobody is called until you change that, and every real call waits for your yes on this computer.</li>
       </Steps>
       {connect.error && <Notice>{connect.error.message}</Notice>}
       <Button type="submit" disabled={connect.isPending}>{connect.isPending && <Spinner />}{connect.isPending ? 'Looking for it' : 'Connect'}</Button>
@@ -54,7 +53,7 @@ function Connect({ usual }: { usual: string }) {
 
 function Connected({ status: s }: { status: BlueboxStatus }) {
   const qc = useQueryClient(), confirm = useConfirm(), show = (next: BlueboxStatus) => { qc.setQueryData(BLUEBOX.queryKey, next) }
-  const change = useMutation({ mutationFn: (patch: Partial<Pick<BlueboxStatus, 'mode' | 'record' | 'voice'>>) => api.patch<BlueboxStatus>('/phone/bluebox', patch), onMutate: patch => show({ ...s, ...patch }), onSuccess: show, onError: err => { showError(err); show(s) } })
+  const change = useMutation({ mutationFn: (patch: Partial<Pick<BlueboxStatus, 'mode' | 'voice'>>) => api.patch<BlueboxStatus>('/phone/bluebox', patch), onMutate: patch => show({ ...s, ...patch }), onSuccess: show, onError: err => { showError(err); show(s) } })
   const leave = useMutation({ mutationFn: () => api.post<BlueboxStatus>('/phone/bluebox/disconnect'), onSuccess: show })
   const disconnect = async () => { if (await confirm({ title: 'Disconnect Bluebox?', description: 'Calls go out the way they did before. The ones you made stay here, with what was said.', action: 'Disconnect' })) leave.mutate() }
   return (
@@ -65,16 +64,14 @@ function Connected({ status: s }: { status: BlueboxStatus }) {
           <SelectContent align="end">{BLUEBOX_MODES.map(m => <SelectItem key={m} value={m}>{HOW[m].name}</SelectItem>)}</SelectContent>
         </Select>
       </Row>
-      <Row title="Offer to record" note={s.record ? 'Bluebox asks you in every call, and records nothing without a yes. The recording then comes here.' : 'Off. What was said is written down anyway, when Bluebox hears it.'}>
-        <Switch aria-label="Offer to record" checked={s.record} onCheckedChange={record => change.mutate({ record })} />
-      </Row>
       {s.voices.length > 0 && <Row title="Voice" note="Who speaks when Bluebox talks for you.">
         <Select value={s.voice ?? USUAL_VOICE} onValueChange={v => change.mutate({ voice: v === USUAL_VOICE ? null : v })}>
           <SelectTrigger aria-label="Voice" className="w-44 shrink-0 sm:w-56"><SelectValue /></SelectTrigger>
           <SelectContent align="end"><SelectItem value={USUAL_VOICE}>The usual one</SelectItem>{s.voices.map(v => <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>)}</SelectContent>
         </Select>
       </Row>}
-      <div className="flex flex-wrap gap-2 pt-4">
+      <p className="pt-4 text-[13px] text-pretty text-muted-foreground">Does Bluebox say it is locked? Run <code>pnpm bluebox console</code> once in its folder. After that this browser can open it.</p>
+      <div className="flex flex-wrap gap-2 pt-3">
         <Button asChild variant="outline" size="sm"><a href={`${s.url}/console`} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
         <Button variant="ghost" size="sm" disabled={leave.isPending} onClick={() => void disconnect()}>{leave.isPending && <Spinner />}Disconnect</Button>
       </div>

@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { BlueboxCall, BlueboxStatus, Dialed } from '../shared/calls.ts'
 import type { ConnectionCard, ConnectionTest } from '../shared/connections.ts'
 import { app } from '../server/app.ts'
-import { calls, contacts, db, files, messages, sqlite, tasks } from '../server/db/index.ts'
+import { calls, contacts, db, messages, sqlite, tasks } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { DATA } from '../server/db/update.ts'
 import { aboutOf, differs, readPart, START, writePart, type Cursor } from '../server/host/pack.ts'
@@ -27,7 +27,7 @@ import { todayView } from '../server/services/reports.ts'
 import { connected } from '../server/services/setup.ts'
 import { createTask } from '../server/services/tasks.ts'
 import { isLocalSetting, shareSetting } from '../server/sync/tables.ts'
-import { sound, startFakeBluebox } from './fake-bluebox.ts'
+import { startFakeBluebox } from './fake-bluebox.ts'
 import { SID, startFakeTwilio, TOKEN } from './fake-twilio.ts'
 
 const LINE = '+14155550199', DAY = 86_400_000
@@ -64,7 +64,7 @@ afterAll(() => { removeSetting('bluebox') })
 
 describe('connecting Bluebox', () => {
   it('looks whether it is there, and begins with practice', async () => {
-    expect((await req<BlueboxStatus>('GET', '/phone/bluebox')).body).toMatchObject({ on: false, here: true, url: 'http://127.0.0.1:4290', mode: 'Rehearsal', record: false })
+    expect((await req<BlueboxStatus>('GET', '/phone/bluebox')).body).toMatchObject({ on: false, here: true, url: 'http://127.0.0.1:4290', mode: 'Rehearsal' })
     const { body } = await req<BlueboxStatus>('POST', '/phone/bluebox/connect', { url: `${bluebox.url}/` })
     expect(body).toMatchObject({ on: true, here: true, running: true, problem: null, url: bluebox.url, mode: 'Rehearsal', voices: [{ id: 'af_heart', name: 'Heart' }, { id: 'am_puck', name: 'Puck' }] })
   })
@@ -82,6 +82,22 @@ describe('connecting Bluebox', () => {
     expect((await req('POST', '/phone/bluebox/connect', { url: bluebox.url })).body.error).toMatch(/does not understand/)
     expect((await req('POST', '/phone/bluebox/connect', { url: 'http://127.0.0.1:1' })).body.error).toMatch(/is not running on this computer/)
     expect(connected().bluebox).toBe(false)
+  })
+  it('shows Bluebox the key it wrote for this computer, and nobody else', async () => {
+    const file = path.join(bluebox.dataDir, 'console-key'), key = fs.readFileSync(file, 'utf8')
+    for (const wrong of ['1', '']) {
+      fs.writeFileSync(file, wrong)
+      expect((await req('POST', '/phone/bluebox/connect', { url: bluebox.url })).body).toMatchObject({ code: 'bluebox_locked', error: expect.stringMatching(/newest Bluebox/) })
+      expect(connected().bluebox).toBe(false)
+    }
+    fs.writeFileSync(file, key)
+    await connect()
+    fs.writeFileSync(file, 'another one')
+    expect((await req<BlueboxStatus>('GET', '/phone/bluebox')).body).toMatchObject({ on: true, running: false, problem: expect.stringMatching(/cannot read the key/) })
+    fs.writeFileSync(file, key)
+    const { body } = await req<BlueboxStatus>('GET', '/phone/bluebox')
+    expect(body).toMatchObject({ running: true, problem: null })
+    expect(JSON.stringify([body, getSetting('bluebox')])).not.toContain(key.trim())
   })
   it('is for owners, and calls are for whoever may call', () => {
     expect(ruleOf('POST', '/phone/bluebox/connect')).toMatchObject({ rights: ['owner'], mark: 'prove' })
@@ -152,44 +168,56 @@ describe('calling through Bluebox', () => {
     const maya = person()
     bluebox.policy.allowlist.push(maya.phone!)
     const to = await dial({ phone: maya.phone, contactId: maya.id, tab: 'a' })
-    expect(to).toMatchObject({ phone: maya.phone, contactId: maya.id, name: maya.name, connected: true, practice: false, provider: 'bluebox', from: null, approve: { url: `${bluebox.url}/console`, note: null } })
-    expect(bluebox.asked).toEqual([{ action: 'prepareCall', payload: { destination: maya.phone, mode: 'MacContinuity', recordRequested: false, voiceId: 'am_puck' } }])
+    expect(to).toMatchObject({ phone: maya.phone, contactId: maya.id, name: maya.name, connected: true, practice: false, provider: 'bluebox', from: null, approve: { url: `${bluebox.url}/console`, note: null, start: `pnpm bluebox call live --mode MacContinuity --to ${maya.phone} --voice am_puck` } })
+    expect(bluebox.asked).toEqual([{ action: 'prepareCall', payload: { destination: maya.phone, mode: 'MacContinuity', voiceId: 'am_puck' } }])
     const { sid } = to.approve!
     await lookAfterBluebox()
     expect(await follow(sid)).toEqual({ state: 'waiting', since: null, call: null })
     expect([db.select().from(calls).all(), db.select().from(messages).all()]).toEqual([[], []])
 
-    bluebox.person.approve(sid)
+    const real = bluebox.person.live(maya.phone!)
     await lookAfterBluebox()
     expect(await follow(sid)).toMatchObject({ state: 'live', since: expect.any(Number), call: { status: 'in_progress', contactId: maya.id } })
     expect(saved(sid)).toMatchObject({ contactId: maya.id, direction: 'out', fromNumber: null, toNumber: maya.phone })
     expect(db.select().from(messages).get()).toMatchObject({ channel: 'call', provider: 'bluebox', simulated: false })
-    expect([...new Set(bluebox.asked.map(a => a.action))]).toEqual(['prepareCall'])
+    expect([bluebox.asked.slice(1), bluebox.of(real).status, bluebox.of(sid).status]).toEqual([[{ action: 'killCall', payload: { callId: sid } }], 'CallLive', 'CallKilled'])
   })
-  it('brings what was said and the recording into the call log and the conversation', async () => {
+  it('brings what was said into the call log and the conversation', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    await connect({ mode: 'MacContinuity', record: true })
+    await connect({ mode: 'MacContinuity' })
     const maya = person()
     bluebox.policy.allowlist.push(maya.phone!)
     const { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!, at = Date.now()
-    expect(bluebox.asked[0].payload.recordRequested).toBe(true)
-    bluebox.person.approve(sid)
-    bluebox.person.turn(sid, 'TurnAgent', 'Hello, does Thursday at two work?', at + 2_000)
-    bluebox.person.turn(sid, 'TurnCaller', 'Thursday at two is good.', at + 14_000)
-    bluebox.person.record(sid, sound(1))
-    bluebox.person.end(sid)
+    const real = bluebox.person.live(maya.phone!)
+    bluebox.person.turn(real, 'TurnAgent', 'Hello, does Thursday at two work?', at + 2_000)
+    bluebox.person.turn(real, 'TurnCaller', 'Thursday at two is good.', at + 14_000)
+    bluebox.person.end(real)
     await lookAfterBluebox()
     await eventsSettled()
-    const call = saved(sid)!, file = db.select().from(files).where(eq(files.id, call.recordingFileId!)).get()!
+    const call = saved(sid)!
     expect(call).toMatchObject({ status: 'completed', durationSec: 14, transcript: '[0:02] Us: Hello, does Thursday at two work?\n[0:14] Them: Thursday at two is good.' })
-    expect(file).toMatchObject({ mime: 'audio/wav', folder: 'Calls', contactId: maya.id, size: sound(1).length })
     expect(await follow(sid)).toMatchObject({ state: 'over', call: { id: call.id } })
-    expect((await req('GET', '/phone/calls')).body).toMatchObject([{ id: call.id, name: maya.name, durationSec: 14, written: true, recordingFileId: file.id }])
+    expect((await req('GET', '/phone/calls')).body).toMatchObject([{ id: call.id, name: maya.name, durationSec: 14, written: true }])
     expect((await req('GET', `/messages?contactId=${maya.id}`)).body).toMatchObject([{ channel: 'call', body: 'Outgoing call', call: { id: call.id, transcript: call.transcript } }])
     expect(events.filter(e => e.type === 'call.completed').map(e => e.contactId)).toEqual([maya.id])
     bluebox.requests.length = 0
     await lookAfterBluebox()
     expect(bluebox.requests).toEqual([])
+  })
+  it('only takes a real call for its own that began after it was made ready', async () => {
+    await connect({ mode: 'MacContinuity' })
+    const maya = person(), ben = person()
+    bluebox.policy.allowlist.push(maya.phone!, ben.phone!)
+    bluebox.person.end(bluebox.person.live(maya.phone!))
+    const { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
+    bluebox.person.live(ben.phone!)
+    await lookAfterBluebox()
+    expect(await follow(sid)).toMatchObject({ state: 'waiting', call: null })
+    expect(db.select().from(calls).all()).toEqual([])
+    bluebox.person.live(maya.phone!)
+    expect(await req('DELETE', `/phone/bluebox/calls/${sid}`)).toMatchObject({ status: 409, body: { error: 'This call is going on already. Hang up in Bluebox.' } })
+    await lookAfterBluebox()
+    expect(await follow(sid)).toMatchObject({ state: 'live', call: { contactId: maya.id } })
   })
   it('marks a practice call as practice, also with a sample person', async () => {
     await connect()
@@ -253,15 +281,6 @@ describe('calling through Bluebox', () => {
     expect(await ends(sid => { bluebox.person.turn(sid, 'TurnAgent', 'Hello?'); bluebox.person.end(sid) })).toBe('no_answer')
     expect(await ends(sid => bluebox.person.end(sid, 'CallFailed'))).toBe('failed')
     expect(await ends(sid => bluebox.person.end(sid, 'CallEnded'))).toBe('completed')
-  })
-  it('goes on without a recording that is missing or is no sound', async () => {
-    await connect({ record: true })
-    for (const bytes of [null, Buffer.from('x'.repeat(100))]) {
-      const { sid } = (await dial({ phone: person().phone })).approve!
-      bluebox.person.approve(sid); bluebox.person.record(sid, bytes); bluebox.person.end(sid)
-      await lookAfterBluebox()
-      expect(saved(sid)).toMatchObject({ status: 'completed', recordingFileId: null })
-    }
   })
   it('writes a call down that ended while the CRM or Bluebox was closed', async () => {
     await connect()

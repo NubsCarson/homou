@@ -5,20 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 
 type Status = 'CallPrepared' | 'CallLive' | 'CallCompleted' | 'CallEnded' | 'CallFailed' | 'CallKilled'
-type FakeCall = { callId: string; destination: string; voiceId: string; mode: string; status: Status; recordRequested: boolean; recordingConsent: string; recordingSaved: boolean; turnCount: number }
+type FakeCall = { callId: string; destination: string; voiceId: string; mode: string; status: Status; turnCount: number }
 type FakeTurn = { turnId: string; callId: string; speaker: 'TurnAgent' | 'TurnCaller' | 'TurnSystem'; text: string; timestamp: string }
 const OVER: Status[] = ['CallCompleted', 'CallEnded', 'CallFailed', 'CallKilled']
 
-export function sound(seconds: number) {
-  const data = Buffer.alloc(8_000 * 2 * seconds), head = Buffer.alloc(44)
-  head.write('RIFF', 0); head.writeUInt32LE(36 + data.length, 4); head.write('WAVEfmt ', 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22)
-  head.writeUInt32LE(8_000, 24); head.writeUInt32LE(16_000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(data.length, 40)
-  return Buffer.concat([head, data])
-}
-
 export async function startFakeBluebox(port = 0) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-bluebox-'))
-  fs.mkdirSync(path.join(dataDir, 'recordings'))
+  const key = 'the-key-of-this-bluebox', was = process.env.BLUEBOX_DATA_DIR
+  fs.writeFileSync(path.join(dataDir, 'console-key'), `${key}\n`, { mode: 0o600 })
+  process.env.BLUEBOX_DATA_DIR = dataDir
   let count = 0
   const fake = {
     url: '', dataDir, service: 'bluebox', broken: false,
@@ -28,10 +23,17 @@ export async function startFakeBluebox(port = 0) {
     asked: [] as { action: string; payload: Record<string, unknown> }[], requests: [] as string[],
     of(sid: string) { const call = fake.calls.find(c => c.callId === sid); if (!call) throw new Error(`Unknown callId "${sid}".`); return call },
     person: {
+      /** In a terminal, with the fingerprint. It gets an id of its own, and the one that was made ready stays as it is. */
+      live(destination: string, mode = 'MacContinuity') {
+        const { posture, killSwitch, allowlist } = fake.policy, callId = `call-live-${Date.now()}${++count}`
+        if (killSwitch || posture === 'LocalSafe' || !allowlist.includes(destination)) throw new Error(`Live dial blocked under ${posture}`)
+        fake.calls.push({ callId, destination, voiceId: 'af_heart', mode, status: 'CallLive', turnCount: 0 })
+        return callId
+      },
       approve(sid: string) {
-        const call = fake.of(sid), { posture, killSwitch, allowlist } = fake.policy
+        const call = fake.of(sid)
         if (call.status !== 'CallPrepared') throw new Error(`Call ${sid} cannot transition to live.`)
-        if (call.mode !== 'Rehearsal' && (killSwitch || posture === 'LocalSafe' || !allowlist.includes(call.destination))) throw new Error(`Live dial blocked under ${posture}`)
+        if (call.mode !== 'Rehearsal') throw new Error('Start a real call with "pnpm bluebox call live" on this computer.')
         call.status = 'CallLive'
         fake.person.turn(sid, 'TurnSystem', `${call.mode} audio session live.`)
       },
@@ -39,10 +41,9 @@ export async function startFakeBluebox(port = 0) {
         fake.of(sid).turnCount++
         ;(fake.transcripts[sid] ??= []).push({ turnId: `turn-${++count}`, callId: sid, speaker, text, timestamp: new Date(at).toISOString() })
       },
-      record(sid: string, bytes: Buffer | null) { Object.assign(fake.of(sid), { recordingConsent: 'ConsentGranted', recordingSaved: true }); if (bytes) fs.writeFileSync(path.join(dataDir, 'recordings', `${sid}.wav`), bytes) },
       end(sid: string, status: Status = 'CallCompleted') { fake.of(sid).status = status },
     },
-    stop: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => { fs.rmSync(dataDir, { recursive: true, force: true }); resolve() }) }),
+    stop: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => { fs.rmSync(dataDir, { recursive: true, force: true }); if (process.env.BLUEBOX_DATA_DIR === dataDir) { if (was === undefined) delete process.env.BLUEBOX_DATA_DIR; else process.env.BLUEBOX_DATA_DIR = was } resolve() }) }),
   }
   const snapshot = () => ({
     mode: 'live', version: '0.1.0', dataDir, baseUrl: fake.url, policy: fake.policy, voice: { daemonStatus: 'DaemonReady', voices: fake.voices }, call: { audioLeaseOwner: '', callIds: fake.calls.map(c => c.callId), calls: fake.calls },
@@ -54,7 +55,7 @@ export async function startFakeBluebox(port = 0) {
       const destination = String(payload.destination ?? ''), mode = String(payload.mode || 'Rehearsal')
       if (!['Rehearsal', 'MacContinuity', 'Carrier'].includes(mode)) return [400, { ok: false, error: 'invalid_mode', message: 'Use Rehearsal, MacContinuity, or Carrier.' }]
       if (!/^\+[1-9]\d{6,14}$/.test(destination)) return [400, { ok: false, error: 'invalid_destination', message: 'Enter a valid E.164 phone number.' }]
-      fake.calls.push({ callId: `call-${Date.now()}-${++count}`, destination, mode, voiceId: String(payload.voiceId ?? 'af_heart'), status: 'CallPrepared', recordRequested: payload.recordRequested === true, recordingConsent: payload.recordRequested === true ? 'ConsentPending' : 'ConsentNone', recordingSaved: false, turnCount: 0 })
+      fake.calls.push({ callId: `call-${Date.now()}-${++count}`, destination, mode, voiceId: String(payload.voiceId ?? 'af_heart'), status: 'CallPrepared', turnCount: 0 })
       return [200, snapshot()]
     }
     if (action === 'approveAndDial') { try { fake.person.approve(String(payload.callId)) } catch (err) { return [409, { ok: false, error: 'policy_denied', message: (err as Error).message }] } return [200, snapshot()] }
@@ -75,9 +76,9 @@ export async function startFakeBluebox(port = 0) {
       if (fake.broken) { res.writeHead(200, { 'content-type': 'text/html' }); return void res.end('<html>') }
       if (route === 'GET /health') return answer(200, { ok: true, service: fake.service, version: '0.1.0', posture: fake.policy.posture, killSwitch: fake.policy.killSwitch, activeCalls: fake.calls.filter(c => !OVER.includes(c.status)).length })
       if (!/^(127\.0\.0\.1|localhost)(:|$)/.test(req.headers.host ?? '')) return answer(403, { ok: false, error: 'forbidden_host', message: 'Disallowed Host header for Console API.' })
+      if (req.headers['x-bluebox-console'] !== key) return answer(401, { ok: false, error: 'console_key_required', message: 'The Control Panel is locked. Run "bluebox console" on this computer to open it.' })
       if (route === 'GET /api/console/snapshot') return answer(200, snapshot())
       if (route !== 'POST /api/console/action') return answer(404, { ok: false, error: 'not_found' })
-      if (req.headers['x-bluebox-console'] !== '1') return answer(403, { ok: false, error: 'forbidden', message: 'Missing required X-Bluebox-Console: 1 header' })
       const { action, payload } = JSON.parse(Buffer.concat(chunks).toString()) as { action: string; payload: Record<string, unknown> }
       answer(...act(action, payload ?? {}))
     })

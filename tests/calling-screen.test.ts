@@ -25,7 +25,7 @@ function answer(method: string, path: string, body: any): [number, unknown] {
   if (path === '/me') return [200, { id: 'owner', alone: true, team: [], rights: { calls: true } }]
   if (path === '/connections') return [200, { phone: { connected: line.connected, bluebox: !!bluebox }, google: {} }]
   if (path === '/phone/bluebox/calls/call-1234-1') return [200, method === 'DELETE' ? { ok: true } : bluebox]
-  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line, ...(bluebox && { connected: true, provider: 'bluebox', approve: { sid: 'call-1234-1', url: 'http://127.0.0.1:4290/console', note: null } }) }]
+  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line, ...(bluebox && { connected: true, provider: 'bluebox', approve: { sid: 'call-1234-1', url: 'http://127.0.0.1:4290/console', note: null, start: 'pnpm bluebox call live --to +14155550101' } }) }]
   if (path.startsWith('/phone/calls?since')) return [200, dialed().map(id => ({ id: `k_${id}`, contactId: id, outcome: 'answered' }))]
   if (method === 'POST' && path === '/phone/calls') return [200, { id: `k_${body.contactId}`, contactId: body.contactId }]
   if (method === 'PATCH') { rows = rows.filter(r => r.taskId !== body.taskId); return [200, { id: path.split('/').at(-1), contactId: 'c', tasks: [{ id: body.taskId, title: 'Call', dueAt: Date.now(), completedAt: Date.now() }], before: { outcome: null } }] }
@@ -123,9 +123,11 @@ it('waits for the yes in Bluebox, and goes on to the next one only after that ca
   line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
   await open([person('Ann', { practice: false }), person('Ben', { practice: false })])
   await key('Enter'); await pass(60 * SEC)
-  expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('Nobody is called before you say yes in Bluebox.')])
+  expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('Nobody is called before you say yes on this computer.')])
   expect(box.querySelector('a[href="http://127.0.0.1:4290/console"]')?.textContent).toBe('Open Bluebox')
+  expect(box.querySelector('code')?.textContent).toBe('pnpm bluebox call live --to +14155550101')
   bluebox = { state: 'live', since: Date.now(), call }; await fresh()
+  expect(box.querySelector('code')).toBeNull()
   expect(box.textContent).toContain('The call goes on in Bluebox. Hang up there.')
   bluebox = { state: 'over', since: null, call: { ...call, status: 'completed', durationSec: 65 } }; await fresh()
   expect(box.textContent).toContain('Talked for 1:05')

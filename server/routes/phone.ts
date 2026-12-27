@@ -93,7 +93,7 @@ phoneRoutes.get('/recordings/:callId', c => c.redirect(`/api/files/${recordingOf
 // ---- Texts and calls ----
 phoneRoutes.get('/bluebox', async c => c.json(await blueboxStatus()))
 phoneRoutes.post('/bluebox/connect', async c => { await connectBluebox((await body(c, z.object({ url: short.optional() }))).url); note('connected', { detail: { name: 'Bluebox' } }); return c.json(await blueboxStatus()) })
-phoneRoutes.patch('/bluebox', async c => { changeBluebox(await body(c, z.object({ mode: z.enum(BLUEBOX_MODES), record: z.boolean(), voice: short.nullable() }).partial())); return c.json(await blueboxStatus()) })
+phoneRoutes.patch('/bluebox', async c => { changeBluebox(await body(c, z.object({ mode: z.enum(BLUEBOX_MODES), voice: short.nullable() }).partial())); return c.json(await blueboxStatus()) })
 phoneRoutes.post('/bluebox/disconnect', async c => { disconnectBluebox(); note('disconnected', { detail: { name: 'Bluebox' } }); return c.json(await blueboxStatus()) })
 phoneRoutes.get('/bluebox/calls/:sid', c => c.json(callInBluebox(c.req.param('sid'))))
 phoneRoutes.delete('/bluebox/calls/:sid', async c => { await takeBackFromBluebox(c.req.param('sid')); return c.json({ ok: true }) })

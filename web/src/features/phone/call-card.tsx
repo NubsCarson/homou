@@ -17,6 +17,7 @@ import { patchDraft } from '@/features/conversations/drafts'
 import { api, qs, showError } from '@/lib/api'
 import { duration } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { CopyLine } from '@/features/settings/google-sign-in'
 import { Asking, Given, HandOver, useTitle } from './handover'
 import { Keypad } from './keypad'
 import { useIsRecorded, useWhichNumber } from './numbers'
@@ -96,11 +97,12 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
   )
 }
 
-function InBluebox({ live, approve: { url, note }, docked, onCancel }: { live: Live; approve: NonNullable<Live['approve']>; docked: boolean; onCancel: () => void }) {
+function InBluebox({ live, approve: { url, note, start }, docked, onCancel }: { live: Live; approve: NonNullable<Live['approve']>; docked: boolean; onCancel: () => void }) {
   const waits = live.phase === 'connecting'
   return (
     <div className="space-y-3">
-      <p className="text-[13px] text-pretty text-muted-foreground">{!waits ? 'The call goes on in Bluebox. Hang up there.' : live.practice ? 'Start it in Bluebox. Nobody is really called.' : 'Nobody is called before you say yes in Bluebox.'}</p>
+      <p className="text-[13px] text-pretty text-muted-foreground">{!waits ? 'The call goes on in Bluebox. Hang up there.' : live.practice ? 'Start it in Bluebox. Nobody is really called.' : 'Nobody is called before you say yes on this computer. Copy this line into a terminal in the Bluebox folder. Then your Mac asks for your fingerprint or password.'}</p>
+      {waits && start && <CopyLine text={start} label="Copy the line that starts the call" />}
       {waits && note && <p className="text-[13px] text-pretty text-warning">{note}</p>}
       <div className={docked ? 'flex flex-wrap gap-2' : 'grid grid-cols-2 gap-2'}>
         {waits && <Button variant="outline" onClick={onCancel}>Cancel</Button>}

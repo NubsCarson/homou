@@ -249,10 +249,11 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 2. Go to **Settings > Connections > Bluebox**. It stands under **1 more**, next to Twilio. Click **Connect**.
 3. It begins with practice, where nobody is really called. For real calls choose **Your iPhone** or **Your phone company** under **How it calls**.
 
-**Every call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. **Open Bluebox** leads there. Nobody is called before you say yes there, and the CRM cannot do that for you. For a real call, Bluebox also has to know the number and allow real calls. The call window says so when something is in the way.
+**Every call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal in the Bluebox folder. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. For a real call, Bluebox also has to know the number and allow real calls. The call window says so when something is in the way.
 
 - **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. Calls that never began are not kept.
-- **Offer to record** is off at first. With it on, Bluebox asks you in every call, and a recording only comes here after your yes.
+- **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.
+- **Does it say it is locked?** Run `pnpm bluebox console` once in the Bluebox folder. It opens Bluebox in your browser, and from then on the links here work too.
 - **Twilio as well?** Calls you make at this computer go through Bluebox then. In the dialer **Use your number** calls through Twilio again.
 - **Only here:** it works at the computer it runs on, not for teammates who sign in from their own and not while your CRM runs online. Its settings stay on this computer, also when you move your CRM or connect Supabase.
 

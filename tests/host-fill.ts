@@ -17,7 +17,7 @@ seed()
 setAccount({ businessName: 'Example Studio', ownerName: 'Olive Owner', ownerEmail: 'olive@example.com', timezone: 'America/Los_Angeles' })
 db.transaction(() => addSampleData())
 setSecret('github_token', 'made-up-secret')
-setSetting('bluebox', { url: 'http://127.0.0.1:1', mode: 'Rehearsal', record: false, voice: null })
+setSetting('bluebox', { url: 'http://127.0.0.1:1', mode: 'Rehearsal', voice: null })
 // Cloudflare is connected, with the page for customers that comes with it. `bare`: nothing is connected yet.
 if (!bare) setSecret('cloud', { token: 'good-token', accountId: 'one', accountName: 'Example Studio', workerId: 'w', workerName: 'go', databaseId: 'd', url: 'https://go.example.workers.dev', signKey: 'sign', syncKey: 'sync', hash: buildPage().hash, liveAt: Date.now() })
 const all = db.transaction(() => Array.from({ length: people }, (_, i) => createContact({ firstName: `Person ${i}`, lastName: 'Example', email: `person${i}@example.com`, phone: `+1415555${String(1000 + i).slice(-4)}` })))
