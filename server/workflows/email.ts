@@ -225,7 +225,7 @@ export function writtenBefore(c: Visit, texts: (string | undefined)[], box?: { i
 /** How often the email of a run was tried in a row, since the CRM started. */
 const tries = new Map<string, number>()
 export const forgetTries = (runId: string) => { tries.delete(runId) }
-const TOO_MANY = /too many emails/i, GMAIL_OFF = /turned off in your Google project/i, REFUSED = /did not accept one of the email addresses|is not an email address/i, MAILBOX_OFF = /not connected|connection dropped|did not answer/i
+const TOO_MANY = /too many emails/i, GMAIL_OFF = /turned off in your Google project|domain is not verified|did not accept the saved/i, REFUSED = /did not accept one of the email addresses|is not an email address/i, MAILBOX_OFF = /not connected|connection dropped|did not answer|could not reach/i
 
 async function goOut(c: Visit, shown: string, note: string, output: Record<string, unknown>, send: () => Promise<MessageView>): Promise<Outcome | Hold> {
   const { run, turn } = c, contactId = run.contactId!
@@ -247,7 +247,7 @@ async function goOut(c: Visit, shown: string, note: string, output: Record<strin
   error ||= m?.error ?? ''
   if (turn) return putBack(c, error, messageId(run.id, c.step.id, c.vars.laps))
   if (m && goesLater(error)) return { detail: `${LATER}: ${shown}`, output, vars: { sentAt: m.createdAt } }
-  if (REFUSED.test(error)) return cannot(c, 'Gmail does not take their address')
+  if (REFUSED.test(error)) return cannot(c, error.includes('Gmail') ? 'Gmail does not take their address' : 'The email provider does not take their address')
   throw new AppError(error || 'It could not be sent')
 }
 /** It did not go out in its turn. Either the mailbox is the trouble, and then nobody loses their place, or it is this person. */
@@ -269,7 +269,7 @@ function putBack(c: Visit, error: string, id: string): Outcome | Hold {
   }
   const n = (tries.get(run.id) ?? 0) + 1
   tries.set(run.id, n)
-  if (REFUSED.test(error)) return cannot(c, 'Gmail does not take their address')
+  if (REFUSED.test(error)) return cannot(c, error.includes('Gmail') ? 'Gmail does not take their address' : 'The email provider does not take their address')
   if (n >= 3) throw new AppError(`Could not be sent. ${error}`)
   return line(c, Date.now() + (c.practice ? SOON : n * HOUR), `to try it again. ${error}`, `Did not go out. ${error}`)
 }

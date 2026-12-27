@@ -5,12 +5,12 @@ import { BrandTile, CONNECTION_BRAND } from '@/components/app/brand-logo'
 import { useWanted } from '@/features/needs/ask'
 import { cn } from '@/lib/utils'
 
-type Props = { /** Never folded away. */ isOn: (c: Connection) => boolean; needsYou?: (c: Connection) => boolean; /** The one that is open. */ open?: string; /** How the two columns are cut, where there is room for them. */ split: string; /** Said instead of what always stands under a topic, by its key. */ about?: Record<string, ReactNode>; /** On top of its cards. */ above?: Record<string, ReactNode>; children: (c: Connection) => ReactNode }
+type Props = { /** Never folded away. */ isOn: (c: Connection) => boolean; needsYou?: (c: Connection) => boolean; /** The one that is open. */ open?: string; /** How the two columns are cut, where there is room for them. */ split: string; /** Said instead of what always stands under a topic, by its key. */ about?: Record<string, ReactNode>; /** On top of its cards. */ above?: Record<string, ReactNode>; /** Below its cards inside the same box. */ below?: Record<string, ReactNode>; children: (c: Connection) => ReactNode }
 
 /** Every connection next to what it is for, in the settings and in the first-time setup. */
 export const ConnectionTopics = (props: Props) => <div className="@container"><div className="space-y-7">{TOPICS.map(t => <TopicSection key={t.key} topic={t} {...props} />)}</div></div>
 
-function TopicSection({ topic: { key, name, about, cards }, isOn, needsYou, open, split, about: now, above, children }: Props & { topic: Topic }) {
+function TopicSection({ topic: { key, name, about, cards }, isOn, needsYou, open, split, about: now, above, below, children }: Props & { topic: Topic }) {
   const id = useId(), [all, setAll] = useState(false), [was, setWas] = useState<string>(), wanted = useWanted() === key
   const folded = cards.filter(c => c.more && !isOn(c))
   // The sign stays with the last word, instead of standing on a line of its own.
@@ -36,6 +36,7 @@ function TopicSection({ topic: { key, name, about, cards }, isOn, needsYou, open
             </li>
           )}
         </ul>
+        {below?.[key]}
       </div>
     </section>
   )

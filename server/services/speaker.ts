@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, ne, sql } from 'drizzle-orm'
 import { needText } from '../../shared/needs.ts'
 import type { SendAs, Speaker, SpeakerAnswer } from '../../shared/team.ts'
 import { aiRuns, contacts, db, mailboxes, messages, numbers } from '../db/index.ts'
@@ -41,10 +41,10 @@ const mayUse = (p: Person, box: Box) => !box.memberId || box.memberId === p.id |
 const connected = (id: string) => mailSender(id).connected()
 /** The mailbox their last email came in to, in this thread or at all. */
 const wroteTo = (contactId: string, threadId?: string) => db.select({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages)
-  .where(and(eq(messages.contactId, contactId), eq(messages.channel, 'email'), eq(messages.provider, 'gmail'), eq(messages.direction, 'in'), threadId ? eq(messages.threadId, threadId) : undefined)).orderBy(desc(messages.createdAt)).limit(1).get()?.id
+  .where(and(eq(messages.contactId, contactId), eq(messages.channel, 'email'), ne(messages.provider, 'practice'), eq(messages.direction, 'in'), threadId ? eq(messages.threadId, threadId) : undefined)).orderBy(desc(messages.createdAt)).limit(1).get()?.id
 /** An automation writes from many mailboxes. Whoever answers one of them must not hear back from another. Someone new gets it from the one for everyday email. */
 function usualBox(contactId: string, threadId?: string) {
-  const last = (inThread?: string) => db.select({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages).where(and(eq(messages.contactId, contactId), eq(messages.channel, 'email'), eq(messages.provider, 'gmail'), inThread ? eq(messages.threadId, inThread) : undefined))
+  const last = (inThread?: string) => db.select({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages).where(and(eq(messages.contactId, contactId), eq(messages.channel, 'email'), ne(messages.provider, 'practice'), inThread ? eq(messages.threadId, inThread) : undefined))
     .orderBy(sql`${messages.direction} = 'in' desc`, desc(messages.createdAt)).limit(1).get()?.id
   const id = (threadId && last(threadId)) || last()
   return id && connected(id) ? id : everyday()

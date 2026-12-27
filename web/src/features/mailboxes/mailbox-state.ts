@@ -12,7 +12,10 @@ export function stateOf(m: MailboxView): { tone: keyof typeof DOT; text: string 
   if (m.paused && m.pausedReason) return { tone: 'bad', text: m.pausedReason }
   if (ends) return { tone: 'watch', text: ends }
   if (m.paused) return { tone: 'off', text: 'Off for automations. Everything else goes on.' }
-  if ((m.restUntil ?? 0) > Date.now()) return { tone: 'watch', text: `Google says it sent too much for now. The next try is ${format(m.restUntil!, isToday(m.restUntil!) ? "'at' h:mm a" : "EEEE 'at' h:mm a")}, by itself.` }
+  if ((m.restUntil ?? 0) > Date.now()) {
+    const who = m.provider === 'resend' ? 'Resend' : m.provider === 'smtp' ? 'Your mail server' : 'Google'
+    return { tone: 'watch', text: `${who} says it sent too much for now. The next try is ${format(m.restUntil!, isToday(m.restUntil!) ? "'at' h:mm a" : "EEEE 'at' h:mm a")}, by itself.` }
+  }
   if (m.healthNote) return { tone: m.health, text: m.healthNote }
   if (m.answersLost) return { tone: 'watch', text: `Answers go to ${m.replyTo}, where nobody counts them.` }
   return { tone: 'good', text: m.dns ? 'Healthy' : 'Connected' }

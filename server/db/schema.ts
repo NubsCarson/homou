@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex, type SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type { BookingSettings } from '../../shared/booking.ts'
-import type { DnsHealth, InboxCheck, Interest } from '../../shared/campaigns.ts'
+import type { DnsHealth, EmailInbound, EmailProvider, InboxCheck, Interest, MailboxProviderConfig } from '../../shared/campaigns.ts'
 import type { Widget } from '../../shared/metrics.ts'
 import type { Duration } from '../../shared/workflows.ts'
 import type { AssignedItems, CalendarTeam, NoticeKind, Notices, Right, Ring, StillLeaving, Who } from '../../shared/team.ts'
@@ -725,10 +725,16 @@ export const dashboards = sqliteTable('dashboards', {
   updatedAt: updatedAt(),
 })
 
-/** Google accounts that can send. "main" is the one that also does the calendar and everyday email. */
+/** Connected mailboxes that can send and receive email. "main" is the default Google one that also does the calendar. */
 export const mailboxes = sqliteTable('mailboxes', {
   id: id(),
   email: text().notNull().unique(),
+  /** Which mail service sends for this mailbox. */
+  provider: text({ enum: ['google', 'resend', 'smtp'] }).$type<EmailProvider>().notNull().default('google'),
+  /** Non-secret transport settings and sync cursor (SMTP/IMAP host/port/TLS/user, Resend mode, IMAP UID cursor). */
+  config: json<MailboxProviderConfig>(),
+  /** How incoming mail reaches this mailbox. */
+  inbound: text({ enum: ['google', 'webhook', 'imap', 'none'] }).$type<EmailInbound>(),
   /** The name people see. */
   name: text().notNull().default(''),
   signature: text(),

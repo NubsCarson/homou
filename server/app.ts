@@ -64,8 +64,9 @@ app.use('*', async (c, next) => {
       const origin = c.req.header('origin')
       const hasBearer = /^Bearer\s+hm_live_/i.test(c.req.header('authorization') ?? '')
       const isHook = c.req.path.startsWith('/api/hooks/') && c.req.method === 'POST'
+      const inboundWebhook = /^\/api\/in\/email\/[^/]+$/.test(c.req.path) && !origin
       if (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:')))) return c.text('Forbidden', 403)
-      if (!hasBearer && !isHook && c.req.header('x-crm') !== '1') return c.text('Forbidden', 403)
+      if (!hasBearer && !isHook && !inboundWebhook && c.req.header('x-crm') !== '1') return c.text('Forbidden', 403)
     }
   }
   await next()

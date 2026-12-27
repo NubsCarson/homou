@@ -1,7 +1,7 @@
 import { QueryClient, queryOptions, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { toast } from 'sonner'
-import type { MailboxView } from '@shared/campaigns'
+import type { EmailProvider, MailboxView } from '@shared/campaigns'
 import type { ConnectionCard } from '@shared/connections'
 import type { Me, MemberLite, Whose } from '@shared/team'
 import type { AccountSettings, Calendar, ContactView, CustomField, CustomValue, PipelineView, ProjectView, SegmentView, Tag } from '@shared/types'
@@ -102,6 +102,8 @@ export function known<T extends { id: string }>(topic: string, id: string | null
 }
 export const useContact = (id: string | null | undefined) => useQuery({ queryKey: ['contacts', 'one', id], queryFn: () => api.get<ContactView>(`/contacts/${id}`).then(withChanges), enabled: !!id, placeholderData: () => known<ContactView>('contacts', id) })
 export const useMailboxes = (enabled = true) => useQuery({ queryKey: ['mailboxes', 'list'], queryFn: () => api.get<MailboxView[]>('/mailboxes'), enabled })
+export type MailboxProviders = { smtpSupported: boolean; webhookBaseUrl: string; providers: EmailProvider[] }
+export const useMailboxProviders = (enabled = true) => useQuery({ queryKey: ['mailboxes', 'providers'], queryFn: () => api.get<MailboxProviders>('/mailboxes/providers'), enabled })
 /** The automation an opportunity or an appointment came from, by the same rule as its own numbers. */
 export const useCameFrom = (recordId: string) => useQuery({ queryKey: ['workflows', 'source', recordId], queryFn: () => api.get<{ id: string; name: string } | null>(`/workflows/source/${recordId}`) }).data
 export const useContactSearch = (search: string) => useQuery({ queryKey: ['contacts', 'search', search], queryFn: () => api.get<{ rows: ContactView[]; total: number }>(`/contacts${qs({ search, limit: 20 })}`), placeholderData: prev => prev })
@@ -117,6 +119,7 @@ export type Connections = {
   phone: { connected: boolean; number: string | null; numbers: PhoneChoice[] }
   /** `email` is where everyday email goes out from. `calendar`: the calendar of at least one account counts. */
   google: { connected: boolean; email: string | null; calendar: boolean }
+  email?: { connected: boolean; address: string | null; provider: EmailProvider | null; smtpSupported: boolean; webhookBaseUrl: string }
   /** Any AI, whichever company it is from. */
   ai: { connected: boolean }
 }

@@ -171,6 +171,20 @@ function ofPeople(as: Exclude<SendAs, { kind: 'usual' }>, all: Box[]) {
 }
 const pickedBoxes = (email: Partial<EmailSettings> | undefined, all: Box[]) => [...new Set([...email?.mailboxes ?? [], ...all.filter(m => m.tags.some(t => email?.mailboxTags?.includes(t))).map(m => m.id)])]
 
+export type EmailProvider = 'google' | 'resend' | 'smtp'
+export type EmailInbound = 'google' | 'webhook' | 'imap' | 'none'
+export type SmtpConfig = { host: string; port: number; secure: boolean; user: string; rejectUnauthorized?: boolean }
+export type ImapConfig = { host: string; port: number; secure: boolean; user: string; mailbox?: string; rejectUnauthorized?: boolean; uidValidity?: number; lastUid?: number }
+export type ResendConfig = { domainVerified?: boolean | null; inboundMode?: 'cloudflare' | 'resend' | 'none' }
+/** Non-secret provider configuration stored on `mailboxes.config`. Secrets live exclusively in encrypted `settings` (`mailbox_secret_<id>`). */
+export type MailboxProviderConfig = {
+  smtp?: SmtpConfig
+  imap?: ImapConfig
+  resend?: ResendConfig
+  syncMail?: boolean
+  lastSyncAt?: number | null
+}
+
 /** `other`: another tab, or filed away by a rule. `missing`: it was not there after some minutes. `failed`: it did not go out. */
 export type Landed = 'waiting' | 'inbox' | 'promotions' | 'other' | 'spam' | 'missing' | 'failed'
 /** One email that went from a mailbox to the owner's other ones, to see where it lands. `today` is how many of these checks there were on that day. */
@@ -181,7 +195,7 @@ export type MailboxView = Mailbox & {
   main: boolean
   connected: boolean
   problem: string | null
-  fix: 'sign_in' | { label: string; url: string } | null
+  fix: 'sign_in' | 'credentials' | { label: string; url: string } | null
   /** Google signs it out then, because the Google app is not published yet. */
   endsAt: number | null
   /** What people write to it and what it writes shows up in conversations. Off: only answers to automations. */
@@ -212,5 +226,9 @@ export type MailboxView = Mailbox & {
   /** How many automations send from it. */
   automations: number
   lastSyncAt: number | null
+  /** Public inbound webhook endpoint for webhook-backed mailboxes (never contains a secret). */
+  webhookUrl?: string | null
+  /** Whether a webhook signing secret is saved for this mailbox. */
+  hasWebhookSecret?: boolean
 }
 export type TrackingStatus = { connected: boolean; /** Where the pixel and links point. */ url: string | null; lastSyncAt: number | null; problem: string | null; tokenUrl: string }
