@@ -1,9 +1,10 @@
+import http from 'node:http'
 import { PassThrough } from 'node:stream'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { app } from '../server/app.ts'
 import { approvals, blocklist, contactLocks, db, members } from '../server/db/index.ts'
-import { runStdioServer } from '../server/mcp/cli.ts'
+import { probeLiveServer, resolveMcpRuntime, runStdioServer } from '../server/mcp/cli.ts'
 import { buildConnectConfig } from '../server/mcp/server.ts'
 import { MCP_RESOURCES, MCP_TOOLS, type ApiCaller } from '../server/mcp/tools.ts'
 import { setSetting } from '../server/lib/settings.ts'
@@ -41,7 +42,7 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
   it('handles initialize, tools/list, resources/list, and resources/read over POST /api/mcp', async () => {
     const infoRes = await app.request('http://localhost:4747/api/mcp', { headers: { host: 'localhost:4747' } }, { door: 'home' })
     expect(infoRes.status).toBe(200)
-    expect(await infoRes.json()).toMatchObject({ name: 'homou', transport: 'streamable-http', tools: 14, resources: 2 })
+    expect(await infoRes.json()).toMatchObject({ name: 'homou', transport: 'streamable-http', tools: 15, resources: 2 })
 
     const initRes = await mcpHttp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test-client', version: '1.0' } } })
     expect(initRes.status).toBe(200)
@@ -54,7 +55,8 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
     const toolsRes = await mcpHttp({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     const toolsJson = await toolsRes.json() as { result: { tools: { name: string }[] } }
     expect(toolsJson.result.tools.map(t => t.name)).toEqual(MCP_TOOLS.map(t => t.name))
-    expect(toolsJson.result.tools).toHaveLength(14)
+    expect(toolsJson.result.tools).toHaveLength(15)
+    expect(toolsJson.result.tools.map(t => t.name)).toContain('homou_projects_segments')
 
     const resList = await (await mcpHttp({ jsonrpc: '2.0', id: 3, method: 'resources/list' })).json() as { result: { resources: { uri: string }[] } }
     expect(resList.result.resources.map(r => r.uri)).toEqual(MCP_RESOURCES.map(r => r.uri))
@@ -182,5 +184,36 @@ describe('native Homou MCP server (Streamable HTTP + stdio + CLI)', () => {
     // Connect config generator supports all clients.
     const cfg = buildConnectConfig('all', { url: 'http://127.0.0.1:4747', token: 'hm_live_example_token' }) as Record<string, unknown>
     expect(Object.keys(cfg).sort()).toEqual(['antigravity', 'chatgpt', 'claude', 'codex', 'cursor'])
+  })
+
+  it('auto-probes live server for stdio MCP and falls back to in-process when unreachable or --in-process', async () => {
+    const srv = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json')
+      if (req.url === '/api/health') {
+        res.end(JSON.stringify({ ok: true, app: 'homou-crm', pid: process.pid }))
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ error: 'not_found' }))
+    })
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()))
+    const port = (srv.address() as { port: number }).port
+    const liveUrl = `http://127.0.0.1:${port}`
+    try {
+      expect(await probeLiveServer(liveUrl)).toBe(true)
+      const httpResolved = await resolveMcpRuntime({ url: liveUrl })
+      expect(httpResolved.mode).toBe('http')
+      expect(httpResolved.url).toBe(liveUrl)
+      const health = await httpResolved.runtime.call({ method: 'GET', path: '/health' })
+      expect(health.ok).toBe(true)
+
+      const forcedInProcess = await resolveMcpRuntime({ url: liveUrl, inProcess: true })
+      expect(forcedInProcess.mode).toBe('in-process')
+
+      const fallback = await resolveMcpRuntime({ url: liveUrl, probe: async () => false })
+      expect(fallback.mode).toBe('in-process')
+    } finally {
+      await new Promise<void>(resolve => srv.close(() => resolve()))
+    }
   })
 })

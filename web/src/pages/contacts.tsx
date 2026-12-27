@@ -22,6 +22,7 @@ import { SearchBox } from '@/features/contacts/search-box'
 import { COLD, SaveListPopover, SmartListTabs, useSmartLists } from '@/features/contacts/smart-lists'
 import { useContactRows } from '@/features/contacts/use-contact-rows'
 import { StartFromContacts } from '@/features/phone/start-calling'
+import { SegmentFilter } from '@/features/projects/segment-row'
 import { NothingHere, openAssign, useAssignKey, useMay, useWhoseHere } from '@/features/records/assign'
 import { useNewKey, usePageRecords, useSheet } from '@/features/records/sheets'
 import { whoseFilter } from '@/features/records/whose'
@@ -30,7 +31,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { putBack, queryClient, useFields, useFieldSources, useMe, usePref } from '@/lib/queries'
+import { putBack, queryClient, useActiveProject, useFields, useFieldSources, useMe, usePref } from '@/lib/queries'
 
 const NEWEST: ListSort = { by: 'createdAt', dir: 'desc' }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -74,9 +75,11 @@ export default function ContactsPage() {
   const ownList = !list || !team || list.memberId === me?.id || (!list.memberId && may('setup'))
   const setColumns = (columns: string[]) => { if (list) void patchList({ columns }); else saveAllColumns(columns) }
 
+  const { projectId } = useActiveProject()
+  const segmentId = params.get('segment')
   const waiting = columnsPending || sortPending || fieldsPending || (listsPending && params.has('list'))
   const cold = params.get('list') === COLD
-  const { ids, total, rowAt, onRange, head } = useContactRows({ search, filters: active, sort, ...(cold && { cold: 'only' }), ...(whose.who && { who: whose.who }) })
+  const { ids, total, rowAt, onRange, head } = useContactRows({ search, filters: active, sort, ...(projectId && { projectId }), ...(segmentId && { segmentId }), ...(cold && { cold: 'only' }), ...(whose.who && { who: whose.who }) })
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const selectedIds = useMemo(() => [...selected], [selected])
   const listId = cold ? COLD : list?.id ?? null
@@ -100,7 +103,7 @@ export default function ContactsPage() {
   const openId = sheet.kind === 'contact' ? sheet.id : null, open = useCallback((id: string) => openSheet('contact', id), [openSheet])
   usePageRecords('contact', ids)
   // While it shows Kim's, a new one is Kim's.
-  const add = () => sheet.add('contact', whose.person ? { assignedId: whose.person } : undefined)
+  const add = () => sheet.add('contact', { ...(whose.person ? { assignedId: whose.person } : {}), ...(projectId ? { projectId } : {}), ...(segmentId ? { segmentId } : {}) })
   useNewKey(add)
   // A link to what somebody has, such as from the team or the search.
   const wanted = params.get('who'), { setValue: setWhose } = whose
@@ -141,6 +144,7 @@ export default function ContactsPage() {
         <SmartListTabs lists={lists ?? []} active={listId} contents={contents} onSelect={select} />
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2">
           <SearchBox value={search} onChange={q => change({ q })} />
+          <SegmentFilter value={segmentId} projectId={projectId} onChange={segment => change({ segment })} />
           <FilterMenu value={filters} count={active.conditions.length} onChange={setFilters} fields={contactFields(sources)} hint="Show only people who match something, like a tag, a city or when you last heard from them." />
           {!list && active.conditions.length > 0 && (
             <>

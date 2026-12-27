@@ -754,8 +754,21 @@ Short-lived locks with a monotonically increasing `fencingToken` so two people o
 | `GET /events/stream` | Server-sent events emitting JSON `{ topic, ts }` payloads |
 | `POST /hooks/:id` | `{ ok: true, id, receivedAt, contactId, payload }`. Checks `X-Hook-Secret` / `X-Hub-Signature-256` when configured in `inbound_hooks`, or valid auth |
 
+## Projects and segments (`server/routes/projects.ts`, `server/routes/segments.ts`)
+Optional top-level projects (product lines or businesses) and target segments (lifecycle: `active`, `testing`, `paused`, `ignored`). Companies, contacts, and opportunities accept optional `projectId` and `segmentId` filters and fields; pipelines accept optional `projectId`.
+
+| Route | Returns |
+|---|---|
+| `GET /projects?status=&search=` | `ProjectView[]` with pipeline, segment, company, contact, and deal counts |
+| `POST /projects` `{ name, slug?, domain?, description?, status? }` | `ProjectView` (201) |
+| `GET /projects/:id`, `PATCH /projects/:id`, `DELETE /projects/:id` | Single project view, updated project, or `{ ok: true }` |
+| `GET /segments?projectId=&pipelineId=&status=&includeIgnored=&search=` | `SegmentView[]` (excludes `ignored` unless `includeIgnored=true` or `status=ignored`) |
+| `POST /segments` `{ name, projectId?, pipelineId?, slug?, status?, icpSummary?, disqualifiers?, demandScore?, aeoScore?, notes? }` | `SegmentView` (201) |
+| `GET /segments/:id`, `PATCH /segments/:id`, `DELETE /segments/:id` | Single segment view, updated segment, or `{ ok: true }` |
+| `POST /segments/:id/status` `{ status, ignoredReason? }` | Updated `SegmentView` |
+
 ## Cloudflare sync (`server/routes/cf-sync.ts`, `server/sync/cloudflare-do.ts`)
-Optional local-first delta sync adapter for a Cloudflare `ProjectSyncDO` worker (defaults to `https://autogtm.xyz`, overridable with `url`). Derives `autogtm-v2-auth`, `autogtm-v2-e2e`, and `autogtm-v2-edge` keys with HKDF-SHA256 from `projectId` + `secretKey`, with optional `e2e1:` AES-256-GCM payload encryption.
+Optional local-first delta sync adapter for a Cloudflare `ProjectSyncDO` worker (defaults to `https://sync.homou.io`, overridable via `CRM_CLOUDFLARE_SYNC_URL` or `url`). Derives project-scoped auth, encryption, and edge keys with HKDF-SHA256 from `projectId` + `secretKey`, with optional `e2e1:` AES-256-GCM payload encryption and automatic background push/pull while the server runs.
 
 | Route | Returns |
 |---|---|
@@ -767,9 +780,9 @@ Optional local-first delta sync adapter for a Cloudflare `ProjectSyncDO` worker 
 | `POST /sync/cloudflare/pull` | Pulls remote deltas, sticky suppressions, and locks into local SQLite |
 
 ## Native MCP (`server/routes/mcp.ts`, `server/mcp/`)
-Zero-dependency JSON-RPC 2.0 MCP server exposing 100% of Homou over both **stdio** (`homou mcp` / `npm run mcp`) and **Streamable HTTP** (`GET /api/mcp`, `POST /api/mcp`). Every tool call runs through `/api/*` with the caller's exact `door.ts`, `rights.ts`, `eyes.ts`, `contact_locks`, sticky never-email, and `outboundMode: 'always_ask'` enforcement.
+Zero-dependency JSON-RPC 2.0 MCP server exposing 100% of Homou over both **stdio** (`homou mcp` / `npm run mcp`) and **Streamable HTTP** (`GET /api/mcp`, `POST /api/mcp`). When `homou mcp` starts without an explicit `--url` or `CRM_URL`, it probes `http://127.0.0.1:${CRM_PORT ?? 4747}/api/health` (350ms) and routes calls through the live server so open UI tabs update in real time over SSE, falling back to in-process only when no server is running (or `--in-process` is passed). Every tool call runs through `/api/*` with the caller's exact `door.ts`, `rights.ts`, `eyes.ts`, `contact_locks`, sticky never-email, and `outboundMode: 'always_ask'` enforcement.
 
-- **14 tools:** `homou_companies`, `homou_contacts`, `homou_deals`, `homou_inbox`, `homou_automations`, `homou_mailboxes`, `homou_tasks_notes`, `homou_lists_fields`, `homou_calendars`, `homou_knowledge_files`, `homou_approvals`, `homou_locks_blocklist`, `homou_admin`, and `homou_request` (typed escape hatch to any `/api/*` route).
+- **15 tools:** `homou_companies`, `homou_contacts`, `homou_deals`, `homou_projects_segments`, `homou_inbox`, `homou_automations`, `homou_mailboxes`, `homou_tasks_notes`, `homou_lists_fields`, `homou_calendars`, `homou_knowledge_files`, `homou_approvals`, `homou_locks_blocklist`, `homou_admin`, and `homou_request` (typed escape hatch to any `/api/*` route).
 - **2 resources:** `homou://schema/routes` and `homou://account/summary`.
 - **Client setup:** `homou connect [claude|codex|cursor|antigravity|chatgpt|all]` prints ready-to-paste client configs.
 

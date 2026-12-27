@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import type { MailboxView } from '@shared/campaigns'
 import type { ConnectionCard } from '@shared/connections'
 import type { Me, MemberLite, Whose } from '@shared/team'
-import type { AccountSettings, Calendar, ContactView, CustomField, CustomValue, PipelineView, Tag } from '@shared/types'
+import type { AccountSettings, Calendar, ContactView, CustomField, CustomValue, PipelineView, ProjectView, SegmentView, Tag } from '@shared/types'
 import type { FieldSources } from '@shared/fields'
 import type { NeedStates } from '@shared/needs'
 import type { PhoneChoice, SetupView } from '@shared/views'
@@ -91,7 +91,10 @@ export const useAccount = () => useQuery(ACCOUNT)
 export const useTags = () => useQuery({ queryKey: ['tags'], queryFn: () => api.get<(Tag & { contactCount: number })[]>('/tags') })
 export const useFields = () => useQuery({ queryKey: ['fields'], queryFn: () => api.get<CustomField[]>('/fields') })
 export const useValues = () => useQuery({ queryKey: ['values'], queryFn: () => api.get<CustomValue[]>('/values') })
-export const usePipelines = () => useQuery({ queryKey: ['pipelines'], queryFn: () => api.get<PipelineView[]>('/pipelines') })
+export const usePipelines = (projectId?: string | null) => useQuery({ queryKey: ['pipelines', projectId ?? null], queryFn: () => api.get<PipelineView[]>(`/pipelines${qs({ projectId })}`) })
+export const useProjects = () => useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectView[]>('/projects') })
+export const useSegments = (q: { projectId?: string | null; pipelineId?: string | null; status?: string; includeIgnored?: boolean; search?: string } = {}) =>
+  useQuery({ queryKey: ['segments', q], queryFn: () => api.get<SegmentView[]>(`/segments${qs({ projectId: q.projectId, pipelineId: q.pipelineId, status: q.status, includeIgnored: q.includeIgnored ? 'true' : undefined, search: q.search })}`) })
 export const useCalendars = () => useQuery({ queryKey: ['calendars'], queryFn: () => api.get<Calendar[]>('/calendars') })
 /** The same record in a list that is loaded already, so opening it shows it at once while the rest comes in. */
 export function known<T extends { id: string }>(topic: string, id: string | null | undefined): T | undefined {
@@ -130,6 +133,20 @@ export function usePref<T>(key: string, fallback: T): [T, (value: T) => void, bo
   const { data, isPending } = useQuery(PREFS)
   const save = useMutation({ mutationFn: (value: T) => api.put(`/prefs/${key}`, { value }), onMutate: value => { qc.setQueryData(PREFS.queryKey, old => ({ ...old, [key]: value })) }, onError: putBack('prefs') })
   return [(data?.[key] as T | null | undefined) ?? fallback, save.mutate, isPending]
+}
+
+/** Currently selected project across Segments, Companies, Contacts and Opportunities. Null shows everything. */
+export function useActiveProject() {
+  const { data: projects = [], isPending } = useProjects()
+  const [savedId, setSavedId] = usePref<string | null>('active_project', null)
+  const active = projects.find(p => p.id === savedId) ?? null
+  return {
+    projects,
+    isPending,
+    project: active,
+    projectId: active?.id ?? null,
+    setProjectId: (id: string | null) => setSavedId(id),
+  }
 }
 
 /**

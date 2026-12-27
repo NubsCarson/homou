@@ -20,6 +20,7 @@ import { releaseMoves, tellMoves } from './services/opportunities.ts'
 import { remind } from './services/reminders.ts'
 import { inStep, lastSync, startSync } from './services/sync.ts'
 import { emptyWhenDue } from './services/trash.ts'
+import { flushCloudflareSync, startCloudflareSync } from './sync/cloudflare-do.ts'
 import { startWorkflows } from './workflows/index.ts'
 import { startSender } from './workflows/sender.ts'
 
@@ -27,6 +28,7 @@ import { startSender } from './workflows/sender.ts'
 export function startWork() {
   // First, because it knows whether this computer does the work or another one.
   startSync()
+  startCloudflareSync()
   onDuty(recoverStuck)
   startWorkflows()
   startAi()
@@ -76,5 +78,5 @@ export async function standStill() {
     break
   }
   // What other computers share goes up while this one still may.
-  await Promise.race([lastSync(), sleep(10_000)])
+  await Promise.race([Promise.all([lastSync(), flushCloudflareSync()]), sleep(10_000)])
 }

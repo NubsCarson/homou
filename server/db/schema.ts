@@ -29,6 +29,35 @@ export const settings = sqliteTable('settings', {
   updatedAt: updatedAt(),
 })
 
+export const projects = sqliteTable('projects', {
+  id: id(),
+  slug: text().notNull().unique(),
+  name: text().notNull(),
+  domain: text(),
+  description: text(),
+  status: text({ enum: ['active', 'paused', 'archived'] }).notNull().default('active'),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, t => [index('projects_status').on(t.status)])
+
+export const segments = sqliteTable('segments', {
+  id: id(),
+  projectId: text().references(() => projects.id, { onDelete: 'set null' }),
+  pipelineId: text().references(() => pipelines.id, { onDelete: 'set null' }),
+  slug: text().notNull(),
+  name: text().notNull(),
+  status: text({ enum: ['active', 'testing', 'paused', 'ignored'] }).notNull().default('testing'),
+  ignoredReason: text(),
+  icpSummary: text(),
+  disqualifiers: text(),
+  demandScore: integer(),
+  aeoScore: integer(),
+  notes: text(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+  deletedAt: integer(),
+}, t => [index('segments_project').on(t.projectId), index('segments_pipeline').on(t.pipelineId), index('segments_status').on(t.status)])
+
 export const companies = sqliteTable('companies', {
   id: id(),
   name: text().notNull(),
@@ -43,11 +72,13 @@ export const companies = sqliteTable('companies', {
   state: text(),
   postalCode: text(),
   country: text(),
+  projectId: text().references(() => projects.id, { onDelete: 'set null' }),
+  segmentId: text().references(() => segments.id, { onDelete: 'set null' }),
   custom: json<Record<string, unknown>>().notNull().default({}),
   assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [whose('companies_assigned', t.assignedId), index('companies_domain').on(t.domain)])
+}, t => [whose('companies_assigned', t.assignedId), index('companies_domain').on(t.domain), index('companies_project').on(t.projectId), index('companies_segment').on(t.segmentId)])
 
 export const contacts = sqliteTable('contacts', {
   id: id(),
@@ -58,6 +89,8 @@ export const contacts = sqliteTable('contacts', {
   additionalEmails: json<string[]>().notNull().default([]),
   additionalPhones: json<string[]>().notNull().default([]),
   companyId: text().references(() => companies.id, { onDelete: 'set null' }),
+  projectId: text().references(() => projects.id, { onDelete: 'set null' }),
+  segmentId: text().references(() => segments.id, { onDelete: 'set null' }),
   jobTitle: text(),
   /** What the file they came from says about the address in `email`, or `invalid` after a hard bounce. Null: nobody said anything. */
   emailStatus: text({ enum: ['valid', 'catch_all', 'unknown', 'invalid'] }),
@@ -81,7 +114,7 @@ export const contacts = sqliteTable('contacts', {
   assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [index('contacts_email').on(t.email), index('contacts_phone').on(t.phone), index('contacts_company').on(t.companyId), index('contacts_created').on(t.createdAt, t.id, t.type), index('contacts_type').on(t.type),
+}, t => [index('contacts_email').on(t.email), index('contacts_phone').on(t.phone), index('contacts_company').on(t.companyId), index('contacts_project').on(t.projectId), index('contacts_segment').on(t.segmentId), index('contacts_created').on(t.createdAt, t.id, t.type), index('contacts_type').on(t.type),
   // Hardly anybody has a second address, and every message that comes in asks whose it is.
   index('contacts_more_emails').on(t.id).where(sql`${t.additionalEmails} <> '[]'`), index('contacts_more_phones').on(t.id).where(sql`${t.additionalPhones} <> '[]'`), whose('contacts_assigned', t.assignedId)])
 
@@ -120,12 +153,13 @@ export const customValues = sqliteTable('custom_values', {
 export const pipelines = sqliteTable('pipelines', {
   id: id(),
   name: text().notNull(),
+  projectId: text().references(() => projects.id, { onDelete: 'set null' }),
   position: integer().notNull().default(0),
   /** Who saved the whole of it last, and when. Whoever has an older one open is asked first. */
   editedId: text(),
   editedAt: integer(),
   createdAt: createdAt(),
-})
+}, t => [index('pipelines_project').on(t.projectId)])
 
 export const stages = sqliteTable('stages', {
   id: id(),
@@ -141,6 +175,8 @@ export const opportunities = sqliteTable('opportunities', {
   name: text().notNull(),
   contactId: text().references(() => contacts.id, { onDelete: 'cascade' }),
   companyId: text().references(() => companies.id, { onDelete: 'set null' }),
+  projectId: text().references(() => projects.id, { onDelete: 'set null' }),
+  segmentId: text().references(() => segments.id, { onDelete: 'set null' }),
   pipelineId: text().notNull().references(() => pipelines.id, { onDelete: 'cascade' }),
   stageId: text().notNull().references(() => stages.id, { onDelete: 'cascade' }),
   status: text({ enum: ['open', 'won', 'lost', 'abandoned'] }).notNull().default('open'),
@@ -155,7 +191,7 @@ export const opportunities = sqliteTable('opportunities', {
   assignedId: text(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
-}, t => [index('opps_stage').on(t.stageId), index('opps_contact').on(t.contactId), whose('opps_assigned', t.assignedId)])
+}, t => [index('opps_stage').on(t.stageId), index('opps_contact').on(t.contactId), index('opps_project').on(t.projectId), index('opps_segment').on(t.segmentId), whose('opps_assigned', t.assignedId)])
 
 /**
  * What was deleted and can still come back, for 30 days (services/trash.ts). Nothing else about it changes: while it has a row here,

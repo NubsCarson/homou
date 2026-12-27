@@ -137,8 +137,8 @@ export function exportContactsCsv(q: ContactQuery = {}): string {
   })))
 }
 
-export function exportCompaniesCsv(q: Pick<CompanyQuery, 'search'> = {}): string {
-  const rows = companies.listCompanies({ search: q.search })
+export function exportCompaniesCsv(q: Pick<CompanyQuery, 'search' | 'projectId' | 'segmentId'> = {}): string {
+  const rows = companies.listCompanies({ search: q.search, projectId: q.projectId, segmentId: q.segmentId })
   return Papa.unparse(rows.map(c => ({
     id: c.id,
     name: c.name,

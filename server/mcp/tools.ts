@@ -61,6 +61,8 @@ export const MCP_TOOLS: McpToolDef[] = [
       name: { type: 'string' },
       website: { type: 'string' },
       domain: { type: 'string' },
+      projectId: { type: 'string' },
+      segmentId: { type: 'string' },
       limit: { type: 'integer' },
       offset: { type: 'integer' },
       data: { type: 'object', description: 'Company fields for create, update, or query' },
@@ -69,15 +71,15 @@ export const MCP_TOOLS: McpToolDef[] = [
     }),
     async run(args, call) {
       switch (args.op) {
-        case 'list': return call({ method: 'GET', path: '/companies', query: queryOf(args, ['search', 'limit']) })
-        case 'query': return call({ method: 'POST', path: '/companies/query', body: { ...obj(args.data), ...queryOf(args, ['search', 'limit', 'offset']) } })
+        case 'list': return call({ method: 'GET', path: '/companies', query: queryOf(args, ['search', 'projectId', 'segmentId', 'limit']) })
+        case 'query': return call({ method: 'POST', path: '/companies/query', body: { ...obj(args.data), ...queryOf(args, ['search', 'projectId', 'segmentId', 'limit', 'offset']) } })
         case 'get': return call({ method: 'GET', path: `/companies/${enc(reqId(args))}` })
         case 'existing': return call({ method: 'GET', path: '/companies/existing', query: queryOf(args, ['name', 'website', 'domain']) })
-        case 'create': return call({ method: 'POST', path: '/companies', body: obj(args.data) })
-        case 'update': return call({ method: 'PATCH', path: `/companies/${enc(reqId(args))}`, body: obj(args.data) })
+        case 'create': return call({ method: 'POST', path: '/companies', body: { ...queryOf(args, ['projectId', 'segmentId']), ...obj(args.data) } })
+        case 'update': return call({ method: 'PATCH', path: `/companies/${enc(reqId(args))}`, body: { ...queryOf(args, ['projectId', 'segmentId']), ...obj(args.data) } })
         case 'delete': return call({ method: 'DELETE', path: `/companies/${enc(reqId(args))}` })
         case 'import_csv': return call({ method: 'POST', path: '/companies/import-csv', body: { csv: String(args.csv ?? ''), updateExisting: args.updateExisting === true } })
-        case 'export_csv': return call({ method: 'GET', path: '/companies/export.csv', query: queryOf(args, ['search']) })
+        case 'export_csv': return call({ method: 'GET', path: '/companies/export.csv', query: queryOf(args, ['search', 'projectId', 'segmentId']) })
         default: throw new Error(`Unknown company op "${String(args.op)}"`)
       }
     },
@@ -91,6 +93,8 @@ export const MCP_TOOLS: McpToolDef[] = [
       otherId: { type: 'string', description: 'Secondary contact id for merge' },
       search: { type: 'string' },
       companyId: { type: 'string' },
+      projectId: { type: 'string' },
+      segmentId: { type: 'string' },
       email: { type: 'string' },
       phone: { type: 'string' },
       name: { type: 'string' },
@@ -104,19 +108,19 @@ export const MCP_TOOLS: McpToolDef[] = [
     }),
     async run(args, call) {
       switch (args.op) {
-        case 'list': return call({ method: 'GET', path: '/contacts', query: queryOf(args, ['search', 'companyId', 'limit']) })
-        case 'query': return call({ method: 'POST', path: '/contacts/query', body: { ...obj(args.data), ...queryOf(args, ['search', 'companyId', 'limit', 'offset']) } })
+        case 'list': return call({ method: 'GET', path: '/contacts', query: queryOf(args, ['search', 'companyId', 'projectId', 'segmentId', 'limit']) })
+        case 'query': return call({ method: 'POST', path: '/contacts/query', body: { ...obj(args.data), ...queryOf(args, ['search', 'companyId', 'projectId', 'segmentId', 'limit', 'offset']) } })
         case 'get': return call({ method: 'GET', path: `/contacts/${enc(reqId(args))}` })
         case 'existing': return call({ method: 'GET', path: '/contacts/existing', query: queryOf(args, ['email', 'phone', 'name']) })
         case 'duplicates': return call({ method: 'GET', path: '/contacts/duplicates' })
-        case 'create': return call({ method: 'POST', path: '/contacts', body: obj(args.data) })
-        case 'update': return call({ method: 'PATCH', path: `/contacts/${enc(reqId(args))}`, body: obj(args.data) })
+        case 'create': return call({ method: 'POST', path: '/contacts', body: { ...queryOf(args, ['projectId', 'segmentId']), ...obj(args.data) } })
+        case 'update': return call({ method: 'PATCH', path: `/contacts/${enc(reqId(args))}`, body: { ...queryOf(args, ['projectId', 'segmentId']), ...obj(args.data) } })
         case 'delete': return call({ method: 'POST', path: '/contacts/delete', body: { ids: Array.isArray(args.ids) ? args.ids : [reqId(args)] } })
         case 'merge': return call({ method: 'POST', path: `/contacts/${enc(reqId(args))}/merge`, body: { otherId: reqId(args, 'otherId'), ...obj(args.data) } })
         case 'tag': return call({ method: 'POST', path: '/contacts/tags', body: { ids: Array.isArray(args.ids) ? args.ids : [reqId(args)], add: args.add ?? [], remove: args.remove ?? [] } })
         case 'import': return call({ method: 'POST', path: '/contacts/import', body: obj(args.data) })
         case 'import_csv': return call({ method: 'POST', path: '/contacts/import-csv', body: { csv: String(args.csv ?? ''), updateExisting: args.updateExisting === true, ...obj(args.data) } })
-        case 'export_csv': return call({ method: 'GET', path: '/contacts/export.csv', query: queryOf(args, ['search', 'companyId']) })
+        case 'export_csv': return call({ method: 'GET', path: '/contacts/export.csv', query: queryOf(args, ['search', 'companyId', 'projectId', 'segmentId']) })
         default: throw new Error(`Unknown contact op "${String(args.op)}"`)
       }
     },
@@ -130,6 +134,8 @@ export const MCP_TOOLS: McpToolDef[] = [
       stageId: { type: 'string' },
       contactId: { type: 'string' },
       companyId: { type: 'string' },
+      projectId: { type: 'string' },
+      segmentId: { type: 'string' },
       status: { type: 'string', enum: ['open', 'won', 'lost', 'abandoned'] },
       search: { type: 'string' },
       limit: { type: 'integer' },
@@ -138,20 +144,61 @@ export const MCP_TOOLS: McpToolDef[] = [
     }),
     async run(args, call) {
       switch (args.op) {
-        case 'list_pipelines': return call({ method: 'GET', path: '/pipelines' })
-        case 'create_pipeline': return call({ method: 'POST', path: '/pipelines', body: obj(args.data) })
-        case 'update_pipeline': return call({ method: 'PATCH', path: `/pipelines/${enc(reqId(args))}`, body: obj(args.data) })
+        case 'list_pipelines': return call({ method: 'GET', path: '/pipelines', query: queryOf(args, ['projectId']) })
+        case 'create_pipeline': return call({ method: 'POST', path: '/pipelines', body: { ...queryOf(args, ['projectId']), ...obj(args.data) } })
+        case 'update_pipeline': return call({ method: 'PATCH', path: `/pipelines/${enc(reqId(args))}`, body: { ...queryOf(args, ['projectId']), ...obj(args.data) } })
         case 'delete_pipeline': return call({ method: 'DELETE', path: `/pipelines/${enc(reqId(args))}`, query: queryOf(args, ['moveTo']) })
-        case 'list': return call({ method: 'GET', path: '/opportunities', query: queryOf(args, ['pipelineId', 'contactId', 'companyId', 'status', 'search', 'limit', 'offset']) })
-        case 'query': return call({ method: 'POST', path: '/opportunities/query', body: { ...obj(args.data), ...queryOf(args, ['pipelineId', 'contactId', 'companyId', 'status', 'search', 'limit', 'offset']) } })
-        case 'counts': return call({ method: 'POST', path: '/opportunities/counts', body: { ...obj(args.data), ...queryOf(args, ['status']) } })
+        case 'list': return call({ method: 'GET', path: '/opportunities', query: queryOf(args, ['pipelineId', 'contactId', 'companyId', 'projectId', 'segmentId', 'status', 'search', 'limit', 'offset']) })
+        case 'query': return call({ method: 'POST', path: '/opportunities/query', body: { ...obj(args.data), ...queryOf(args, ['pipelineId', 'contactId', 'companyId', 'projectId', 'segmentId', 'status', 'search', 'limit', 'offset']) } })
+        case 'counts': return call({ method: 'POST', path: '/opportunities/counts', body: { ...obj(args.data), ...queryOf(args, ['status', 'projectId', 'segmentId']) } })
         case 'get': return call({ method: 'GET', path: `/opportunities/${enc(reqId(args))}` })
-        case 'create': return call({ method: 'POST', path: '/opportunities', body: obj(args.data) })
-        case 'update': return call({ method: 'PATCH', path: `/opportunities/${enc(reqId(args))}`, body: obj(args.data) })
+        case 'create': return call({ method: 'POST', path: '/opportunities', body: { ...queryOf(args, ['projectId', 'segmentId']), ...obj(args.data) } })
+        case 'update': return call({ method: 'PATCH', path: `/opportunities/${enc(reqId(args))}`, body: { ...queryOf(args, ['projectId', 'segmentId']), ...obj(args.data) } })
         case 'move_stage': return call({ method: 'PATCH', path: `/opportunities/${enc(reqId(args))}`, body: { stageId: reqId(args, 'stageId'), ...(args.pipelineId ? { pipelineId: args.pipelineId } : {}), ...obj(args.data) } })
         case 'delete': return call({ method: 'DELETE', path: `/opportunities/${enc(reqId(args))}` })
         case 'lost_reasons': return call({ method: 'GET', path: '/opportunities/lost-reasons' })
         default: throw new Error(`Unknown deals op "${String(args.op)}"`)
+      }
+    },
+  },
+  {
+    name: 'homou_projects_segments',
+    description: 'Manage projects and target segments (status lifecycle: active, testing, paused, ignored) with pipeline and record counts.',
+    inputSchema: opSchema(['list_projects', 'get_project', 'create_project', 'update_project', 'delete_project', 'list_segments', 'get_segment', 'create_segment', 'update_segment', 'set_segment_status', 'delete_segment'], {
+      id: { type: 'string', description: 'Project or segment id' },
+      projectId: { type: 'string' },
+      pipelineId: { type: 'string' },
+      status: { type: 'string' },
+      ignoredReason: { type: 'string' },
+      includeIgnored: { type: 'boolean' },
+      search: { type: 'string' },
+      data: { type: 'object', description: 'Project or segment fields for create or update' },
+    }),
+    async run(args, call) {
+      switch (args.op) {
+        case 'list_projects':
+        case 'projects_list': return call({ method: 'GET', path: '/projects', query: queryOf(args, ['status', 'search']) })
+        case 'get_project':
+        case 'projects_get': return call({ method: 'GET', path: `/projects/${enc(reqId(args))}` })
+        case 'create_project':
+        case 'projects_create': return call({ method: 'POST', path: '/projects', body: obj(args.data) })
+        case 'update_project':
+        case 'projects_update': return call({ method: 'PATCH', path: `/projects/${enc(reqId(args))}`, body: obj(args.data) })
+        case 'delete_project':
+        case 'projects_delete': return call({ method: 'DELETE', path: `/projects/${enc(reqId(args))}` })
+        case 'list_segments':
+        case 'segments_list': return call({ method: 'GET', path: '/segments', query: queryOf(args, ['projectId', 'pipelineId', 'status', 'includeIgnored', 'search']) })
+        case 'get_segment':
+        case 'segments_get': return call({ method: 'GET', path: `/segments/${enc(reqId(args))}` })
+        case 'create_segment':
+        case 'segments_create': return call({ method: 'POST', path: '/segments', body: { ...queryOf(args, ['projectId', 'pipelineId']), ...obj(args.data) } })
+        case 'update_segment':
+        case 'segments_update': return call({ method: 'PATCH', path: `/segments/${enc(reqId(args))}`, body: { ...queryOf(args, ['projectId', 'pipelineId']), ...obj(args.data) } })
+        case 'set_segment_status':
+        case 'segments_set_status': return call({ method: 'POST', path: `/segments/${enc(reqId(args))}/status`, body: { status: args.status ?? obj(args.data).status, ignoredReason: args.ignoredReason ?? obj(args.data).ignoredReason } })
+        case 'delete_segment':
+        case 'segments_delete': return call({ method: 'DELETE', path: `/segments/${enc(reqId(args))}` })
+        default: throw new Error(`Unknown projects/segments op "${String(args.op)}"`)
       }
     },
   },

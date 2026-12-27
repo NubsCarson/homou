@@ -27,7 +27,7 @@ import { ContactSections } from './contact-sections'
 import { whyNot, type ContactPatch } from './data'
 
 const EMPTY: ContactView = {
-  id: '', name: '', firstName: '', lastName: '', email: null, phone: null, additionalEmails: [], additionalPhones: [], companyId: null, companyName: null, jobTitle: null, emailStatus: null, type: 'lead', source: null, website: null, address1: null, city: null, state: null, postalCode: null,
+  id: '', name: '', firstName: '', lastName: '', email: null, phone: null, additionalEmails: [], additionalPhones: [], companyId: null, companyName: null, projectId: null, segmentId: null, jobTitle: null, emailStatus: null, type: 'lead', source: null, website: null, address1: null, city: null, state: null, postalCode: null,
   country: null, timezone: null, dateOfBirth: null, dnd: {}, aiMode: 'suggest', brief: null, custom: {}, sample: false, lastActivityAt: null, assignedId: NOT_SAID, createdAt: 0, updatedAt: 0, tags: [],
 }
 /** What was typed so far, as if they were saved. A tag that does not exist yet is only a name. */

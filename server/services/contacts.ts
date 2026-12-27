@@ -106,7 +106,7 @@ function tagsByContact<K extends 'id' | 'name'>(what: K, byName = false) {
 }
 
 export type ContactQuery = {
-  search?: string; filters?: ConditionGroup; sort?: string; dir?: 'asc' | 'desc'; limit?: number; offset?: number; companyId?: string; /** Whose: see `whose` in shared/inputs.ts. */ who?: string
+  search?: string; filters?: ConditionGroup; sort?: string; dir?: 'asc' | 'desc'; limit?: number; offset?: number; companyId?: string; projectId?: string; segmentId?: string; /** Whose: see `whose` in shared/inputs.ts. */ who?: string
   /** People who are only here because an automation writes to them. They are left out, unless the filters ask about the type or it is about one company. `last` lists them after everyone else. */
   cold?: 'only' | 'last'
 }
@@ -119,7 +119,7 @@ export function listContacts(q: ContactQuery = {}) {
   const newest = !q.sort || (q.sort === 'createdAt' && q.dir === 'desc')
   const sortBy = newest || q.sort === 'tags' ? null : q.sort === 'name' ? NAME : q.sort === 'companyName' ? sql`${companies.name}` : q.sort!.startsWith('custom.') ? own(q.sort!.slice(7)) : COLUMNS[q.sort as keyof typeof COLUMNS] ?? null
   const where = and(
-    q.companyId ? eq(contacts.companyId, q.companyId) : undefined, whoseOnly(contacts.assignedId, q.who), cold === 'only' ? eq(contacts.type, 'cold') : undefined,
+    q.companyId ? eq(contacts.companyId, q.companyId) : undefined, q.projectId ? eq(contacts.projectId, q.projectId) : undefined, q.segmentId ? eq(contacts.segmentId, q.segmentId) : undefined, whoseOnly(contacts.assignedId, q.who), cold === 'only' ? eq(contacts.type, 'cold') : undefined,
     needle ? or(foundIn(HAYSTACK, needle), digits.length >= 3 ? sql`instr(coalesce(${contacts.phone}, '') || ' ' || ${contacts.additionalPhones}, ${digits}) > 0` : undefined) : undefined,
   )
   // Only what is asked about is read here. The rows on screen are looked up in full afterwards.
@@ -262,7 +262,7 @@ export function insertContact(values: Partial<Contact>, tagNames: string[] = [],
   if (asked) logActivity({ type: 'dnd', title: ASKED, contactId: row.id, meta: { dnd: row.dnd } })
   for (const t of tagNames) addTag(row.id, t)
   emit('contact.created', { contactId: row.id, data: {} })
-  changed('contacts', ...(row.companyId ? ['companies'] : []))
+  changed('contacts', ...(row.companyId ? ['companies'] : []), ...(row.projectId ? ['projects'] : []), ...(row.segmentId ? ['segments'] : []))
   return row.id
 }
 
@@ -331,7 +331,7 @@ export function updateContact(id: string, { assignedId, ...input }: ContactInput
   }
   readdress(id, [before.phone, ...before.additionalPhones], [after.phone, ...after.additionalPhones])
   readdress(id, [before.email, ...before.additionalEmails], [after.email, ...after.additionalEmails])
-  changed('contacts', 'conversations', ...(after.companyId !== before.companyId ? ['companies', 'tasks'] : []), ...(changedFields.some(k => ['name', 'email', 'phone'].includes(k)) ? NAMED_IN : []))
+  changed('contacts', 'conversations', ...(after.companyId !== before.companyId ? ['companies', 'tasks'] : []), ...(after.projectId !== before.projectId ? ['projects'] : []), ...(after.segmentId !== before.segmentId ? ['segments'] : []), ...(changedFields.some(k => ['name', 'email', 'phone'].includes(k)) ? NAMED_IN : []))
   return after
 }
 /** Messages still waiting, or failed and maybe tried again, go to the main address when theirs was corrected or taken off. One sent to somewhere else on purpose stays as it is. */

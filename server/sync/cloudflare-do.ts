@@ -1,14 +1,15 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
 import { asc, eq, gt, lte } from 'drizzle-orm'
 import { blocklist, contactLocks, db, sqlite, syncLog, syncState } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import { changed, onTopics } from '../lib/bus.ts'
+import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
 import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { upsertRemoteLock } from '../services/locks.ts'
 import { block, digestOf } from '../services/never-email.ts'
-import { byKey, fromWire, isLocalSetting, partsOf, PAUSE, tableOf, topicsOf, toWire, watchChanges, type Wire } from './tables.ts'
+import { byKey, fromWire, isLocalSetting, logEverything, orderOf, partsOf, PAUSE, tableOf, topicsOf, toWire, watchChanges, type Table, type Wire } from './tables.ts'
 
-export const DEFAULT_CF_SYNC_URL = 'https://autogtm.xyz'
+export const DEFAULT_CF_SYNC_URL = process.env.CRM_CLOUDFLARE_SYNC_URL?.trim() || 'https://sync.homou.io'
 const CONFIG_KEY = 'cf_sync'
 const SECRET_KEY = 'cf_sync_secret'
 
@@ -29,7 +30,7 @@ export type DerivedSyncKeys = {
   edgeToken: string
 }
 
-/** Derives project-scoped auth, E2E encryption, and public edge tokens with HKDF-SHA256. */
+/** Derives project-scoped auth, E2E encryption, and edge tokens with HKDF-SHA256 (ProjectSyncDO wire-protocol info strings). */
 export function deriveCloudflareKeys(projectId: string, secretKey: string): DerivedSyncKeys {
   const ikm = Buffer.from(secretKey, 'utf8')
   const salt = Buffer.from(projectId, 'utf8')
@@ -67,6 +68,10 @@ function loadConfig(): CloudflareSyncConfig | null {
   return getSetting<CloudflareSyncConfig>(CONFIG_KEY)
 }
 
+export function isCloudflareSyncConfigured(): boolean {
+  return !!(loadConfig() && getSetting<string>(SECRET_KEY))
+}
+
 export function getCloudflareSyncConfig() {
   const cfg = loadConfig(), hasSecret = !!getSetting<string>(SECRET_KEY)
   if (!cfg || !hasSecret) {
@@ -93,10 +98,13 @@ export function configureCloudflareSync(input: { projectId: string; secretKey?: 
     lastPullAt: existing?.projectId === projectId ? existing.lastPullAt : null,
     lastError: null,
   }
+  const isNewProject = existing?.projectId !== projectId
   setSetting(CONFIG_KEY, next)
   setSecret(SECRET_KEY, secretKey)
   watchChanges()
+  if (isNewProject) logEverything()
   changed('settings', 'cf-sync')
+  if (bgActive) scheduleDebouncedPush()
   return getCloudflareSyncConfig()
 }
 
@@ -151,7 +159,7 @@ type SyncOpWire = {
   ciphertext?: string
 }
 
-/** Pushes local sync_log deltas, sticky never-email entries, and active contact locks to ProjectSyncDO. */
+/** Pushes local sync_log deltas, sticky never-email entries, and active contact locks to a Cloudflare sync worker. */
 export async function pushToCloudflare() {
   const { cfg, keys } = requireConfigured()
   const base = `${cfg.url}/v2/workspaces/${encodeURIComponent(cfg.projectId)}`
@@ -159,6 +167,8 @@ export async function pushToCloudflare() {
   const headers = {
     authorization: `Bearer ${keys.authToken}`,
     'content-type': 'application/json',
+    'x-sync-device': cfg.deviceId,
+    'x-sync-edge-hash': edgeAuthHash,
     'x-autogtm-device': cfg.deviceId,
     'x-autogtm-edge-hash': edgeAuthHash,
   }
@@ -167,12 +177,16 @@ export async function pushToCloudflare() {
   const latest = new Map<string, typeof logRows[number]>()
   for (const row of logRows) latest.set(`${row.tbl}:${row.pk}`, row)
 
+  // Push parents before children so receiving peers never hit missing-parent foreign key errors.
+  const ordered = [...latest.values()].sort((a, b) => (orderOf.get(a.tbl) ?? 999) - (orderOf.get(b.tbl) ?? 999) || a.seq - b.seq)
+
   const ops: SyncOpWire[] = []
-  for (const entry of latest.values()) {
+  for (const entry of ordered) {
     const t = tableOf.get(entry.tbl)
     if (!t) continue
     if (t.name === 'settings' && isLocalSetting(entry.pk)) continue
     const raw = sqlite.prepare(`select * from "${t.name}" where ${byKey(t)}`).get(partsOf(t, entry.pk)) as Wire | undefined
+    if (t.name === 'blocklist' && raw?.sticky) continue
     const fields: Record<string, unknown> = raw ? toWire(t, raw) : { _deleted: true }
     if (t.name === 'settings' && raw?.secret) continue
     const opId = `homou-${cfg.deviceId}-${entry.seq}`
@@ -264,13 +278,61 @@ type PullPayload = {
 
 const VALID_REASONS = new Set(['unsubscribed', 'bounced', 'manual', 'competitor_conflict'])
 
-/** Pulls deltas, sticky suppressions, and active contact locks from ProjectSyncDO into local SQLite. */
+/** Applies one upserted row inside a savepoint. Handles unique non-PK collisions (e.g. seeded tags/calendars/blocklist) cleanly and reports FK misses for retry. */
+function applyUpsertRow(t: Table, values: Wire): 'ok' | 'fk_missing' {
+  const cols = Object.keys(values)
+  if (!cols.length) return 'ok'
+  const sets = cols.filter(c => !t.pk.includes(c)).map(c => `"${c}" = excluded."${c}"`).join(', ')
+  const sql = `insert into "${t.name}" (${cols.map(c => `"${c}"`).join(', ')}) values (${cols.map(c => `@${c}`).join(', ')}) on conflict (${t.pk.map(c => `"${c}"`).join(', ')}) do ${sets ? `update set ${sets}` : 'nothing'}`
+  sqlite.exec('savepoint cf_op')
+  try {
+    sqlite.prepare(sql).run(values)
+    sqlite.exec('release cf_op')
+    return 'ok'
+  } catch (err) {
+    sqlite.exec('rollback to cf_op; release cf_op')
+    const code = (err as { code?: string }).code ?? ''
+    if (code === 'SQLITE_CONSTRAINT_FOREIGNKEY') return 'fk_missing'
+    if (code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      for (const uniq of t.uniques) {
+        if (!uniq.every(c => values[c] !== undefined && values[c] !== null)) continue
+        const where = uniq.map(c => `"${c}" = @${c}`).join(' and ')
+        const matchParams = Object.fromEntries(uniq.map(c => [c, values[c]]))
+        const existing = sqlite.prepare(`select ${t.pk.map(c => `"${c}"`).join(', ')} from "${t.name}" where ${where}`).get(matchParams) as Wire | undefined
+        if (!existing) continue
+        const updateCols = cols.filter(c => !t.pk.includes(c) && !uniq.includes(c))
+        if (updateCols.length) {
+          const updateSets = updateCols.map(c => (t.name === 'blocklist' && c === 'sticky'
+            ? `"sticky" = max("sticky", @sticky)`
+            : `"${c}" = @${c}`)).join(', ')
+          const params = { ...Object.fromEntries(updateCols.map(c => [c, values[c]])), ...matchParams }
+          sqlite.exec('savepoint cf_uniq')
+          try {
+            sqlite.prepare(`update "${t.name}" set ${updateSets} where ${where}`).run(params)
+            sqlite.exec('release cf_uniq')
+          } catch {
+            sqlite.exec('rollback to cf_uniq; release cf_uniq')
+          }
+        }
+        return 'ok'
+      }
+      return 'ok'
+    }
+    throw err
+  }
+}
+
+/** Pulls deltas, sticky suppressions, and active contact locks from a Cloudflare sync worker into local SQLite. */
 export async function pullFromCloudflare() {
   const { cfg, keys } = requireConfigured()
   const base = `${cfg.url}/v2/workspaces/${encodeURIComponent(cfg.projectId)}`
   const res = await fetch(`${base}/pull?since=${cfg.cursor}`, {
     method: 'GET',
-    headers: { authorization: `Bearer ${keys.authToken}`, 'x-autogtm-device': cfg.deviceId },
+    headers: {
+      authorization: `Bearer ${keys.authToken}`,
+      'x-sync-device': cfg.deviceId,
+      'x-autogtm-device': cfg.deviceId,
+    },
   })
   if (!res.ok) {
     const msg = await res.text().catch(() => `HTTP ${res.status}`)
@@ -281,67 +343,184 @@ export async function pullFromCloudflare() {
   let appliedSuppressions = 0, appliedLocks = 0, appliedOps = 0
   const touchedTopics = new Set<string>()
 
-  // Apply sticky suppressions first so STOP rules always win.
-  for (const sup of data.suppressions ?? []) {
-    if (!sup.targetHash) continue
-    const reason = VALID_REASONS.has(sup.reason ?? '') ? sup.reason as 'unsubscribed' | 'bounced' | 'manual' | 'competitor_conflict' : 'unsubscribed'
-    block([], reason, { sticky: true, digests: [sup.targetHash] })
-    appliedSuppressions++
-  }
+  // Wrap suppressions, locks, and ops in PAUSE so pulled changes never re-enter sync_log or echo back.
+  db.insert(syncState).values({ key: PAUSE, value: '1' }).onConflictDoNothing().run()
+  try {
+    // Apply sticky suppressions first so STOP rules always win.
+    for (const sup of data.suppressions ?? []) {
+      if (!sup.targetHash) continue
+      const reason = VALID_REASONS.has(sup.reason ?? '') ? sup.reason as 'unsubscribed' | 'bounced' | 'manual' | 'competitor_conflict' : 'unsubscribed'
+      block([], reason, { sticky: true, digests: [sup.targetHash] })
+      appliedSuppressions++
+      touchedTopics.add('blocklist')
+      touchedTopics.add('workflows')
+    }
 
-  for (const lease of data.leases ?? []) {
-    upsertRemoteLock(lease)
-    appliedLocks++
-  }
+    for (const lease of data.leases ?? []) {
+      upsertRemoteLock(lease)
+      appliedLocks++
+      touchedTopics.add('locks')
+    }
 
-  const ops = data.ops ?? []
-  if (ops.length) {
-    db.insert(syncState).values({ key: PAUSE, value: '1' }).onConflictDoNothing().run()
-    try {
+    const ops = data.ops ?? []
+    if (ops.length) {
+      type Decoded = { op: PulledOp; t: Table; fields: Record<string, unknown> }
+      const upserts: Decoded[] = []
+      const deletes: Decoded[] = []
+      const suppressOps: PulledOp[] = []
+
+      for (const op of ops) {
+        if (op.kind === 'suppress' && op.targetHash) {
+          suppressOps.push(op)
+          continue
+        }
+        const t = tableOf.get(op.entityTable)
+        if (!t) continue
+        if (t.name === 'settings' && isLocalSetting(op.entityId)) continue
+        let fields: Record<string, unknown> | null = null
+        if (op.encrypted || typeof op.ciphertext === 'string' || (typeof op.payload === 'string' && op.payload.startsWith('e2e1:'))) {
+          const ct = op.ciphertext ?? (typeof op.payload === 'string' ? op.payload : '')
+          if (!ct) continue
+          fields = JSON.parse(decryptPayloadE2E(ct, keys.e2eKey)) as Record<string, unknown>
+        } else if (op.fields && typeof op.fields === 'object') {
+          fields = op.fields
+        } else if (op.payload && typeof op.payload === 'object' && !Array.isArray(op.payload)) {
+          fields = op.payload as Record<string, unknown>
+        }
+        if (!fields) continue
+        if (fields._deleted === true) deletes.push({ op, t, fields })
+        else upserts.push({ op, t, fields })
+      }
+
+      // Topological sort: parents before children for upserts, children before parents for deletes.
+      upserts.sort((a, b) => (orderOf.get(a.t.name) ?? 999) - (orderOf.get(b.t.name) ?? 999) || a.op.seq - b.op.seq)
+      deletes.sort((a, b) => (orderOf.get(b.t.name) ?? 999) - (orderOf.get(a.t.name) ?? 999) || a.op.seq - b.op.seq)
+
       db.transaction(() => {
-        for (const op of ops) {
-          if (op.kind === 'suppress' && op.targetHash) {
-            const reason = VALID_REASONS.has(op.reason ?? '') ? op.reason as 'unsubscribed' | 'bounced' | 'manual' | 'competitor_conflict' : 'unsubscribed'
-            block([], reason, { sticky: true, digests: [op.targetHash] })
-            appliedSuppressions++
-            continue
-          }
-          const t = tableOf.get(op.entityTable)
-          if (!t) continue
-          if (t.name === 'settings' && isLocalSetting(op.entityId)) continue
-          let fields: Record<string, unknown> | null = null
-          if (op.encrypted || typeof op.ciphertext === 'string' || (typeof op.payload === 'string' && op.payload.startsWith('e2e1:'))) {
-            const ct = op.ciphertext ?? (typeof op.payload === 'string' ? op.payload : '')
-            if (!ct) continue
-            fields = JSON.parse(decryptPayloadE2E(ct, keys.e2eKey)) as Record<string, unknown>
-          } else if (op.fields && typeof op.fields === 'object') {
-            fields = op.fields
-          } else if (op.payload && typeof op.payload === 'object' && !Array.isArray(op.payload)) {
-            fields = op.payload as Record<string, unknown>
-          }
-          if (!fields) continue
-          if (fields._deleted === true) {
-            sqlite.prepare(`delete from "${t.name}" where ${byKey(t)}`).run(partsOf(t, op.entityId))
+        for (const op of suppressOps) {
+          const reason = VALID_REASONS.has(op.reason ?? '') ? op.reason as 'unsubscribed' | 'bounced' | 'manual' | 'competitor_conflict' : 'unsubscribed'
+          block([], reason, { sticky: true, digests: [op.targetHash!] })
+          appliedSuppressions++
+          touchedTopics.add('blocklist')
+          touchedTopics.add('workflows')
+        }
+
+        const retry: Decoded[] = []
+        for (const item of upserts) {
+          const values = fromWire(item.t, item.fields)
+          const outcome = applyUpsertRow(item.t, values)
+          if (outcome === 'ok') {
             appliedOps++
-            for (const topic of topicsOf(t.name)) touchedTopics.add(topic)
-            continue
+            for (const topic of topicsOf(item.t.name)) touchedTopics.add(topic)
+          } else {
+            retry.push(item)
           }
-          const values = fromWire(t, fields)
-          const cols = Object.keys(values)
-          if (!cols.length) continue
-          const sets = cols.filter(c => !t.pk.includes(c)).map(c => `"${c}" = excluded."${c}"`).join(', ')
-          sqlite.prepare(`insert into "${t.name}" (${cols.map(c => `"${c}"`).join(', ')}) values (${cols.map(c => `@${c}`).join(', ')}) on conflict (${t.pk.map(c => `"${c}"`).join(', ')}) do ${sets ? `update set ${sets}` : 'nothing'}`).run(values)
-          appliedOps++
-          for (const topic of topicsOf(t.name)) touchedTopics.add(topic)
+        }
+        // Second pass for any self-referential or out-of-order parent within the same batch; skips unresolvable orphans without wedging cursor.
+        for (const item of retry) {
+          const values = fromWire(item.t, item.fields)
+          if (applyUpsertRow(item.t, values) === 'ok') {
+            appliedOps++
+            for (const topic of topicsOf(item.t.name)) touchedTopics.add(topic)
+          }
+        }
+
+        for (const item of deletes) {
+          sqlite.exec('savepoint cf_del')
+          try {
+            sqlite.prepare(`delete from "${item.t.name}" where ${byKey(item.t)}`).run(partsOf(item.t, item.op.entityId))
+            sqlite.exec('release cf_del')
+            appliedOps++
+            for (const topic of topicsOf(item.t.name)) touchedTopics.add(topic)
+          } catch {
+            sqlite.exec('rollback to cf_del; release cf_del')
+          }
         }
       })
-    } finally {
-      db.delete(syncState).where(eq(syncState.key, PAUSE)).run()
     }
+  } finally {
+    db.delete(syncState).where(eq(syncState.key, PAUSE)).run()
   }
 
   const headSeq = typeof data.headSeq === 'number' ? Math.max(cfg.cursor, data.headSeq) : cfg.cursor
   setSetting(CONFIG_KEY, { ...cfg, cursor: headSeq, lastPullAt: Date.now(), lastError: null })
   changed('cf-sync', ...touchedTopics)
   return { ok: true, headSeq, appliedOps, appliedLocks, appliedSuppressions }
+}
+
+// ---- Automatic background sync ----
+
+const IGNORED_TOPICS = new Set(['cf-sync', 'dashboard', 'reports', 'prefs', 'connections', 'needs'])
+let bgActive = false
+let bgInterval: NodeJS.Timeout | null = null
+let bgPushTimer: NodeJS.Timeout | null = null
+let bgDebounceMs = 500
+let bgInFlight: Promise<void> | null = null
+let topicHookInstalled = false
+let locksNeedPush = false
+
+async function runSyncCycle(opts: { pushOnly?: boolean } = {}) {
+  if (!isCloudflareSyncConfigured() || duty.closing || duty.asleep() || !duty.mine()) return
+  if (bgInFlight) return bgInFlight
+  const task = (async () => {
+    for (let rounds = 0; rounds < 10; rounds++) {
+      const pending = (sqlite.prepare('select count(*) from sync_log').pluck().get() as number) ?? 0
+      const needInitial = !loadConfig()?.lastPushAt
+      if (pending === 0 && !locksNeedPush && !needInitial) break
+      locksNeedPush = false
+      await pushToCloudflare()
+      if (pending <= 400) break
+    }
+    if (!opts.pushOnly) {
+      await pullFromCloudflare()
+    }
+  })()
+    .catch(err => {
+      if (!process.env.VITEST) console.error('[cf-sync]', err instanceof Error ? err.message : err)
+    })
+    .finally(() => { bgInFlight = null })
+  bgInFlight = task
+  return task
+}
+
+function scheduleDebouncedPush() {
+  if (!bgActive || !isCloudflareSyncConfigured() || duty.closing || duty.asleep() || !duty.mine()) return
+  if (bgPushTimer) clearTimeout(bgPushTimer)
+  bgPushTimer = setTimeout(() => {
+    bgPushTimer = null
+    void runSyncCycle({ pushOnly: true })
+  }, bgDebounceMs)
+}
+
+/** Starts periodic pull/push and debounced push-on-change for Cloudflare sync. Skipped under Vitest unless `force: true`. */
+export function startCloudflareSync(opts: { intervalMs?: number; debounceMs?: number; force?: boolean } = {}) {
+  if (process.env.VITEST && !opts.force) return
+  if (bgActive) return
+  bgActive = true
+  bgDebounceMs = opts.debounceMs ?? 500
+  if (isCloudflareSyncConfigured()) watchChanges()
+  if (!topicHookInstalled) {
+    topicHookInstalled = true
+    onTopics(topics => {
+      if (!bgActive) return
+      if (topics.includes('cf-sync')) return
+      if (topics.includes('locks')) locksNeedPush = true
+      if (topics.some(t => !IGNORED_TOPICS.has(t))) scheduleDebouncedPush()
+    })
+  }
+  bgInterval = setInterval(() => { void runSyncCycle() }, opts.intervalMs ?? 5_000)
+}
+
+/** Stops background Cloudflare sync timers cleanly. */
+export function stopCloudflareSync() {
+  bgActive = false
+  if (bgInterval) { clearInterval(bgInterval); bgInterval = null }
+  if (bgPushTimer) { clearTimeout(bgPushTimer); bgPushTimer = null }
+}
+
+/** Flushes pending local changes before shutdown when Cloudflare sync is configured. */
+export async function flushCloudflareSync() {
+  if (!isCloudflareSyncConfigured()) return
+  if (bgPushTimer) { clearTimeout(bgPushTimer); bgPushTimer = null }
+  await pushToCloudflare().catch(() => {})
 }

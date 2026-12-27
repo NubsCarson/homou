@@ -19,7 +19,7 @@ function parseArgs(argv: string[]) {
   return { positional, flags }
 }
 
-function makeHttpCaller(baseUrl: string, token?: string): ApiCaller {
+export function makeHttpCaller(baseUrl: string, token?: string): ApiCaller {
   const base = baseUrl.replace(/\/+$/, '')
   return async ({ method, path, query, body, contentType, headers }) => {
     const qs = query ? new URLSearchParams(Object.entries(query).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]]))).toString() : ''
@@ -40,7 +40,7 @@ function makeHttpCaller(baseUrl: string, token?: string): ApiCaller {
   }
 }
 
-async function makeInProcessRuntime(token?: string): Promise<McpRuntime> {
+export async function makeInProcessRuntime(token?: string): Promise<McpRuntime> {
   const { app } = await import('../app.ts')
   const call: ApiCaller = async ({ method, path, query, body, contentType, headers }) => {
     const qs = query ? new URLSearchParams(Object.entries(query).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]]))).toString() : ''
@@ -61,6 +61,49 @@ async function makeInProcessRuntime(token?: string): Promise<McpRuntime> {
   }
   const listRoutes = () => [...new Map(app.routes.filter(r => r.method !== 'ALL' && r.path.startsWith('/api/')).map(r => [`${r.method} ${r.path}`, { method: r.method, path: r.path }])).values()]
   return { call, listRoutes }
+}
+
+/** Checks whether a live Homou server is responding at `baseUrl/api/health` within `timeoutMs`. */
+export async function probeLiveServer(baseUrl: string, timeoutMs = 350): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/health`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!res.ok) return false
+    const json = await res.json().catch(() => null) as { ok?: boolean; app?: string } | null
+    return json?.ok === true && json.app === 'homou-crm'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Picks the runtime for stdio MCP:
+ * - `--in-process` or `CRM_MCP_IN_PROCESS=1`: runs in-process.
+ * - Explicit `--url` or `CRM_URL`: talks to that server over HTTP.
+ * - Otherwise: probes the local server (350ms) so mutations fire live UI SSE updates; falls back to in-process if none is running.
+ */
+export async function resolveMcpRuntime(opts: {
+  url?: string
+  explicitUrl?: boolean
+  token?: string
+  inProcess?: boolean
+  probe?: (url: string) => Promise<boolean>
+} = {}): Promise<{ mode: 'http' | 'in-process'; runtime: McpRuntime; url?: string }> {
+  const defaultUrl = `http://127.0.0.1:${process.env.CRM_PORT ?? 4747}`
+  const targetUrl = (opts.url || defaultUrl).replace(/\/+$/, '')
+  if (opts.inProcess) {
+    return { mode: 'in-process', runtime: await makeInProcessRuntime(opts.token) }
+  }
+  if (opts.explicitUrl) {
+    return { mode: 'http', url: targetUrl, runtime: { call: makeHttpCaller(targetUrl, opts.token), listRoutes: () => [] } }
+  }
+  const live = await (opts.probe ?? probeLiveServer)(targetUrl)
+  if (live) {
+    return { mode: 'http', url: targetUrl, runtime: { call: makeHttpCaller(targetUrl, opts.token), listRoutes: () => [] } }
+  }
+  return { mode: 'in-process', runtime: await makeInProcessRuntime(opts.token) }
 }
 
 /** Runs the JSON-RPC 2.0 MCP server over Node stdio (supports both newline JSON and Content-Length framing). */
@@ -123,6 +166,7 @@ export function runStdioServer(runtime: McpRuntime, input: NodeJS.ReadableStream
 async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2))
   const cmd = positional[0] ?? 'help'
+  const explicitUrl = typeof flags.url === 'string' || !!process.env.CRM_URL
   const url = typeof flags.url === 'string' ? flags.url : process.env.CRM_URL || `http://127.0.0.1:${process.env.CRM_PORT ?? 4747}`
   const token = typeof flags.token === 'string' ? flags.token : process.env.CRM_TOKEN
 
@@ -132,9 +176,12 @@ async function main() {
     return
   }
   if (cmd === 'mcp') {
-    const runtime: McpRuntime = flags['in-process'] || process.env.CRM_MCP_IN_PROCESS === '1'
-      ? await makeInProcessRuntime(token)
-      : { call: makeHttpCaller(url, token), listRoutes: () => [] }
+    const { runtime } = await resolveMcpRuntime({
+      url,
+      explicitUrl,
+      token,
+      inProcess: Boolean(flags['in-process'] || process.env.CRM_MCP_IN_PROCESS === '1'),
+    })
     runStdioServer(runtime)
     return
   }

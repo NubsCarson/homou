@@ -73,7 +73,7 @@ const PARAMS: [RegExp, (s: Records) => string][] = [
   [/^\/workflows\/runs/, s => s.run], [/^\/mailboxes/, s => s.box], [/^\/calendars\/google/, s => encodeURIComponent(s.googleCalendar)], [/^\/team/, s => s.member],
 ]
 const OURS: [RegExp, string][] = [
-  [/^\/calendars/, SHARED.calendar], [/^\/pipelines/, SHARED.pipeline], [/^\/stages/, SHARED.stage], [/^\/workflows/, SHARED.workflow], [/^\/ai\/agents/, SHARED.agent], [/^\/tags/, SHARED.tag], [/^\/fields/, SHARED.field], [/^\/values/, SHARED.value], [/^\/knowledge/, SHARED.knowledge],
+  [/^\/calendars/, SHARED.calendar], [/^\/pipelines/, SHARED.pipeline], [/^\/stages/, SHARED.stage], [/^\/projects/, SHARED.project], [/^\/segments/, SHARED.segment], [/^\/workflows/, SHARED.workflow], [/^\/ai\/agents/, SHARED.agent], [/^\/tags/, SHARED.tag], [/^\/fields/, SHARED.field], [/^\/values/, SHARED.value], [/^\/knowledge/, SHARED.knowledge],
 ]
 const personal = (path: string) => PARAMS.find(([fits]) => fits.test(path))?.[1]
 /** The address with the records of this person in it. */
@@ -94,6 +94,8 @@ const QUERIES: Record<string, (s: Records, word: string) => string[]> = {
   '/ai/agents/:id/report': () => ['days=30'], '/phone/caller': () => ['phone=%2B14155550120', 'phone=%2B14155550110', 'phone=%2B14155550120&line=%2B14155550100'], '/phone/calls': (s, w) => [`contactId=${s.contact}`, 'since=1', 'who=me', `who=${s.member}`, `search=${w}`, 'search=555-0120', 'missed=1&limit=900', 'number=%2B14155550100'], '/phone/from': s => [`contactId=${s.contact}`, `contactId=${s.contact}&for=call`], '/phone/list': () => ['tab=a'], '/mailboxes/from': s => [`contactId=${s.contact}`], '/speaker': s => [`contactId=${s.contact}&channel=sms`, `contactId=${s.contact}&channel=email`],
   '/reports/today': s => ['who=me', 'who=none', `who=${s.member}`], '/reports/overview': s => ['range=30d', 'range=30d&who=me', 'range=30d&who=both', `range=30d&who=${s.member}`], '/dashboards/work': s => ['call', 'sms', 'email', 'answer', 'task', 'meeting', 'won'].map(what => `member=${s.member}&what=${what}&range=all`), '/dashboards/:id/data': s => ['range=30d', `range=30d&who=${s.member}`], '/workflows/:id/people': (s, w) => ['show=answered', `search=${w}`, `ids=${s.person}`], '/workflows/:id/activity': s => [`personId=${s.person}`], '/workflows/:id/runs': () => ['status=waiting', `stepId=${SHARED.step}`], '/workflows/:id/stats': () => ['range=30d'], '/workflows/email-stats': () => ['kind=all&range=30d'],
   '/trash': (_, w) => [`search=${w}`], '/knowledge/search': () => ['q=price'], '/widget/preview': () => ['show=page'],
+  '/projects': (_, w) => [`search=${w}`, 'status=active'],
+  '/segments': (_, w) => [`projectId=${SHARED.project}`, `pipelineId=${SHARED.pipeline}`, `search=${w}`, 'includeIgnored=true'],
 }
 /** The same for whoever asks, whatever they see: a time that somebody has is not free. They only ever tell times, and "Busy". */
 const FOR_EVERYBODY = /^\/calendars\/[^/]+\/(slots|why)|^free_times /
@@ -136,6 +138,8 @@ const BODIES: Record<string, (s: Records) => unknown> = {
   'POST /ai/agents': () => ({ name: 'New', instructions: 'Help', trigger: { type: 'manual' } }), 'POST /ai/agents/draft': () => ({ prompt: 'Answers everybody' }), 'POST /ai/agents/:id/missed': () => ({ look: false }), 'POST /knowledge': () => ({ title: 'New', body: 'Words' }), 'PATCH /knowledge/:id': () => ({ title: 'Other' }),
   'POST /tokens': () => ({ name: 'Script token' }), 'POST /mcp': () => ({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), 'POST /ai/approvals': s => ({ tool: 'add_note', input: { contactId: s.contact, body: 'Draft note' }, summary: 'Add a note', contactId: s.contact }),
   'POST /locks/acquire': s => ({ targetKey: `contact:${s.contact}`, ttlSeconds: 60 }), 'POST /locks/release': s => ({ targetKey: `contact:${s.contact}` }),
+  'POST /projects': () => ({ name: 'New Project', domain: 'project.example.com' }), 'PATCH /projects/:id': () => ({ status: 'paused' }),
+  'POST /segments': () => ({ name: 'New Segment', projectId: SHARED.project, pipelineId: SHARED.pipeline }), 'PATCH /segments/:id': () => ({ notes: 'Updated notes' }), 'POST /segments/:id/status': () => ({ status: 'paused' }),
   'POST /contacts/import-csv': () => new TextEncoder().encode('first_name,last_name,email\nFile,Person,file-csv@example.com\n'),
   'POST /companies/import-csv': () => new TextEncoder().encode('name,website\nNew CSV Works,https://csv-works.example.com\n'),
   'POST /hooks/:id': () => new TextEncoder().encode('{}'),

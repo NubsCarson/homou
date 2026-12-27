@@ -80,7 +80,7 @@ crm.get('/speaker', c => { const { contactId = null, channel, picked, threadId }
 // Only the first page says who else is in the list. For tens of thousands of people that is most of the answer.
 crm.post('/contacts/query', async c => { const q = paged(await body(c, input.contactQuery.extend({ cold: z.enum(['only', 'last']).optional() }))), { ids, ...rest } = people.listContacts(q); return c.json(q.offset ? rest : { ...rest, ids }) })
 /** For picking someone. Cold leads only show up once a name is typed, after everyone else. */
-crm.get('/contacts', c => { const s = q(c, 'search', 'companyId'), { ids: _, ...rest } = people.listContacts({ ...s, ...(s.search?.trim() ? { cold: 'last' as const } : {}), limit: num(c, 'limit') ?? 50 }); return c.json(rest) })
+crm.get('/contacts', c => { const s = q(c, 'search', 'companyId', 'projectId', 'segmentId'), { ids: _, ...rest } = people.listContacts({ ...s, ...(s.search?.trim() ? { cold: 'last' as const } : {}), limit: num(c, 'limit') ?? 50 }); return c.json(rest) })
 crm.get('/contacts/cold', c => c.json({ count: people.countCold() }))
 crm.post('/contacts/type', async c => { const b = await body(c, ids.extend({ from: input.contactInput.shape.type.unwrap(), to: input.contactInput.shape.type.unwrap() })); return c.json({ changed: (await inParts(b.ids, 500, part => bulk.changeType(part, b.from, b.to))).flat() }) })
 crm.post('/contacts', async c => c.json(people.createContact(await body(c, input.contactInput))))
@@ -109,7 +109,7 @@ crm.post('/contacts/import-csv', async c => {
 crm.get('/contacts/export.csv', c => {
   c.header('Content-Type', 'text/csv; charset=utf-8')
   c.header('Content-Disposition', 'attachment; filename="contacts.csv"')
-  return c.body(csv.exportContactsCsv({ search: c.req.query('search'), companyId: c.req.query('companyId'), who: c.req.query('who') }))
+  return c.body(csv.exportContactsCsv({ search: c.req.query('search'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId'), who: c.req.query('who') }))
 })
 const many = ids.extend({ channel: z.enum(['sms', 'email']), subject: z.string().max(500).optional(), body: z.string().max(20_000), html: z.string().max(500_000).optional(), fromNumbers: z.array(z.string().max(20)).max(100).optional(), offer: z.boolean().optional() })
 crm.post('/contacts/message/check', async c => c.json(bulk.checkMany(await body(c, many))))
@@ -130,7 +130,7 @@ crm.post('/contacts/:id/merge', async c => { const b = await body(c, z.object({ 
 crm.get('/contacts/:id/conversation', c => c.json(conv.getConversation(conv.ensureConversation(c.req.param('id')).id)))
 
 // Companies
-crm.post('/companies/query', async c => { const q = paged(await body(c, input.contactQuery.pick({ search: true, sort: true, dir: true, limit: true, offset: true }).extend({ cold: z.boolean().optional(), who: input.whose.optional() }))), { ids, ...rest } = companies.queryCompanies(q); return c.json(q.offset ? rest : { ...rest, ids }) })
+crm.post('/companies/query', async c => { const q = paged(await body(c, input.contactQuery.pick({ search: true, sort: true, dir: true, limit: true, offset: true, projectId: true, segmentId: true }).extend({ cold: z.boolean().optional(), who: input.whose.optional() }))), { ids, ...rest } = companies.queryCompanies(q); return c.json(q.offset ? rest : { ...rest, ids }) })
 crm.post('/companies/import-csv', async c => {
   const isJsonBody = /^application\/json/i.test(c.req.header('content-type') ?? '')
   if (isJsonBody) {
@@ -142,9 +142,9 @@ crm.post('/companies/import-csv', async c => {
 crm.get('/companies/export.csv', c => {
   c.header('Content-Type', 'text/csv; charset=utf-8')
   c.header('Content-Disposition', 'attachment; filename="companies.csv"')
-  return c.body(csv.exportCompaniesCsv({ search: c.req.query('search') }))
+  return c.body(csv.exportCompaniesCsv({ search: c.req.query('search'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId') }))
 })
-crm.get('/companies', c => c.json(companies.listCompanies({ ...q(c, 'search'), limit: num(c, 'limit') })))
+crm.get('/companies', c => c.json(companies.listCompanies({ ...q(c, 'search', 'projectId', 'segmentId'), limit: num(c, 'limit') })))
 crm.get('/companies/existing', c => c.json(companies.findExistingCompanies(q(c, 'name', 'website', 'domain'))))
 crm.post('/companies', async c => c.json(companies.createCompany(await body(c, input.companyInput))))
 crm.get('/companies/:id', c => c.json(orDeleted(c.req.param('id'), companies.getCompany)))
@@ -168,7 +168,7 @@ crm.patch('/values/:id', async c => c.json(fields.updateValue(c.req.param('id'),
 crm.delete('/values/:id', c => c.json(fields.deleteValue(c.req.param('id'))))
 
 // Pipelines and opportunities
-crm.get('/pipelines', c => c.json(opps.listPipelines()))
+crm.get('/pipelines', c => c.json(opps.listPipelines(q(c, 'projectId'))))
 crm.post('/pipelines', async c => c.json(opps.createPipeline(await body(c, input.pipelineInput.required({ name: true })))))
 crm.patch('/pipelines/:id', async c => c.json(opps.savePipeline(c.req.param('id'), await body(c, input.pipelineInput))))
 crm.delete('/pipelines/:id', c => {
@@ -178,8 +178,8 @@ crm.delete('/pipelines/:id', c => {
 })
 crm.get('/stages/:id/uses', c => c.json({ usedBy: fields.usersOf(c.req.param('id')) }))
 crm.post('/opportunities/query', async c => c.json(opps.listOpportunities(await body(c, input.opportunityQuery))))
-crm.get('/opportunities', c => c.json(opps.listOpportunities({ ...q(c, 'pipelineId', 'contactId', 'companyId', 'status', 'search', 'who'), limit: num(c, 'limit'), offset: num(c, 'offset') })))
-crm.post('/opportunities/counts', async c => c.json(opps.countOpportunities(await body(c, z.object({ status: z.enum(['open', 'won', 'lost', 'abandoned']), filters: input.conditionGroup, who: input.whose }).partial()))))
+crm.get('/opportunities', c => c.json(opps.listOpportunities({ ...q(c, 'pipelineId', 'contactId', 'companyId', 'projectId', 'segmentId', 'status', 'search', 'who'), limit: num(c, 'limit'), offset: num(c, 'offset') })))
+crm.post('/opportunities/counts', async c => c.json(opps.countOpportunities(await body(c, z.object({ status: z.enum(['open', 'won', 'lost', 'abandoned']), filters: input.conditionGroup, who: input.whose, projectId: z.string().min(1).max(64), segmentId: z.string().min(1).max(64) }).partial()))))
 crm.get('/opportunities/lost-reasons', c => c.json(opps.lostReasons()))
 crm.post('/opportunities', async c => c.json(opps.createOpportunity(await body(c, input.opportunityInput.extend({ contactName: z.string().max(500).optional(), companyName: z.string().max(500).optional() })))))
 crm.get('/opportunities/:id', c => c.json(orDeleted(c.req.param('id'), opps.getOpportunity)))

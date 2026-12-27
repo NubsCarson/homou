@@ -11,12 +11,13 @@ import { valueText } from '@/features/contacts/data'
 import { RecordTable, type RecordColumn } from '@/features/contacts/record-table'
 import { SearchBox } from '@/features/contacts/search-box'
 import { useCompanyRows } from '@/features/contacts/use-contact-rows'
+import { SegmentFilter } from '@/features/projects/segment-row'
 import { AssignedCell, NothingHere, openAssign, useAssignKey, useMay, useWhoseHere } from '@/features/records/assign'
 import { useNewKey, usePageRecords, useSheet } from '@/features/records/sheets'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { dayLabel, money, phoneText, plural } from '@/lib/format'
-import { useAccount, useFields, usePref } from '@/lib/queries'
+import { useAccount, useActiveProject, useFields, usePref } from '@/lib/queries'
 
 const DEFAULT = ['contactCount', 'openValueCents', 'industry', 'phone', 'website'], WITH_TEAM = ['assignedId', ...DEFAULT]
 const nameColumn = (compact: boolean): RecordColumn<CompanyView> => ({
@@ -46,15 +47,16 @@ export default function CompaniesPage() {
   const mobile = useIsMobile()
   const [params, setParams] = useSearchParams()
   const sheet = useSheet(), openSheet = sheet.open, openId = sheet.kind === 'company' ? sheet.id : null, open = useCallback((id: string) => openSheet('company', id), [openSheet])
-  const search = params.get('q') ?? '', cold = params.get('list') === 'cold'
+  const search = params.get('q') ?? '', cold = params.get('list') === 'cold', segmentId = params.get('segment')
   const { data: fields = [], isPending: fieldsPending } = useFields()
   const { data: account } = useAccount()
   const team = usePeople().team.length > 0, usual = team ? WITH_TEAM : DEFAULT, may = useMay(), whose = useWhoseHere('companies', 'all')
+  const { projectId } = useActiveProject()
   const [shown, setShown, columnsPending] = usePref('company_columns', usual)
   const [sort, setSort, sortPending] = usePref<ListSort>('company_sort', { by: 'name', dir: 'asc' })
-  const { ids, total, rowAt, onRange, head } = useCompanyRows({ search, sort, cold, ...(whose.who && { who: whose.who }) })
+  const { ids, total, rowAt, onRange, head } = useCompanyRows({ search, sort, cold, ...(projectId && { projectId }), ...(segmentId && { segmentId }), ...(whose.who && { who: whose.who }) })
   usePageRecords('company', ids)
-  const add = () => sheet.add('company', whose.person ? { assignedId: whose.person } : undefined)
+  const add = () => sheet.add('company', { ...(whose.person ? { assignedId: whose.person } : {}), ...(projectId ? { projectId } : {}), ...(segmentId ? { segmentId } : {}) })
   useNewKey(add)
   // Ticking several is only there for giving them away.
   const ticks = team && may('give'), [ticked, setTicked] = useState<Set<string>>(new Set()), selected = useMemo(() => new Set(ids.filter(id => ticked.has(id))), [ids, ticked])
@@ -69,6 +71,7 @@ export default function CompaniesPage() {
     <Page title="Companies" count={head.data?.total} whose={<PersonFilter value={whose.value} onChange={whose.setValue} />} flush actions={may('write') && <Button size="sm" title="Add company (N)" onClick={add}><Plus /><span className="@max-[25rem]:sr-only">Add company</span></Button>} toolbar={
       <>
         <SearchBox value={search} onChange={setSearch} placeholder="Search companies" />
+        <SegmentFilter value={segmentId} projectId={projectId} onChange={segment => change({ segment })} />
         {cold ? <Button variant="secondary" size="sm" aria-pressed onClick={() => change({ list: null })}>Only from cold leads<X /></Button>
           : others > 0 && <Button variant="ghost" size="sm" className="font-normal text-muted-foreground" title="Companies you only have because of a list of cold leads" onClick={() => change({ list: 'cold' })}>{others.toLocaleString()} more from cold leads</Button>}
         {!mobile && <div className="ml-auto"><ColumnMenu all={choices} shown={shown} onChange={setShown} defaults={usual} /></div>}

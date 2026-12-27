@@ -156,13 +156,13 @@ export const logEverything = sqlite.transaction(() => {
 // ---- Telling open tabs ----
 
 const TOPICS: Record<string, string[]> = {
-  settings: ['settings', 'connections', 'prefs', 'lists'], companies: ['companies', 'contacts'], contacts: ['contacts', 'conversations', 'companies', 'opportunities', 'workflows'], tags: ['tags', 'contacts'], contact_tags: ['tags', 'contacts'],
-  custom_fields: ['fields', 'contacts', 'companies', 'opportunities'], custom_values: ['values'], pipelines: ['pipelines', 'opportunities'], stages: ['pipelines', 'opportunities'], opportunities: ['opportunities', 'contacts', 'companies'],
+  settings: ['settings', 'connections', 'prefs', 'lists'], projects: ['projects', 'segments', 'pipelines', 'companies', 'contacts', 'opportunities'], segments: ['segments', 'projects', 'companies', 'contacts', 'opportunities'], companies: ['companies', 'contacts', 'projects', 'segments'], contacts: ['contacts', 'conversations', 'companies', 'opportunities', 'workflows', 'projects', 'segments'], tags: ['tags', 'contacts'], contact_tags: ['tags', 'contacts'],
+  custom_fields: ['fields', 'contacts', 'companies', 'opportunities'], custom_values: ['values'], pipelines: ['pipelines', 'opportunities', 'projects', 'segments'], stages: ['pipelines', 'opportunities'], opportunities: ['opportunities', 'contacts', 'companies', 'projects', 'segments'],
   conversations: ['conversations', 'contacts'], messages: ['messages', 'conversations'], calls: ['messages', 'calls'], files: ['files', 'messages'], calendars: ['calendars', 'appointments'], smart_lists: ['lists'],
   workflow_versions: ['workflows'], workflow_runs: ['workflow-runs', 'workflows'], workflow_logs: ['workflow-runs'], agents: ['agents'], ai_runs: ['ai-runs', 'agents'], ai_threads: ['ai-runs'],
   // Everything that shows people, companies or deals: what is deleted disappears there, and what is brought back is there again.
   trash: ['trash', 'contacts', 'companies', 'opportunities', 'conversations', 'messages', 'calls', 'notes', 'files', 'tasks', 'appointments', 'activities', 'tags', 'workflows', 'workflow-runs', 'agents', 'approvals', 'ai-runs', 'notifications'], silenced: [],
   members: ['team', 'me'], contact_followers: ['contacts'], conversation_marks: ['conversations'], numbers: ['phone', 'team'], turns: [],
-  workflow_people: ['workflows'], email_sends: ['emails', 'workflows'], email_events: ['emails', 'workflows'], blocklist: ['workflows'], contact_locks: ['locks'], sync_conflicts: ['supabase'], waiting_events: [], forgotten: [],
+  workflow_people: ['workflows'], email_sends: ['emails', 'workflows'], email_events: ['emails', 'workflows'], blocklist: ['workflows', 'blocklist'], contact_locks: ['locks'], sync_conflicts: ['supabase'], waiting_events: [], forgotten: [],
 }
 export const topicsOf = (table: string) => TOPICS[table] ?? [table]

@@ -17,13 +17,14 @@ import { Board, NOBODY } from '@/features/opportunities/board'
 import { CARD_FIELDS, DEFAULT_CARD_FIELDS } from '@/features/opportunities/deal-card'
 import { ASSIGNED_COLUMN, DEFAULT_TABLE_COLUMNS, DealTable, sortDeals, TABLE_COLUMNS } from '@/features/opportunities/deal-table'
 import { STATUSES, useDeals, useMoney, type StageView, type Status } from '@/features/opportunities/deals'
+import { SegmentFilter } from '@/features/projects/segment-row'
 import { NothingHere, useMay, useWhoseHere } from '@/features/records/assign'
 import { useNewKey, usePageRecords, useSheet } from '@/features/records/sheets'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSearchParams } from '@/hooks/use-search-params'
 import { api } from '@/lib/api'
 import { plural } from '@/lib/format'
-import { useFields, useFieldSources, usePipelines, usePref } from '@/lib/queries'
+import { useActiveProject, useFields, useFieldSources, usePipelines, usePref } from '@/lib/queries'
 
 const SORTS = [
   { value: 'mine', label: 'My order' }, { value: 'value', label: 'Highest value' }, { value: 'close', label: 'Closing soonest' }, { value: 'waiting', label: 'Longest in stage' }, { value: 'newest', label: 'Newest' },
@@ -38,7 +39,8 @@ const readFilters = (text: string | null): ConditionGroup | undefined => { try {
 export default function OpportunitiesPage() {
   const [params, setParams] = useSearchParams()
   const { team, nameOf } = usePeople()
-  const { data: pipelines, isPending: loadingPipelines, error: noPipelines, refetch: refetchPipelines } = usePipelines()
+  const { projectId } = useActiveProject()
+  const { data: pipelines, isPending: loadingPipelines, error: noPipelines, refetch: refetchPipelines } = usePipelines(projectId)
   const [savedPipeline, savePipeline, loadingPref] = usePref<string | null>('opportunities_pipeline', null)
   const [view, setView, loadingView] = usePref<'board' | 'table'>('opportunities_view', 'board')
   const [sort, setSort] = usePref('opportunities_sort', 'mine')
@@ -58,16 +60,17 @@ export default function OpportunitiesPage() {
   const ready = !loadingPipelines && !loadingPref && !loadingView
   const pipeline = ready ? pipelines?.find(p => p.id === params.get('pipeline')) ?? pipelines?.find(p => p.id === savedPipeline) ?? pipelines?.[0] : undefined
   const status = (params.get('status') ?? 'open') as Status | 'all'
+  const segmentId = params.get('segment')
   // Kept here as well as in the address, because typing has to be instant.
   const [search, setSearch] = useState(params.get('q') ?? '')
   const find = (q: string) => { setSearch(q); set({ q: q || null }) }
   const filterText = params.get('filters')
   const filters = useMemo(() => readFilters(filterText), [filterText])
   const complete = useMemo(() => filters && { ...filters, conditions: filters.conditions.filter(c => ['is_empty', 'is_not_empty', 'is_true', 'is_false'].includes(c.op) || (Array.isArray(c.value) ? c.value.length : c.value != null && c.value !== '')) }, [filters])
-  const { rows, error, refetch } = useDeals({ pipelineId: pipeline?.id, status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, ...(whose.who && { who: whose.who }) })
+  const { rows, error, refetch } = useDeals({ pipelineId: pipeline?.id, ...(projectId && { projectId }), ...(segmentId && { segmentId }), status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, ...(whose.who && { who: whose.who }) })
   // Home and Reports count every pipeline together, so this screen says how many more there are outside the one it shows.
   const { data: perPipeline } = useQuery({
-    queryKey: ['opportunities', 'per-pipeline', status, complete, whose.who], queryFn: () => api.post<Record<string, number>>('/opportunities/counts', { status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, who: whose.who }), placeholderData: keepPreviousData,
+    queryKey: ['opportunities', 'per-pipeline', projectId, segmentId, status, complete, whose.who], queryFn: () => api.post<Record<string, number>>('/opportunities/counts', { ...(projectId && { projectId }), ...(segmentId && { segmentId }), status: status === 'all' ? undefined : status, filters: complete?.conditions.length ? complete : undefined, who: whose.who }), placeholderData: keepPreviousData,
   })
   const elsewhere = Object.entries(perPipeline ?? {}).reduce((n, [id, count]) => (id === pipeline?.id ? n : n + count), 0)
   const deals = useMemo(() => {
@@ -88,7 +91,7 @@ export default function OpportunitiesPage() {
   // The arrows in the sheet go down a column, then on to the next one.
   const inOrder = useMemo(() => { const at = new Map((people ?? pipeline?.stages)?.map((s, i) => [s.id, i])), of = (o: OpportunityView) => at.get(people ? o.assignedId ?? NOBODY : o.stageId) ?? 0; return (view === 'table' ? deals : deals?.toSorted((a, b) => of(a) - of(b)))?.map(o => o.id) ?? NONE }, [deals, view, pipeline, people])
   usePageRecords('deal', inOrder)
-  const addDeal = (stageId = pipeline?.stages[0]?.id) => sheet.add('deal', { stageId, ...(whose.person && { assignedId: whose.person }) })
+  const addDeal = (stageId = pipeline?.stages[0]?.id) => sheet.add('deal', { stageId, ...(whose.person && { assignedId: whose.person }), ...(projectId && { projectId }), ...(segmentId && { segmentId }) })
   useNewKey(() => addDeal())
 
   const { data: customFields } = useFields()
@@ -115,6 +118,7 @@ export default function OpportunitiesPage() {
   const toolbar = (
     <>
       <SearchInput placeholder="Search opportunities" value={search} onChange={find} />
+      <SegmentFilter value={segmentId} projectId={projectId} onChange={segment => set({ segment })} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className="font-normal"><span className="text-muted-foreground">Status</span>{status === 'all' ? 'All' : STATUSES.find(s => s.value === status)?.label}<ChevronDown className="opacity-50" /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="start"><DropdownMenuRadioGroup value={status} onValueChange={s => set({ status: s === 'open' ? null : s })}>{[...STATUSES, { value: 'all', label: 'All' }].map(s => <DropdownMenuRadioItem key={s.value} value={s.value}>{s.label}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent>

@@ -108,7 +108,7 @@ const everything = (db: Database.Database): World => Object.fromEntries(known.ma
 
 // ---- The same rules once more: slow, one row at a time, straight from the words of the plan ----
 
-const OPEN = ['settings', 'tags', 'custom_fields', 'custom_values', 'calendars', 'google_calendars', 'google_events', 'workflows', 'workflow_versions', 'agents', 'knowledge', 'knowledge_chunks', 'mailboxes', 'blocklist', 'contact_locks', 'members', 'numbers', 'turns']
+const OPEN = ['settings', 'projects', 'segments', 'tags', 'custom_fields', 'custom_values', 'calendars', 'google_calendars', 'google_events', 'workflows', 'workflow_versions', 'agents', 'knowledge', 'knowledge_chunks', 'mailboxes', 'blocklist', 'contact_locks', 'members', 'numbers', 'turns']
 const CLOSED = ['member_logins', 'sessions', 'api_tokens', 'links', 'sign_in_steps', 'sign_in_tries', 'audit', 'assign_log', 'forgotten', 'waiting_events', 'silenced', 'sync_log', 'sync_state', 'sync_conflicts', 'sync_files']
 const WITH_CONTACT = ['contact_tags', 'contact_followers', 'conversations', 'messages', 'message_facts', 'workflow_people', 'workflow_runs', 'email_sends']
 /** Whether it was deleted, or goes with something that was. */

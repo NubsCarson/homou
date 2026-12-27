@@ -21,7 +21,7 @@ import { CompanySections } from './company-sections'
 import { deleteCompany, useCompany, type CompanyPatch } from './data'
 import { CompanyPeople } from './people'
 
-const EMPTY: CompanyView = { id: '', name: '', website: null, domain: null, phone: null, email: null, industry: null, description: null, address1: null, city: null, state: null, postalCode: null, country: null, assignedId: NOT_SAID, custom: {}, createdAt: 0, updatedAt: 0, contactCount: 0, openValueCents: 0 }
+const EMPTY: CompanyView = { id: '', name: '', website: null, domain: null, phone: null, email: null, industry: null, description: null, address1: null, city: null, state: null, postalCode: null, country: null, projectId: null, segmentId: null, assignedId: NOT_SAID, custom: {}, createdAt: 0, updatedAt: 0, contactCount: 0, openValueCents: 0 }
 
 /** Everything about one company in the side sheet. With the id "new" it is the same sheet, empty and ready to type in. */
 export default function CompanySheet({ id }: { id: string }) {

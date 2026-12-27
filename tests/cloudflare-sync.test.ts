@@ -6,11 +6,14 @@ import { TABLES as BOOKING_TABLES } from '../cloud/booking.ts'
 import { forwardEdgeEvent, TABLES, type Env } from '../cloud/store.ts'
 import worker from '../cloud/worker.ts'
 import { app } from '../server/app.ts'
-import { blocklist, contactLocks, contacts, db, syncLog } from '../server/db/index.ts'
+import { blocklist, companies, contactLocks, contacts, db, projects, segments, syncLog } from '../server/db/index.ts'
+import { createCompany } from '../server/services/companies.ts'
 import { createContact } from '../server/services/contacts.ts'
 import { acquireLock, listLocks } from '../server/services/locks.ts'
 import { block, digestOf, listBlocked } from '../server/services/never-email.ts'
-import { clearCloudflareSync, DEFAULT_CF_SYNC_URL, decryptPayloadE2E, deriveCloudflareKeys, encryptPayloadE2E } from '../server/sync/cloudflare-do.ts'
+import { createProject } from '../server/services/projects.ts'
+import { createSegment } from '../server/services/segments.ts'
+import { clearCloudflareSync, DEFAULT_CF_SYNC_URL, decryptPayloadE2E, deriveCloudflareKeys, encryptPayloadE2E, startCloudflareSync, stopCloudflareSync } from '../server/sync/cloudflare-do.ts'
 import { fakeD1 } from './cloud-fake.ts'
 
 const jsonReq = (method: string, path: string, body?: unknown) =>
@@ -22,6 +25,7 @@ const jsonReq = (method: string, path: string, body?: unknown) =>
 
 type FakeState = {
   authHeader: string | null
+  deviceHeader: string | null
   edgeHashHeader: string | null
   edgeRegisterCalls: { edgeAuthHash?: string }[]
   pushedOps: any[]
@@ -39,6 +43,7 @@ let server: http.Server
 let baseUrl: string
 const state: FakeState = {
   authHeader: null,
+  deviceHeader: null,
   edgeHashHeader: null,
   edgeRegisterCalls: [],
   pushedOps: [],
@@ -56,7 +61,8 @@ beforeAll(async () => {
       const body = raw ? JSON.parse(raw) : null
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       state.authHeader = req.headers.authorization ?? null
-      if (typeof req.headers['x-autogtm-edge-hash'] === 'string') state.edgeHashHeader = req.headers['x-autogtm-edge-hash']
+      if (typeof req.headers['x-sync-device'] === 'string') state.deviceHeader = req.headers['x-sync-device']
+      if (typeof req.headers['x-sync-edge-hash'] === 'string') state.edgeHashHeader = req.headers['x-sync-edge-hash']
       res.setHeader('content-type', 'application/json')
 
       if (req.method === 'POST' && url.pathname.endsWith('/edge/register')) {
@@ -94,16 +100,19 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  stopCloudflareSync()
   clearCloudflareSync()
   await new Promise<void>(resolve => server.close(() => resolve()))
 })
 
 beforeEach(() => {
+  stopCloudflareSync()
   clearCloudflareSync()
   db.delete(syncLog).run()
   db.delete(contactLocks).run()
   db.delete(blocklist).run()
   state.authHeader = null
+  state.deviceHeader = null
   state.edgeHashHeader = null
   state.edgeRegisterCalls = []
   state.pushedOps = []
@@ -114,7 +123,7 @@ beforeEach(() => {
 
 describe('Cloudflare ProjectSyncDO local-first sync adapter', () => {
   it('derives HKDF-SHA256 keys and encrypts/decrypts e2e1 AES-256-GCM payloads', () => {
-    expect(DEFAULT_CF_SYNC_URL).toBe('https://autogtm.xyz')
+    expect(DEFAULT_CF_SYNC_URL).toBe('https://sync.homou.io')
     const keys = deriveCloudflareKeys('proj-example', 'example_sync_secret_key')
     expect(keys.authToken).toMatch(/^[a-f0-9]{64}$/)
     expect(keys.edgeToken).toMatch(/^[a-f0-9]{64}$/)
@@ -156,6 +165,7 @@ describe('Cloudflare ProjectSyncDO local-first sync adapter', () => {
     expect(pushOut.pushedLocks).toBe(1)
     expect(pushOut.pushedSuppressions).toBe(1)
     expect(state.authHeader).toBe(`Bearer ${keys.authToken}`)
+    expect(state.deviceHeader).toMatch(/^homou-/)
     expect(state.edgeHashHeader).toBe(createHash('sha256').update(keys.edgeToken, 'utf8').digest('hex'))
 
     // Verify contact op was E2E encrypted on the wire.
@@ -212,6 +222,145 @@ describe('Cloudflare ProjectSyncDO local-first sync adapter', () => {
     expect(emptyPush.status).toBe(200)
     const emptyKeys = deriveCloudflareKeys('proj-empty', secret)
     expect(state.edgeRegisterCalls).toEqual([{ edgeAuthHash: createHash('sha256').update(emptyKeys.edgeToken, 'utf8').digest('hex') }])
+  })
+
+  it('automatically pushes local edits and pulls remote updates when background sync is started', async () => {
+    const secret = 'example_bg_sync_secret_key'
+    const keys = deriveCloudflareKeys('proj-bg', secret)
+    await jsonReq('POST', '/api/sync/cloudflare/config', { projectId: 'proj-bg', secretKey: secret, url: baseUrl, e2e: false })
+
+    const remoteContactId = crypto.randomUUID()
+    state.pullPayload = {
+      headSeq: 12,
+      ops: [{
+        seq: 12,
+        kind: 'patch',
+        entityTable: 'contacts',
+        entityId: remoteContactId,
+        fields: {
+          id: remoteContactId,
+          first_name: 'Auto',
+          last_name: 'Pulled',
+          email: 'auto-pulled@example.com',
+          additional_emails: [],
+          additional_phones: [],
+          type: 'lead',
+          dnd: {},
+          ai_mode: 'suggest',
+          custom: {},
+          sample: false,
+          created_at: Date.now(),
+          updated_at: Date.now(),
+        },
+      }],
+      suppressions: [],
+      leases: [],
+    }
+
+    startCloudflareSync({ intervalMs: 80, debounceMs: 30, force: true })
+    try {
+      const localContact = createContact({ firstName: 'Auto', lastName: 'Pushed', email: 'auto-pushed@example.com' })
+      await new Promise(resolve => setTimeout(resolve, 260))
+
+      expect(state.pushedOps.some(op => op.entityTable === 'contacts' && op.entityId === localContact.id)).toBe(true)
+      expect(state.authHeader).toBe(`Bearer ${keys.authToken}`)
+      const pulled = db.select().from(contacts).where(eq(contacts.id, remoteContactId)).get()
+      expect(pulled?.email).toBe('auto-pulled@example.com')
+    } finally {
+      stopCloudflareSync()
+    }
+  })
+
+  it('queues pre-existing rows on fresh config, suppresses echo on pulled suppressions, handles blocklist.value unique collisions, and topologically orders FKs without wedging cursor', async () => {
+    const secret = 'example_multi_peer_secret_key'
+
+    // 1. Pre-existing hierarchy created BEFORE sync is configured.
+    const proj = createProject({ name: 'Preexisting Project', slug: `pre-${crypto.randomUUID().slice(0, 8)}` })
+    const seg = createSegment({ name: 'Preexisting Segment', projectId: proj.id, status: 'active' })
+    const co = createCompany({ name: 'Preexisting Co', projectId: proj.id, segmentId: seg.id })
+    const ct = createContact({ firstName: 'Pre', lastName: 'Existing', email: 'pre-existing@example.com', companyId: co.id, projectId: proj.id, segmentId: seg.id })
+
+    // Configure sync on a fresh projectId -> logEverything() queues pre-existing rows.
+    await jsonReq('POST', '/api/sync/cloudflare/config', { projectId: 'proj-preexisting', secretKey: secret, url: baseUrl, e2e: false })
+    const pushRes = await jsonReq('POST', '/api/sync/cloudflare/push')
+    expect(pushRes.status).toBe(200)
+
+    const projIdx = state.pushedOps.findIndex(o => o.entityTable === 'projects' && o.entityId === proj.id)
+    const segIdx = state.pushedOps.findIndex(o => o.entityTable === 'segments' && o.entityId === seg.id)
+    const coIdx = state.pushedOps.findIndex(o => o.entityTable === 'companies' && o.entityId === co.id)
+    const ctIdx = state.pushedOps.findIndex(o => o.entityTable === 'contacts' && o.entityId === ct.id)
+    expect(projIdx).toBeGreaterThanOrEqual(0)
+    expect(segIdx).toBeGreaterThan(projIdx)
+    expect(coIdx).toBeGreaterThan(segIdx)
+    expect(ctIdx).toBeGreaterThan(coIdx)
+
+    // 2. Pull out-of-order child-before-parent ops + duplicate blocklist.value patch + suppression + unresolvable orphan FK.
+    const rProjId = crypto.randomUUID(), rSegId = crypto.randomUUID(), rCoId = crypto.randomUUID(), rCtId = crypto.randomUUID()
+    const stopHash = digestOf('echo-stop@example.com')
+    const now = Date.now()
+    state.pullPayload = {
+      headSeq: 42,
+      suppressions: [{ targetHash: stopHash, reason: 'unsubscribed' }],
+      leases: [],
+      ops: [
+        // Deliberately child-before-parent order!
+        {
+          seq: 38, kind: 'patch', entityTable: 'contacts', entityId: rCtId,
+          fields: { id: rCtId, first_name: 'Ordered', last_name: 'Child', email: 'ordered-child@example.com', additional_emails: [], additional_phones: [], company_id: rCoId, project_id: rProjId, segment_id: rSegId, type: 'lead', dnd: {}, ai_mode: 'suggest', custom: {}, sample: false, created_at: now, updated_at: now },
+        },
+        {
+          seq: 39, kind: 'patch', entityTable: 'companies', entityId: rCoId,
+          fields: { id: rCoId, name: 'Ordered Co', project_id: rProjId, segment_id: rSegId, custom: {}, created_at: now, updated_at: now },
+        },
+        {
+          seq: 40, kind: 'patch', entityTable: 'segments', entityId: rSegId,
+          fields: { id: rSegId, project_id: rProjId, slug: 'ordered-seg', name: 'Ordered Seg', status: 'active', created_at: now, updated_at: now },
+        },
+        {
+          seq: 41, kind: 'patch', entityTable: 'projects', entityId: rProjId,
+          fields: { id: rProjId, slug: `ordered-${rProjId.slice(0, 8)}`, name: 'Ordered Proj', status: 'active', created_at: now, updated_at: now },
+        },
+        // Colliding blocklist.value with a different UUID than the suppression inserted above!
+        {
+          seq: 42, kind: 'patch', entityTable: 'blocklist', entityId: crypto.randomUUID(),
+          fields: { id: crypto.randomUUID(), value: `sha256:${stopHash}`, reason: 'unsubscribed', digest: stopHash, sticky: 1, created_at: now },
+        },
+        // Orphan activity referencing a non-existent contact_id (must NOT wedge cursor or roll back valid rows).
+        {
+          seq: 42, kind: 'patch', entityTable: 'activities', entityId: crypto.randomUUID(),
+          fields: { id: crypto.randomUUID(), type: 'note_created', title: 'Orphan', contact_id: 'missing-contact-id', actor: 'me', meta: {}, created_at: now },
+        },
+      ],
+    }
+
+    // Clear sync_log first so we verify pull creates ZERO echo entries in sync_log!
+    db.delete(syncLog).run()
+    const pullRes = await jsonReq('POST', '/api/sync/cloudflare/pull')
+    expect(pullRes.status).toBe(200)
+    const pullJson = await pullRes.json() as { ok: boolean; headSeq: number; appliedOps: number; appliedSuppressions: number }
+    expect(pullJson.ok).toBe(true)
+    expect(pullJson.headSeq).toBe(42)
+    expect(pullJson.appliedSuppressions).toBe(1)
+
+    // Pulled hierarchy landed intact despite child-before-parent arrival and orphan activity.
+    expect(db.select().from(projects).where(eq(projects.id, rProjId)).get()?.name).toBe('Ordered Proj')
+    expect(db.select().from(segments).where(eq(segments.id, rSegId)).get()?.name).toBe('Ordered Seg')
+    expect(db.select().from(companies).where(eq(companies.id, rCoId)).get()?.name).toBe('Ordered Co')
+    expect(db.select().from(contacts).where(eq(contacts.id, rCtId)).get()?.email).toBe('ordered-child@example.com')
+
+    // Zero echo rows written to sync_log during pull!
+    const pendingAfterPull = db.select().from(syncLog).all()
+    expect(pendingAfterPull).toHaveLength(0)
+
+    // Cleanup test rows.
+    db.delete(contacts).where(eq(contacts.id, rCtId)).run()
+    db.delete(companies).where(eq(companies.id, rCoId)).run()
+    db.delete(segments).where(eq(segments.id, rSegId)).run()
+    db.delete(projects).where(eq(projects.id, rProjId)).run()
+    db.delete(contacts).where(eq(contacts.id, ct.id)).run()
+    db.delete(companies).where(eq(companies.id, co.id)).run()
+    db.delete(segments).where(eq(segments.id, seg.id)).run()
+    db.delete(projects).where(eq(projects.id, proj.id)).run()
   })
 
   it('forwards cloud/ edge unsubscribe events when EDGE_SYNC_URL and EDGE_SYNC_TOKEN are configured, and is a no-op when unset', async () => {

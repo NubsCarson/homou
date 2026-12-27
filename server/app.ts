@@ -28,8 +28,10 @@ import { createMcpRoutes } from './routes/mcp.ts'
 import { modelsRoutes, signedInAt } from './routes/models.ts'
 import { mailboxesRoutes } from './routes/mailboxes.ts'
 import { phoneRoutes } from './routes/phone.ts'
+import { projectRoutes } from './routes/projects.ts'
 import { registrationRoutes } from './routes/registration.ts'
 import { reportsRoutes } from './routes/reports.ts'
+import { segmentRoutes } from './routes/segments.ts'
 import { setupRoutes } from './routes/setup.ts'
 import { syncRoutes } from './routes/sync.ts'
 import { meRoutes, teamRoutes } from './routes/team.ts'
@@ -150,6 +152,8 @@ api.route('/supabase', syncRoutes)
 api.route('/sync/cloudflare', cfSyncRoutes)
 api.route('/tokens', tokenRoutes)
 api.route('/locks', lockRoutes)
+api.route('/projects', projectRoutes)
+api.route('/segments', segmentRoutes)
 api.route('/hooks', hookRoutes)
 api.route('/mcp', createMcpRoutes(() => app))
 api.route('/connections', connectionsRoutes)

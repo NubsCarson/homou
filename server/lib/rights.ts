@@ -22,6 +22,8 @@ GET /events any
 POST /hooks/:id any raw
 * /tokens* any
 * /locks* any
+* /projects* any
+* /segments* any
 * /mcp* any
 * /sync/cloudflare* owner
 * /me* any

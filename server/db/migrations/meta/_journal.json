@@ -99,6 +99,13 @@
       "when": 1798326840250,
       "tag": "0013_agentic_api_and_locks",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798332460114,
+      "tag": "0014_projects_and_segments",
+      "breakpoints": true
     }
   ]
 }

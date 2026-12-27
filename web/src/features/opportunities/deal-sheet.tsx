@@ -19,6 +19,7 @@ import { Thread } from '@/features/conversations/thread'
 import { WasDeleted, wasDeleted } from '@/features/deleted/was-deleted'
 import { FileList } from '@/features/files/file-list'
 import { usePhone } from '@/features/phone/phone-provider'
+import { SegmentRow } from '@/features/projects/segment-row'
 import { AssignedRow, MayLink, NOT_SAID, useAssignKey, useGoneWords, useMay } from '@/features/records/assign'
 import { useDraft } from '@/features/records/draft'
 import { AddFoot, SheetFoot, SheetHead, useAdd } from '@/features/records/sheet'
@@ -36,7 +37,7 @@ export type DealDraft = Partial<Omit<OpportunityView, 'custom'>> & { typed?: str
 /** `shown` is what the screen shows meanwhile, when that differs from what is sent. */
 type Save = (patch: DealDraft, shown?: DealDraft) => void
 
-const EMPTY = { id: '', name: '', contactId: null, companyId: null, status: 'open', valueCents: 0, source: null, lostReason: null, expectedCloseAt: null, position: 0, closedAt: null, contactName: null, contactEmail: null, contactPhone: null, companyName: null, assignedId: NOT_SAID } as const
+const EMPTY = { id: '', name: '', contactId: null, companyId: null, projectId: null, segmentId: null, status: 'open', valueCents: 0, source: null, lostReason: null, expectedCloseAt: null, position: 0, closedAt: null, contactName: null, contactEmail: null, contactPhone: null, companyName: null, assignedId: NOT_SAID } as const
 
 /** Everything about one opportunity in the side sheet. With the id "new" it is the same sheet, empty and ready to type in. */
 export default function DealSheet({ id }: { id: string }) {
@@ -52,8 +53,8 @@ export default function DealSheet({ id }: { id: string }) {
   const { data: person } = useContact(isNew ? values.contactId : saved?.contactId)
   const o = isNew ? pipeline && first && { ...EMPTY, ...values, companyName: values.companyName ?? person?.companyName ?? null, custom: values.custom ?? {}, pipelineId: pipeline.id, pipelineName: pipeline.name, stageId: first.id, stageName: first.name, stageColor: first.color, stageChangedAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now() } as OpportunityView : saved
   const add = useAdd<OpportunityView>('deal', 'opportunities', draft, () => {
-    const { typed, companyId, companyName, name, status, lostReason, valueCents, expectedCloseAt, source, custom, contactId, assignedId } = draft.read()
-    return { name, contactId, ...(typed ? { contactName: typed } : {}), ...(companyId ? { companyId } : companyName ? { companyName } : {}), stageId: first?.id, status, lostReason, valueCents, expectedCloseAt, source, custom, assignedId }
+    const { typed, companyId, companyName, projectId, segmentId, name, status, lostReason, valueCents, expectedCloseAt, source, custom, contactId, assignedId } = draft.read()
+    return { name, contactId, ...(typed ? { contactName: typed } : {}), ...(companyId ? { companyId } : companyName ? { companyName } : {}), ...(projectId ? { projectId } : {}), ...(segmentId ? { segmentId } : {}), stageId: first?.id, status, lostReason, valueCents, expectedCloseAt, source, custom, assignedId }
   }, !!first && !!(values.name?.trim() || values.contactId || typed))
   if (error && !o) return <><SheetHead kind="deal" id={id} title="Opportunity" />{wasDeleted(error) ? <WasDeleted id={id} what="opportunity" className="m-auto" /> : <EmptyState icon={KanbanSquare} title={gone.description ? gone.title : 'This opportunity is gone'} description={gone.description ?? 'It was deleted, or the link is out of date.'} className="m-auto"><Button variant="outline" onClick={close}>Close</Button></EmptyState>}</>
   const save: Save = isNew ? (patch, shown = {}) => draft.change({ ...patch, ...shown }) : (patch, shown) => void patchDeal(id, patch, shown as Partial<OpportunityView>)
@@ -169,6 +170,7 @@ function Details({ deal: o, isNew, typed, save, usual }: { deal: OpportunityView
       <DetailRow label="Contact" action={o.contactId && go('contact', o.contactId)} empty={!o.contactId && !typed}><ContactPicker value={o.contactId} placeholder="Add a contact" typed={typed} onType={isNew ? text => save({ contactId: null, typed: text }) : undefined}
         onChange={(contactId, c) => save({ contactId, ...(isNew ? { typed: undefined } : {}) }, { contactId, contactName: c?.name ?? null, contactEmail: c?.email ?? null, contactPhone: c?.phone ?? null })} /></DetailRow>
       <DetailRow label="Company" action={o.companyId && go('company', o.companyId)} empty={!o.companyName}><CompanyPicker value={o.companyId} name={o.companyName} onChange={(companyId, companyName) => save({ companyId }, { companyId, companyName })} later={isNew} /></DetailRow>
+      <SegmentRow value={o.segmentId} projectId={o.projectId} onChange={segmentId => save({ segmentId }, { segmentId })} />
       <DetailField id="deal-close" label="Expected close" kind="date" value={o.expectedCloseAt} onSave={(day: string | null) => save({ expectedCloseAt: day ? new Date(`${day}T00:00`).getTime() : null })} />
       <DetailList key={custom.length} open={isNew} rows={[
         ...(o.status === 'lost' ? [{ id: 'deal-lost', label: 'Lost because', value: o.lostReason, placeholder: 'Add a reason', onSave: (lostReason: string | null) => save({ lostReason }) }] : []),

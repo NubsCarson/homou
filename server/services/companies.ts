@@ -24,10 +24,10 @@ const COLD = sql`exists (select 1 from ${contacts} where ${contacts.companyId} =
 const HAYSTACK = sql`${companies.name} || ' ' || coalesce(${companies.website}, '') || ' ' || coalesce(${companies.industry}, '')`
 const COLUMNS = getTableColumns(companies)
 
-export type CompanyQuery = { search?: string; sort?: string; dir?: 'asc' | 'desc'; limit?: number; offset?: number; /** The ones that are only here because of cold leads. They are left out otherwise. */ cold?: boolean; who?: string }
+export type CompanyQuery = { search?: string; sort?: string; dir?: 'asc' | 'desc'; limit?: number; offset?: number; /** The ones that are only here because of cold leads. They are left out otherwise. */ cold?: boolean; who?: string; projectId?: string; segmentId?: string }
 /** `cold` is how many such companies match too but were left out. */
 export function queryCompanies(q: CompanyQuery = {}) {
-  const needle = q.search?.trim(), where = and(needle ? foundIn(HAYSTACK, needle) : undefined, whoseOnly(companies.assignedId, q.who)), sort = q.sort ?? 'name', custom = sort.startsWith('custom.')
+  const needle = q.search?.trim(), where = and(needle ? foundIn(HAYSTACK, needle) : undefined, whoseOnly(companies.assignedId, q.who), q.projectId ? eq(companies.projectId, q.projectId) : undefined, q.segmentId ? eq(companies.segmentId, q.segmentId) : undefined), sort = q.sort ?? 'name', custom = sort.startsWith('custom.')
   const value = sort === 'openValueCents' ? null : sort === 'contactCount' ? sql`(select count(*) from ${contacts} where ${contacts.companyId} = ${companies.id})` : custom ? sql`${companies.custom} -> ${`$."${sort.slice(7).replaceAll('"', '')}"`}` : COLUMNS[sort as keyof typeof COLUMNS] ?? null
   const open = sort === 'openValueCents' ? openValues() : null
   const all = db.all<{ id: string; cold: number; v?: any }>(sql`select ${companies.id} id, ${COLD} cold${value ? sql`, ${value} v` : sql``} from ${companies}${where ? sql` where ${where}` : sql``} order by ${inOrder(companies.name)}, ${companies}.rowid`)
@@ -43,9 +43,10 @@ function companiesById(ids: string[]) {
   const found = new Map(toViews(ids.length ? db.select().from(companies).where(inArray(companies.id, ids)).all() : []).map(c => [c.id, c]))
   return ids.map(id => found.get(id)).filter(c => c != null)
 }
-export function listCompanies(q: { search?: string; limit?: number } = {}): CompanyView[] {
+export function listCompanies(q: { search?: string; limit?: number; projectId?: string; segmentId?: string } = {}): CompanyView[] {
   const needle = q.search?.trim()
-  return toViews(db.select().from(companies).where(needle ? foundIn(HAYSTACK, needle) : undefined).orderBy(...(q.limit ? [COLD] : []), inOrder(companies.name)).limit(q.limit ?? -1).all())
+  const where = and(needle ? foundIn(HAYSTACK, needle) : undefined, q.projectId ? eq(companies.projectId, q.projectId) : undefined, q.segmentId ? eq(companies.segmentId, q.segmentId) : undefined)
+  return toViews(db.select().from(companies).where(where).orderBy(...(q.limit ? [COLD] : []), inOrder(companies.name)).limit(q.limit ?? -1).all())
 }
 export function getCompany(id: string): CompanyView {
   const row = findCompany(id)
@@ -92,7 +93,7 @@ export function createCompany(input: CompanyInput) {
   const { actor, by } = currentActor(), row = db.insert(companies).values({ assignedId: adder(), ...clean(input), name: input.name.trim() }).returning().get()
   logActivity({ type: 'company_created', title: 'Company added', companyId: row.id })
   if (row.assignedId && row.assignedId !== by && actor === 'me') tell(row.assignedId, [{ what: 'companies', id: row.id, contactId: null }])
-  changed('companies')
+  changed('companies', ...(row.projectId ? ['projects'] : []), ...(row.segmentId ? ['segments'] : []))
   return getCompany(row.id)
 }
 /** What the timeline tells about, under the names contacts use for the same things. */
@@ -105,7 +106,7 @@ export function updateCompany(id: string, { assignedId, ...input }: CompanyInput
   if (assignedId !== undefined) assign({ what: 'companies', ids: [id], to: assignedId ? { kind: 'member', id: assignedId } : { kind: 'nobody' } })
   const after = getCompany(id)
   logChanges({ type: 'company_updated', title: 'Company updated', companyId: id }, details(before), details(after))
-  changed('companies', 'contacts', ...(values.name !== undefined && values.name !== before.name ? ['conversations', 'opportunities', 'tasks'] : []))
+  changed('companies', 'contacts', ...(values.name !== undefined && values.name !== before.name ? ['conversations', 'opportunities', 'tasks'] : []), ...(after.projectId !== before.projectId ? ['projects'] : []), ...(after.segmentId !== before.segmentId ? ['segments'] : []))
   return after
 }
 /** For good. Whatever deletes a company uses deleteCompany in trash.ts instead. */

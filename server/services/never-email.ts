@@ -82,11 +82,11 @@ export function block(values: string[], reason: Blocked['reason'] = 'manual', op
       }).run()
     }
   })
-  changed('workflows')
+  changed('workflows', 'blocklist')
 }
 export function unblock(id: string) {
   const row = db.select().from(blocklist).where(eq(blocklist.id, id)).get()
   if (row?.sticky) throw new AppError('This permanent entry cannot be removed from the never-email list', { status: 403, code: 'sticky_blocked' })
   db.delete(blocklist).where(eq(blocklist.id, id)).run()
-  changed('workflows')
+  changed('workflows', 'blocklist')
 }
