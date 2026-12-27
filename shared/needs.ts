@@ -49,6 +49,14 @@ export const NEEDS = {
     without: 'The calendar in here works on its own.', adds: 'Meet links and invitations, and nobody can book over what is in your calendar.', action: 'Connect Google',
     soon: 'Google lets your CRM in already. Only the calendar of your own account is missing, and then this works.', next: { action: 'Connect your calendar', to: MY_ACCOUNT },
   },
+  resend: {
+    name: 'Resend', why: 'Your email goes out from your own domain, through your account at Resend.', takes: 'About 10 minutes, once',
+    without: 'Google or any other mailbox does the same.', ...card('resend'), action: 'Connect Resend',
+  },
+  smtp: {
+    name: 'a mailbox', why: 'Your email goes out and comes in through the mail server of your provider, with the login you have there.', takes: 'A few minutes, once',
+    without: 'Google does the same, and keeps your calendar too.', ...card('smtp'), action: 'Add a mailbox',
+  },
   cloud: {
     name: 'Cloudflare', why: 'The CRM runs on this computer, and other people cannot open anything from here. Cloudflare puts a small page of yours on the internet for them. The CRM itself and your data stay here.', takes: 'About 5 minutes, once',
     without: 'You can set everything up already. It goes online by itself once Cloudflare is connected.', ...card('cloud'), action: 'Connect Cloudflare',

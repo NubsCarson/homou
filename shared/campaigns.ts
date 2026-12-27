@@ -173,23 +173,16 @@ function ofPeople(as: Exclude<SendAs, { kind: 'usual' }>, all: Box[]) {
 const pickedBoxes = (email: Partial<EmailSettings> | undefined, all: Box[]) => [...new Set([...email?.mailboxes ?? [], ...all.filter(m => m.tags.some(t => email?.mailboxTags?.includes(t))).map(m => m.id)])]
 
 export type EmailProvider = 'google' | 'resend' | 'smtp'
-export type EmailInbound = 'google' | 'webhook' | 'imap' | 'none'
-export type SmtpConfig = { host: string; port: number; secure: boolean; user: string; rejectUnauthorized?: boolean }
-export type ImapConfig = { host: string; port: number; secure: boolean; user: string; mailbox?: string; rejectUnauthorized?: boolean; uidValidity?: number; lastUid?: number }
-export type ResendConfig = { domainVerified?: boolean | null; inboundMode?: 'cloudflare' | 'resend' | 'none' }
-export type MailboxProviderConfig = {
-  smtp?: SmtpConfig
-  imap?: ImapConfig
-  resend?: ResendConfig
-  syncMail?: boolean
-  lastSyncAt?: number | null
-}
+export const SENT_BY: Record<EmailProvider, string> = { google: 'Google', resend: 'Resend', smtp: 'your mail server' }
+export type SmtpConfig = { host: string; port: number; secure: boolean; user: string }
+export type ImapConfig = SmtpConfig & { mailbox: string }
+export type MailboxProviderConfig = { smtp?: SmtpConfig; imap?: ImapConfig; syncMail?: boolean }
 
 /** `other`: another tab, or filed away by a rule. `missing`: it was not there after some minutes. `failed`: it did not go out. */
 export type Landed = 'waiting' | 'inbox' | 'promotions' | 'other' | 'spam' | 'missing' | 'failed'
 /** One email that went from a mailbox to the owner's other ones, to see where it lands. `today` is how many of these checks there were on that day. */
 export type InboxCheck = { at: number; today: number; subject: string; results: { mailboxId: string; email: string; where: Landed; ref: string | null; note?: string }[] }
-export type DnsHealth = { checkedAt: number; spf: boolean; dkim: boolean; dmarc: boolean; mx: boolean }
+export type DnsHealth = { checkedAt: number; spf: boolean; dkim: boolean | null; dmarc: boolean; mx: boolean }
 export type MailboxView = Mailbox & {
   /** Everyday email goes out from here. */
   main: boolean
@@ -226,7 +219,7 @@ export type MailboxView = Mailbox & {
   /** How many automations send from it. */
   automations: number
   lastSyncAt: number | null
-  webhookUrl?: string | null
-  hasWebhookSecret?: boolean
+  readsMail: boolean
+  webhookUrl: string | null
 }
 export type TrackingStatus = { connected: boolean; /** Where the pixel and links point. */ url: string | null; lastSyncAt: number | null; problem: string | null; tokenUrl: string }

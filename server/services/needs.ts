@@ -17,6 +17,7 @@ import { link } from '../sync/state.ts'
 import { listCalendars } from './calendars.ts'
 import { acting } from './members.ts'
 import { registrationView } from './registration.ts'
+import { connected } from './setup.ts'
 
 /** Texts to US phones, as far as your own numbers go. Numbers from elsewhere need no registration. */
 function toUs(): NeedState {
@@ -30,7 +31,7 @@ const mine = (key: 'name' | 'email' | 'phone') => () => is(acting() ? acting()![
 /** The app at Google is made once by the owner. After that everybody signs in with their own account. */
 const atGoogle = (what: 'connected' | 'calendar') => () => (connectionStatus().google[what] ? 'on' : googleApp()?.secret ? 'soon' : 'off')
 const STATE: Record<NeedKey, () => NeedState> = {
-  ai: () => is(anyConnected()), google: atGoogle('connected'), cloud: () => (cloudReady() ? 'on' : cloudStatus().starting ? 'soon' : 'off'), vercel: () => is(accountOf('vercel') || process.env.CRM_HOST === 'vercel'), phone: () => (connectionStatus().phone.connected ? 'on' : getState() ? 'soon' : 'off'), us_texts: toUs, supabase: () => is(link()), github: () => is(githubStatus().connected), google_calendar: atGoogle('calendar'),
+  ai: () => is(anyConnected()), google: atGoogle('connected'), resend: () => is(connected().resend), smtp: () => is(connected().smtp), cloud: () => (cloudReady() ? 'on' : cloudStatus().starting ? 'soon' : 'off'), vercel: () => is(accountOf('vercel') || process.env.CRM_HOST === 'vercel'), phone: () => (connectionStatus().phone.connected ? 'on' : getState() ? 'soon' : 'off'), us_texts: toUs, supabase: () => is(link()), github: () => is(githubStatus().connected), google_calendar: atGoogle('calendar'),
   online: () => is(process.env.CRM_HOST), way_in: () => is(teamAddress()), calendar: () => is(listCalendars().some(c => c.active)), business_name: filled('businessName'), address: filled('address'), your_email: mine('email'), your_name: mine('name'), your_phone: mine('phone'), website: filled('website'),
 }
 /** What is there already of everything the CRM can need. From what is known here, nobody is asked. */

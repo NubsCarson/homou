@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "24d35f87-5564-4356-95c3-5a9fe95f4c75",
+  "id": "07d36982-e4a1-46aa-be3e-93cee132119b",
   "prevId": "56fc246f-2f0c-407e-aba4-b99a6cfb434c",
   "tables": {
     "activities": {
@@ -3559,13 +3559,6 @@
         },
         "config": {
           "name": "config",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "inbound": {
-          "name": "inbound",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

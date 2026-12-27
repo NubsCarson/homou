@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, ne, sql } from 'drizzle-orm'
 import MailComposer from 'nodemailer/lib/mail-composer'
+import type { Mailbox } from '../../shared/campaigns.ts'
 import type { Message } from '../../shared/types.ts'
 import { db, mailboxes, messages } from '../db/index.ts'
 import { getAccount } from '../lib/settings.ts'
@@ -7,21 +8,22 @@ import type { Outgoing } from '../services/email-dress.ts'
 import { filePath } from '../services/files.ts'
 import { memberOf } from '../services/members.ts'
 import { inAccount, MAIN, state } from './google-auth.ts'
+import { domainOf } from './mail-kind.ts'
 
 export const TRACK_HEADER = 'X-CRM-ID'
 
-export const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-export const asHtml = (s: string) => escapeHtml(s).replace(/\r?\n/g, '<br>')
-export const asText = (s: string) => s.replace(/<br\s*\/?>|<\/(p|div|li)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim()
-export const plainSubject = (s: string | null) => (s ?? '').replace(/^(\s*(re|fwd?|aw)\s*:)+/i, '').trim().toLowerCase()
+const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const asHtml = (s: string) => escapeHtml(s).replace(/\r?\n/g, '<br>')
+const asText = (s: string) => s.replace(/<br\s*\/?>|<\/(p|div|li)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim()
+const plainSubject = (s: string | null) => (s ?? '').replace(/^(\s*(re|fwd?|aw)\s*:)+/i, '').trim().toLowerCase()
 
+export const mailboxRow = (id: string) => db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()
 export const inMailbox = (mailboxId: string) => sql`coalesce(${messages.mailboxId}, ${MAIN}) = ${mailboxId}`
 
 export function threadOf(m: Message, mailboxId: string) {
   const mail = and(eq(messages.contactId, m.contactId), eq(messages.channel, 'email'), ne(messages.provider, 'practice'), ne(messages.id, m.id), ne(messages.status, 'failed'))
   const subject = plainSubject(m.subject)
-  const wanted = m.threadId === '' ? null : m.threadId
-  const threadId = wanted ?? (subject === '(no subject)' ? null : db.select().from(messages).where(and(mail, inMailbox(mailboxId))).orderBy(desc(messages.createdAt)).limit(200).all().find(o => o.threadId && plainSubject(o.subject) === subject)?.threadId)
+  const threadId = m.threadId ?? (subject === '(no subject)' ? null : db.select().from(messages).where(and(mail, inMailbox(mailboxId))).orderBy(desc(messages.createdAt)).limit(200).all().find(o => o.threadId && plainSubject(o.subject) === subject)?.threadId)
   if (!threadId) return null
   const earlier = db.select().from(messages).where(and(mail, eq(messages.threadId, threadId))).orderBy(asc(messages.createdAt)).all()
   const here = earlier.some(e => (e.mailboxId ?? MAIN) === mailboxId)
@@ -29,14 +31,14 @@ export function threadOf(m: Message, mailboxId: string) {
 }
 
 export function senderOf(mailboxId: string | null, memberId?: string | null) {
-  const box = mailboxId ? db.select().from(mailboxes).where(eq(mailboxes.id, mailboxId)).get() : undefined, account = getAccount(), person = memberOf(memberId ?? box?.memberId)
+  const box = mailboxId ? mailboxRow(mailboxId) : undefined, account = getAccount(), person = memberOf(memberId ?? box?.memberId)
   if (person?.status === 'left' || person?.status === 'leaving') return { name: account.businessName || account.ownerName, replyTo: box?.replyTo ?? undefined, signature: '' }
   const own = !box?.memberId || box.memberId === person?.id ? box : undefined
   const signature = inAccount(MAIN, state).signatureFromCrm ? (person ? person.signature ?? '' : account.emailSignature) : ''
   return { name: own?.name.trim() || (person ? person.name || account.businessName : account.ownerName), replyTo: box?.replyTo ?? undefined, signature: (own?.signature ?? signature).trim() }
 }
 
-export type InlinePicture = { cid: string; contentType: string; content: Buffer }
+type InlinePicture = { cid: string; contentType: string; content: Buffer }
 export type PreparedEmail = {
   from: { name: string; address: string }
   replyTo?: string
@@ -77,7 +79,7 @@ export function prepareOutgoing(m: Outgoing, mailboxId: string, fromAddress: str
   }
 }
 
-export async function composeMime(p: PreparedEmail): Promise<Buffer> {
+export async function composeMime(p: PreparedEmail, { showBcc = false } = {}): Promise<Buffer> {
   const mail = new MailComposer({
     from: p.from,
     replyTo: p.replyTo,
@@ -93,11 +95,21 @@ export async function composeMime(p: PreparedEmail): Promise<Buffer> {
     headers: p.headers,
     attachments: [...p.files, ...p.pictures],
   }).compile()
-  mail.keepBcc = true
+  mail.keepBcc = showBcc
   return mail.build()
 }
 
-export function formatFromHeader(from: { name: string; address: string }): string {
-  const clean = from.name.replace(/[\r\n"]/g, '').trim()
-  return clean ? `"${clean}" <${from.address}>` : from.address
+export const splitAddresses = (value: string | undefined) => value?.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(a => a.trim()).filter(Boolean) ?? []
+
+export function readyToSend(m: Outgoing, box: Mailbox) {
+  if (m.fromAddress && m.fromAddress !== box.email) {
+    db.update(messages).set({ fromAddress: box.email }).where(eq(messages.id, m.id)).run()
+    throw new Error(`This was written to go out from ${m.fromAddress}, which is not the address here any more. Retry to send it from ${box.email}.`)
+  }
+  const messageId = m.rfcMessageId ?? `<${crypto.randomUUID()}@${domainOf(box.email)}>`, thread = threadOf(m, box.id)
+  db.update(messages).set({ rfcMessageId: messageId }).where(eq(messages.id, m.id)).run()
+  return {
+    prepared: prepareOutgoing(m, box.id, box.email, messageId, thread?.references ?? []), messageId, threadId: thread?.allThreadId ?? messageId,
+    neverLeft: () => { if (!m.rfcMessageId) db.update(messages).set({ rfcMessageId: null }).where(eq(messages.id, m.id)).run() },
+  }
 }

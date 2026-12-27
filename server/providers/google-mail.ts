@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, like, lt, ne, or, sql } from 'drizzle-orm'
 import type { ContactView, FileRow, Message } from '../../shared/types.ts'
-import { calls, contacts, conversationMarks, conversations, db, emailSends, messages, withDeleted } from '../db/index.ts'
+import { calls, contacts, conversationMarks, conversations, db, emailSends, mailboxes, messages, withDeleted } from '../db/index.ts'
 import { changed, runAs } from '../lib/bus.ts'
 import { notify } from '../services/activity.ts'
 import { findByAddress, findContact, getContact } from '../services/contacts.ts'
@@ -22,31 +22,32 @@ import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachi
 
 const DAY = 86_400_000
 const HISTORY_DAYS = 90
-const MAX_ATTACHMENT = 20 * 1024 * 1024
-const MAX_INLINE_IMAGE = 500 * 1024
+export const MAX_ATTACHMENT = 20 * 1024 * 1024
+export const MAX_INLINE_IMAGE = 500 * 1024
 /** How long an email waits for Google to come back before it is too late to send by itself. */
 const MAX_WAIT = 3 * DAY
 const SKIP = ['DRAFT', 'TRASH', 'CHAT']
 
 /** Google hands most text over as UTF-8 whatever the header says, so the header only counts when that does not fit. */
-function decodeText(bytes: Buffer, charset = 'utf-8') {
+export function decodeText(bytes: Buffer, charset = 'utf-8') {
   if (!/^iso-2022/i.test(charset)) try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { /* not UTF-8 */ }
   try { return new TextDecoder(charset).decode(bytes) } catch { return new TextDecoder().decode(bytes) }
 }
-const idsIn = (value: string | undefined) => value?.match(/<[^<>]+>/g) ?? []
+export const idsIn = (value: string | undefined) => value?.match(/<[^<>]+>/g) ?? []
 /** Gmail ignores dots and anything after a plus, so those are the same inbox. */
-function inbox(address: string) {
+export function inbox(address: string) {
   const [name, domain] = address.toLowerCase().split('@')
   return /^(gmail|googlemail)\.com$/.test(domain) ? `${name.split('+')[0].replaceAll('.', '')}@gmail.com` : `${name}@${domain}`
 }
 /** Every address of every connected account. Mail between them is a note to yourself, or a tool warming mailboxes up. */
-const isMine = (address: string) => accountIds().some(id => inAccount(id, state).ownAddresses.some(own => inbox(own) === inbox(address))) || isTeammate(address)
+const ourAddresses = () => [...accountIds().flatMap(id => inAccount(id, state).ownAddresses), ...db.select({ email: mailboxes.email }).from(mailboxes).all().map(m => m.email)]
+export const isMine = (address: string) => ourAddresses().some(own => inbox(own) === inbox(address)) || isTeammate(address)
 /** A teammate who writes to the team's mailbox from an address of their own is nobody new. One who is a contact as well comes in like any other. */
 const isTeammate = (address: string) => !alone() && team().some(p => p.status !== 'left' && p.email && inbox(p.email) === inbox(address)) && !findPerson(address)
 /** The domain of a connected account, so mail through a list there was written to the business itself. */
-const isOurDomain = (domain: string) => accountIds().some(id => inAccount(id, state).ownAddresses.some(own => domainOf(own) === domain && !isFreeMail(own)))
+export const isOurDomain = (domain: string) => ourAddresses().some(own => domainOf(own) === domain && !isFreeMail(own))
 /** Someone who is here already. */
-function findPerson(address: string): ContactView | null {
+export function findPerson(address: string): ContactView | null {
   const known = findByAddress({ email: address })
   if (known || !/@(gmail|googlemail)\.com$/.test(address)) return known
   const at = sql`instr(${contacts.email}, '@')`
@@ -54,7 +55,7 @@ function findPerson(address: string): ContactView | null {
 }
 const byGmailId = (id: string) => and(eq(messages.provider, 'gmail'), eq(messages.providerId, refOf(id)))
 const isStored = (id: string) => withDeleted(() => db.select({ id: messages.id }).from(messages).where(byGmailId(id)).get()) != null
-const FROM_US = and(eq(messages.channel, 'email'), eq(messages.direction, 'out'), ne(messages.provider, 'practice'))
+export const FROM_US = and(eq(messages.channel, 'email'), eq(messages.direction, 'out'), ne(messages.provider, 'practice'))
 
 async function bytesOf(mailId: string, part: Part) {
   const data = part.body?.data ?? (part.body?.attachmentId ? (await call<{ data: string }>(`${urls.gmail}/messages/${mailId}/attachments/${part.body.attachmentId}`)).data : '')
@@ -63,13 +64,13 @@ async function bytesOf(mailId: string, part: Part) {
 const textOf = async (mailId: string, part: Part) => decodeText(await bytesOf(mailId, part), /charset="?([^";]+)/i.exec(header(part, 'Content-Type') ?? '')?.[1])
 
 /** Drops the copy of earlier emails that mail apps put under a reply. */
-function withoutQuote(text: string) {
+export function withoutQuote(text: string) {
   const at = text.search(/^(On .{5,200}?\s?wrote:|-{2,}\s?Original Message\s?-{2,}|_{20,}\r?\nFrom:|From: [^\n]+\nSent: [^\n]+)\s*$/ms)
   const kept = at > 0 ? text.slice(0, at).trim() : ''
   return kept || text.trim()
 }
 
-const isFile = (p: Part) => !!p.filename || !p.mimeType.startsWith('text/')
+export const isFile = (p: Part) => !!p.filename || !p.mimeType.startsWith('text/')
 async function readText(mail: Mail) {
   const all = pieces(mail.payload), plain = all.find(p => p.mimeType === 'text/plain' && !isFile(p)), rich = all.find(p => p.mimeType === 'text/html' && !isFile(p))
   const html = rich && await textOf(mail.id, rich)
@@ -103,15 +104,15 @@ const related = (messageIds: string[], threadId: string, after = 0) => withDelet
 const lastRow = () => db.get<{ n: number | null }>(sql`select max(rowid) n from ${messages}`)?.n ?? 0
 
 /** What the other side said, whether another try could work, in the order they are looked for. */
-const BOUNCE_REASONS: [pattern: RegExp, reason: string, hard: boolean][] = [
+export const BOUNCE_REASONS: [pattern: RegExp, reason: string, hard: boolean][] = [
   [/\b5\.1\.[0136]\b|does ?n.t exist|does not exist|address not found|no such (user|recipient|mailbox)|user unknown|unknown (user|recipient)|invalid (recipient|mailbox)|couldn.t be found|recipient (address )?rejected: (access|user|undeliverable)/i, 'That email address does not exist.', true],
   [/\b5\.(1\.2|4\.4)\b|domain (name )?(not found|does ?n.t exist)|host (or domain name )?not found|no mx/i, 'Nothing takes email at that domain.', true],
   [/\b[45]\.2\.2\b|mailbox (is )?full|over ?quota|quota exceeded|out of storage/i, 'Their mailbox is full.', false],
   [/\b5\.7\.|blocked|spam|policy|refused|rejected/i, 'Their mail server refused it.', false],
   [/\b4\.\d+\.\d+/, 'Their mail server did not take it.', false],
 ]
-const DAEMON = /^(mailer-daemon|postmaster)@/
-const BOUNCE_SUBJECT = /^\s*(undeliver(ed|able)|delivery status notification \(failure\)|mail delivery (failed|failure|subsystem)|delivery (failed|failure|has failed)|returned mail|failure notice|message not delivered|unzustellbar|non remis|no se (pudo|puede) entregar|mancata consegna|onbestelbaar|não entregue)/i
+export const DAEMON = /^(mailer-daemon|postmaster)@/
+export const BOUNCE_SUBJECT = /^\s*(undeliver(ed|able)|delivery status notification \(failure\)|mail delivery (failed|failure|subsystem)|delivery (failed|failure|has failed)|returned mail|failure notice|message not delivered|unzustellbar|non remis|no se (pudo|puede) entregar|mancata consegna|onbestelbaar|não entregue)/i
 /** Handles "delivery failed" notices, also ones that come hours later or from another mail server. Returns false when this is an ordinary email. */
 async function handleBounce(mail: Mail, history: boolean) {
   const { payload } = mail, at = Number(mail.internalDate), told = people(payload, 'X-Failed-Recipients')

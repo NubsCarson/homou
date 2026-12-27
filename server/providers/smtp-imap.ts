@@ -1,199 +1,110 @@
 import { eq } from 'drizzle-orm'
-import type { ImapConfig, MailboxProviderConfig, SmtpConfig } from '../../shared/campaigns.ts'
-import { parseMime } from '../../shared/mime.ts'
-import { db, mailboxes, messages } from '../db/index.ts'
-import { changed } from '../lib/bus.ts'
+import type { ImapConfig, SmtpConfig } from '../../shared/campaigns.ts'
+import { db, mailboxes } from '../db/index.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
 import { every } from '../lib/ticker.ts'
 import type { Outgoing } from '../services/email-dress.ts'
-import { ingestInboundEmail } from '../services/mail-inbound.ts'
-import { composeMime, prepareOutgoing, threadOf } from './email-compose.ts'
+import { takeInEmail } from '../services/mail-inbound.ts'
+import { composeMime, mailboxRow, readyToSend, splitAddresses } from './email-compose.ts'
 import type { SendResult } from './index.ts'
-import { domainOf } from './mail-kind.ts'
-import { getMailboxSecret } from './resend.ts'
-import { pollImap, sendSmtp, SMTP_SUPPORTED, verifyImap, verifySmtp } from './smtp-imap-transport.ts'
+import { endTrouble, keysOf, noteTrouble, patchMailbox, mailboxState } from './mailbox-keys.ts'
+import { parseMime } from './mime.ts'
+import { pollImap, sendSmtp, SMTP_SUPPORTED, verifyImap, verifySmtp, type ImapFetched } from './smtp-imap-transport.ts'
 
 export { SMTP_SUPPORTED }
+export const ONLY_AT_HOME = 'Cloudflare opens no connection to a mail server, so this mailbox only works while your CRM runs on your own computer. Resend works there too.'
 
-type Live = { lastSyncAt: number | null; mailAt: number; problem: string | null; fix: 'credentials' | null; polling: Promise<void> | null }
-const lives = new Map<string, Live>()
-const liveOf = (id: string): Live => lives.get(id) ?? lives.set(id, { lastSyncAt: null, mailAt: 0, problem: null, fix: null, polling: null }).get(id)!
-
-export function smtpLive(id: string) { return liveOf(id) }
-export function forgetSmtpLive(id: string) { lives.delete(id) }
-
-function splitAddrs(value: string | undefined): string[] {
-  if (!value?.trim()) return []
-  return value.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(a => (/<([^<>]+)>/.exec(a)?.[1] ?? a).trim()).filter(Boolean)
+type Kind = 'login' | 'unsafe' | 'folder' | 'offline' | 'busy' | 'address' | 'refused'
+type MailError = Partial<{ code: string; originalCode: string; responseCode: number; command: string; response: string; message: string }>
+const OFFLINE = ['ECONNREFUSED', 'ECONNRESET', 'ECONNECTION', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EDNS', 'EHOSTUNREACH', 'ENETUNREACH', 'ESOCKET', 'EPIPE', 'ABORT_ERR']
+function kindOf({ code = '', originalCode = '', responseCode = 0, command, message = '' }: MailError): Kind {
+  if (code === 'EAUTH' || [530, 534, 535].includes(responseCode)) return 'login'
+  if (code === 'ETLS' || /cert|self.signed|altname|unable to verify|ssl routines|wrong version number/i.test(`${code} ${originalCode} ${message}`)) return 'unsafe'
+  if (code === 'EFOLDER') return 'folder'
+  if (code === 'EBUSY' || responseCode === 421 || /too many|throttl|rate.?limit|(sending|daily|hourly) (limit|quota)/i.test(message)) return 'busy'
+  if (command === 'RCPT TO' && responseCode >= 500 && !/\b5\.7\./.test(message)) return 'address'
+  return !responseCode && [code, originalCode].some(c => OFFLINE.includes(c)) ? 'offline' : 'refused'
 }
+const NEVER_LEFT: Kind[] = ['login', 'unsafe', 'busy', 'address']
+const certainlyNot = (kind: Kind, { originalCode = '', code = '', responseCode }: MailError) => NEVER_LEFT.includes(kind) || !!responseCode || ['ECONNREFUSED', 'ENOTFOUND', 'EDNS'].some(c => [code, originalCode].includes(c))
 
-function classifySmtpError(err: unknown): string {
-  const e = err as { responseCode?: number; code?: string; message?: string }
-  const code = e.responseCode ?? 0
-  const msg = e.message ?? String(err)
-  if (code === 535 || code === 534 || e.code === 'EAUTH' || /auth|invalid login|username and password/i.test(msg)) {
-    return 'Your mail server did not accept the saved username or password. Update your login under Mailboxes.'
+const withoutPassword = (text: string, pass: string, user: string) => [pass, Buffer.from(pass).toString('base64'), Buffer.from(`\0${user}\0${pass}`).toString('base64')].filter(s => s).reduce((t, secret) => t.replaceAll(secret, '…'), text)
+function say(kind: Kind, err: MailError, server: SmtpConfig | ImapConfig, pass: string): string {
+  const { host, port, user } = server, folder = 'mailbox' in server && server.mailbox
+  switch (kind) {
+    case 'login': return `${host} did not accept the username or password. Many providers want an app password, which you make in their settings.`
+    case 'unsafe': return `${host} offers no safe connection, so your password was not sent. Check the server and the port.`
+    case 'folder': return `There is no folder called "${folder}" at ${host}.`
+    case 'offline': return `Could not reach ${host} on port ${port}. ${/^(localhost|127\.|::1)/i.test(host) ? 'Is Proton Mail Bridge open, or whatever runs there?' : 'Check the server, the port and your internet connection.'}`
+    case 'busy': return folder ? `${host} is busy right now. The CRM tries again by itself.` : `${host} says too many emails were sent for now. Try again later.`
+    case 'address': return `${host} did not accept one of the email addresses. Check them and try again.`
+    case 'refused': return `${host} said no: ${withoutPassword(err.response ?? err.message ?? '', pass, user).replace(/\s+/g, ' ').slice(0, 200)}`
   }
-  if (code === 421 || code === 450 || code === 451 || code === 452 || /too many|rate limit|throttl/i.test(msg)) {
-    return 'Your mail server says too many emails were sent for now. Try again later.'
-  }
-  if (code === 550 || code === 551 || code === 553 || /recipient|mailbox unavailable|user unknown|invalid address/i.test(msg)) {
-    return 'Your mail server did not accept one of the email addresses. Check them and try again.'
-  }
-  if (e.code === 'ECONNREFUSED' || e.code === 'ETIMEDOUT' || e.code === 'ENOTFOUND' || /timeout|connect/i.test(msg)) {
-    return 'Could not reach your mail server. Check the server address, port and internet connection.'
-  }
-  return `Your mail server refused this email: ${msg}`
 }
+const fixOf = (kind: Kind) => (['login', 'unsafe', 'folder'].includes(kind) ? 'credentials' as const : null)
+const trouble = (kind: Kind, message: string) => ({ message, fix: fixOf(kind), passes: !fixOf(kind) })
 
-export async function verifySmtpImap(smtp: SmtpConfig, smtpPass: string, imap?: ImapConfig, imapPass?: string): Promise<{ uidValidity?: number; lastUid?: number }> {
-  if (!SMTP_SUPPORTED) throw new AppError('SMTP and IMAP mailboxes only work when the CRM runs on your own computer. Use Resend online.', { status: 400, code: 'smtp_unsupported' })
-  try {
-    await verifySmtp(smtp, smtpPass)
-  } catch (err) {
-    throw new AppError(classifySmtpError(err), { status: 400, code: 'smtp_error' })
+export type MailServers = { smtp: SmtpConfig; smtpPass: string; imap?: ImapConfig; imapPass: string }
+export async function tryServers({ smtp, smtpPass, imap, imapPass }: MailServers): Promise<{ uidValidity: number; uidNext: number } | null> {
+  if (!SMTP_SUPPORTED) throw new AppError(ONLY_AT_HOME)
+  const attempt = async <T>(what: string, cfg: SmtpConfig | ImapConfig, pass: string, job: Promise<T>) => {
+    try { return await job } catch (err) { throw new AppError(`${what} ${say(kindOf(err as MailError), err as MailError, cfg, pass)}`) }
   }
-  if (!imap?.host) return {}
-  try {
-    const info = await verifyImap(imap, imapPass || smtpPass)
-    return { uidValidity: info.uidValidity, lastUid: Math.max(0, info.uidNext - 1) }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new AppError(`SMTP works, but IMAP failed: ${msg}`, { status: 400, code: 'imap_error' })
-  }
+  await attempt('Sending does not work yet.', smtp, smtpPass, verifySmtp(smtp, smtpPass))
+  return imap ? attempt('Sending works, but reading does not yet.', imap, imapPass, verifyImap(imap, imapPass)) : null
 }
 
 export async function sendViaSmtp(mailboxId: string, m: Outgoing): Promise<SendResult> {
-  if (!SMTP_SUPPORTED) throw new AppError('SMTP and IMAP mailboxes only work when the CRM runs on your own computer. Use Resend online.', { status: 400, code: 'smtp_unsupported' })
-  const box = db.select().from(mailboxes).where(eq(mailboxes.id, mailboxId)).get()
-  const smtp = box?.config?.smtp
-  const secret = getMailboxSecret(mailboxId)
-  if (!box || !smtp || !secret?.smtpPass) {
-    throw new Error('This mailbox is not connected any more. Update its SMTP settings under Mailboxes.')
-  }
-  if (m.fromAddress && m.fromAddress.toLowerCase() !== box.email.toLowerCase()) {
-    db.update(messages).set({ fromAddress: box.email }).where(eq(messages.id, m.id)).run()
-    throw new Error(`This was written to go out from ${m.fromAddress}, which is not the address here any more. Retry to send it from ${box.email}.`)
-  }
-
-  const messageId = m.rfcMessageId ?? `<${crypto.randomUUID()}@${domainOf(box.email)}>`
-  const thread = threadOf(m, mailboxId)
-  const prepared = prepareOutgoing(m, mailboxId, box.email, messageId, thread?.references ?? [])
-  const raw = await composeMime(prepared)
-
-  if (m.id) db.update(messages).set({ rfcMessageId: messageId }).where(eq(messages.id, m.id)).run()
-  const recipients = [...new Set([...splitAddrs(prepared.to), ...splitAddrs(prepared.cc), ...splitAddrs(prepared.bcc)])]
-
+  if (!SMTP_SUPPORTED) throw new Error(ONLY_AT_HOME)
+  const box = mailboxRow(mailboxId), smtp = box?.config?.smtp, { smtpPass } = keysOf(mailboxId)
+  if (!box || !smtp || !smtpPass) throw new Error('This mailbox is not connected any more. Update its login under Mailboxes.')
+  const { prepared, messageId, threadId, neverLeft } = readyToSend(m, box)
+  const to = [...new Set([prepared.to, prepared.cc, prepared.bcc].flatMap(splitAddresses).map(a => /<([^<>]+)>/.exec(a)?.[1] ?? a))]
   try {
-    const sent = await sendSmtp(smtp, secret.smtpPass, { from: box.email, to: recipients, raw })
-    const live = liveOf(mailboxId)
-    if (live.problem) { live.problem = null; live.fix = null; changed('mailboxes') }
-    return {
-      providerId: `${mailboxId}/${sent.messageId}`,
-      threadId: thread?.allThreadId ?? messageId,
-      rfcMessageId: messageId,
-    }
+    await sendSmtp(smtp, smtpPass, { from: box.email, to, raw: await composeMime(prepared) })
   } catch (err) {
-    const msg = classifySmtpError(err)
-    const e = err as { responseCode?: number; code?: string }
-    if (!m.rfcMessageId && m.id && ((e.responseCode ?? 0) >= 400 || e.code === 'EAUTH')) {
-      db.update(messages).set({ rfcMessageId: null }).where(eq(messages.id, m.id)).run()
-    }
-    if (e.responseCode === 535 || e.responseCode === 534 || e.code === 'EAUTH') {
-      const live = liveOf(mailboxId)
-      live.problem = msg
-      live.fix = 'credentials'
-      changed('mailboxes')
-    }
-    throw new Error(msg)
+    const kind = kindOf(err as MailError), message = say(kind, err as MailError, smtp, smtpPass)
+    if (certainlyNot(kind, err as MailError)) neverLeft()
+    if (fixOf(kind) || kind === 'offline') noteTrouble(mailboxId, 'out', trouble(kind, message))
+    throw new Error(message)
   }
+  endTrouble(mailboxId, 'out')
+  return { providerId: `${mailboxId}/${messageId}`, threadId, rfcMessageId: messageId }
 }
 
-async function doPollImap(mailboxId: string): Promise<void> {
-  const box = db.select().from(mailboxes).where(eq(mailboxes.id, mailboxId)).get()
-  const imap = box?.config?.imap
-  const secret = getMailboxSecret(mailboxId)
-  const pass = secret?.imapPass || secret?.smtpPass
-  if (!box || box.provider !== 'smtp' || box.inbound !== 'imap' || !imap?.host || !pass) return
+const reading = new Map<string, Promise<void>>(), readAt = new Map<string, number>()
+const readsImap = (id: string) => { const box = mailboxRow(id); return box?.provider === 'smtp' && !!box.config?.imap }
 
-  const startedAt = Date.now()
-  const live = liveOf(mailboxId)
+function takeIn(mailboxId: string, { uid, raw, flags, date }: ImapFetched, uidValidity: number) {
   try {
-    const res = await pollImap(imap, pass, { uidValidity: imap.uidValidity, lastUid: imap.lastUid })
-    for (const msg of res.messages) {
-      if (msg.flags.some(f => /^\\(Deleted|Draft)$/i.test(f))) continue
-      const parsed = parseMime(msg.raw)
-      if (!parsed.from.length) continue
-      ingestInboundEmail(mailboxId, 'imap', {
-        id: `uid:${res.uidValidity}:${msg.uid}`,
-        from: parsed.from[0],
-        to: parsed.to.length ? parsed.to : [{ name: box.name, address: box.email }],
-        cc: parsed.cc,
-        subject: parsed.subject,
-        text: parsed.text,
-        html: parsed.html,
-        messageId: parsed.messageId,
-        inReplyTo: parsed.inReplyTo,
-        references: parsed.references,
-        headers: parsed.headers,
-        attachments: parsed.attachments,
-        reportText: parsed.reportText,
-        copiedHeaders: parsed.copiedHeaders,
-        date: parsed.date ?? msg.date,
-      })
-    }
-
-    const nextConfig: MailboxProviderConfig = {
-      ...box.config,
-      imap: { ...imap, uidValidity: res.uidValidity, lastUid: res.lastUid },
-      lastSyncAt: Date.now(),
-    }
-    db.update(mailboxes).set({ config: nextConfig }).where(eq(mailboxes.id, mailboxId)).run()
-    live.lastSyncAt = nextConfig.lastSyncAt!
-    live.mailAt = startedAt
-    if (live.problem) { live.problem = null; live.fix = null; changed('mailboxes') }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    const authFail = /NO\b|auth|login|password|credentials/i.test(msg)
-    live.problem = authFail ? 'IMAP did not accept the saved username or password. Update your login under Mailboxes.' : `Could not read new mail over IMAP: ${msg}`
-    live.fix = authFail ? 'credentials' : null
-    changed('mailboxes')
-    throw err
-  }
+    if (!flags.some(f => /^\\(Deleted|Draft)$/i.test(f))) takeInEmail(mailboxId, 'imap', { id: `${uidValidity}:${uid}`, at: Math.min(date, Date.now()), payload: parseMime(raw) })
+  } catch (err) { console.error('[imap] skipped a message:', err instanceof Error ? err.message : 'It could not be read') }
+  patchMailbox(mailboxId, { uidValidity, lastUid: uid })
 }
-
-export async function pollImapMailbox(mailboxId: string): Promise<void> {
-  if (!SMTP_SUPPORTED || !duty.mine()) return
-  const live = liveOf(mailboxId)
-  await (live.polling ??= doPollImap(mailboxId).finally(() => { live.polling = null }))
-}
-
-export async function refreshImapMailbox(mailboxId: string, maxAgeMs: number): Promise<void> {
-  if (!SMTP_SUPPORTED || !duty.mine()) return
-  const box = db.select().from(mailboxes).where(eq(mailboxes.id, mailboxId)).get()
-  if (!box || box.inbound !== 'imap' || !box.config?.imap?.host) return
-  const live = liveOf(mailboxId)
-  if (Date.now() - live.mailAt <= maxAgeMs) return
+async function read(id: string) {
+  const { imap } = mailboxRow(id)!.config!, { imapPass = '' } = keysOf(id), startedAt = Date.now()
   try {
-    await pollImapMailbox(mailboxId)
+    const { uidValidity } = await pollImap(imap!, imapPass, mailboxState(id), (email, box) => { if (readsImap(id)) takeIn(id, email, box) })
+    if (!readsImap(id)) return
+    patchMailbox(id, { uidValidity, lastSyncAt: Date.now() })
+    readAt.set(id, startedAt)
+    endTrouble(id, 'in')
   } catch (err) {
-    throw new AppError(err instanceof Error ? err.message : 'Could not read new mail over IMAP', { status: 502, code: 'imap' })
+    const kind = kindOf(err as MailError), message = say(kind, err as MailError, imap!, imapPass)
+    noteTrouble(id, 'in', trouble(kind, message))
+    throw new AppError(message, { status: 502, code: 'imap' })
   }
 }
-
-export async function pollAllImap(): Promise<void> {
-  if (!SMTP_SUPPORTED || !duty.mine()) return
-  const boxes = db.select({ id: mailboxes.id, provider: mailboxes.provider, inbound: mailboxes.inbound }).from(mailboxes).all()
-    .filter(m => m.provider === 'smtp' && m.inbound === 'imap')
-  for (const b of boxes) {
-    await pollImapMailbox(b.id).catch(err => console.error('[imap]', err instanceof Error ? err.message : err))
-  }
+export async function readMailbox(id: string): Promise<void> {
+  if (!SMTP_SUPPORTED || !duty.mine() || !readsImap(id)) return
+  if (!reading.has(id)) reading.set(id, read(id).finally(() => reading.delete(id)))
+  return reading.get(id)
 }
-
-export function startImap() {
-  if (!SMTP_SUPPORTED) return
-  every(120_000, 'imap', () => {
-    if (SMTP_SUPPORTED && duty.mine()) return pollAllImap()
-  }, { quiet: true })
+export async function refreshImapMailbox(id: string, maxAgeMs: number): Promise<void> {
+  if (Date.now() - (readAt.get(id) ?? 0) > maxAgeMs) await readMailbox(id)
 }
+const loginRefused = (id: string) => { const { trouble: t } = mailboxState(id); return t?.way === 'in' && t.fix === 'credentials' }
+const readable = () => (SMTP_SUPPORTED ? db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.provider, 'smtp')).all().map(m => m.id).filter(id => readsImap(id) && !loginRefused(id)) : [])
+export const imapReadSince = (at: number) => readable().every(id => (readAt.get(id) ?? 0) >= at || !!mailboxState(id).trouble)
+export const startImap = () => { void every(120_000, 'imap', () => Promise.allSettled(readable().map(readMailbox)), { quiet: true })() }

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex, type SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type { BookingSettings } from '../../shared/booking.ts'
-import type { DnsHealth, EmailInbound, EmailProvider, InboxCheck, Interest, MailboxProviderConfig } from '../../shared/campaigns.ts'
+import type { DnsHealth, EmailProvider, InboxCheck, Interest, MailboxProviderConfig } from '../../shared/campaigns.ts'
 import type { Widget } from '../../shared/metrics.ts'
 import type { Duration } from '../../shared/workflows.ts'
 import type { AssignedItems, CalendarTeam, NoticeKind, Notices, Right, Ring, StillLeaving, Who } from '../../shared/team.ts'
@@ -695,7 +695,6 @@ export const mailboxes = sqliteTable('mailboxes', {
   email: text().notNull().unique(),
   provider: text({ enum: ['google', 'resend', 'smtp'] }).$type<EmailProvider>().notNull().default('google'),
   config: json<MailboxProviderConfig>(),
-  inbound: text({ enum: ['google', 'webhook', 'imap', 'none'] }).$type<EmailInbound>(),
   /** The name people see. */
   name: text().notNull().default(''),
   signature: text(),

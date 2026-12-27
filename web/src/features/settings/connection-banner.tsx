@@ -25,7 +25,7 @@ export function ConnectionBanner() {
   const all = cards.flatMap<Trouble>(({ key, problem: p }, i) => {
     if (!p || p.quiet || cards.findIndex(c => c.problem?.text === p.text) < i) return []
     const name = CARDS.find(c => c.key === key)!.name
-    return [{ key, text: p.text.includes(name) || p.text.startsWith('AI ') ? p.text : `${name}: ${p.text}`, fix: p.fix?.url || p.fix?.account ? p.fix : { label: p.fix?.label ?? 'See what to do', url: cardLink(key) } }]
+    return [{ key, text: p.text.includes(name) || p.text.startsWith('AI ') ? p.text : `${name}: ${p.text}`, fix: p.fix?.url || p.fix?.account || p.fix?.mailbox ? p.fix : { label: p.fix?.label ?? 'See what to do', url: cardLink(key) } }]
   })
   if (me?.todo?.includes('sign_in') && !all.some(t => t.key === 'google')) all.unshift({ key: 'mailbox', text: 'Your mailbox is signed out. Its email waits until you sign in again.', fix: { label: 'Sign in again', url: MY_ACCOUNT } })
   const shown = all.filter(t => !(t.fix.url && (pathname + search).startsWith(t.fix.url.split('#')[0])) && !(hidden[t.key]?.until > now && same(t.key, hidden[t.key].text, t.text))), [first] = shown

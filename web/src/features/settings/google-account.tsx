@@ -8,10 +8,10 @@ import { isOwn, type MailboxView } from '@shared/campaigns'
 import { cardLink } from '@shared/connections'
 import { FIRST_ID } from '@shared/team'
 import type { GoogleStatus } from '@shared/views'
-import { GoogleLogo } from '@/components/app/brand-logo'
-import { ProviderBadge, ProviderIcon } from '@/features/mailboxes/connect-provider'
+import { BrandLogo, CONNECTION_BRAND, GoogleLogo } from '@/components/app/brand-logo'
 import { PersonAvatar, PersonPicker, usePeople } from '@/components/app/person'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
+import { UpdateLogin } from '@/features/mailboxes/mail-login'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -30,17 +30,15 @@ import { addAddress, connectLines } from './google-steps'
 /** What the CRM uses one account for. The same everywhere it is shown. */
 export function AccountUses({ account: m }: { account: MailboxView }) {
   // Nobody else is meant to read what somebody wrote before.
-  const theirs = !!m.memberId && m.memberId !== FIRST_ID, asks = m.asksWhose && m.syncMail, isGoogle = m.provider === 'google'
+  const theirs = !!m.memberId && m.memberId !== FIRST_ID, asks = m.asksWhose && m.syncMail, google = m.provider === 'google'
   return (
     <div className="space-y-4">
       {asks && <AskWhose boxes={[m]} />}
-      <Choice label="Bring in its email" hint={isGoogle ? (theirs ? 'What it sends and receives from now on shows up in your conversations. Everybody who sees a contact can read it with them.' : 'What it sends and receives shows up in your conversations. With people in your contacts, the last 90 days come in too. Replies to automations come in either way.') : 'Incoming email from this mailbox shows up in your conversations. Replies to automations come in either way.'} checked={m.syncMail} onChange={syncMail => void patchMailbox(m.id, { syncMail })} />
+      <Choice label="Bring in its email" hint={!google ? 'What comes in from now on shows up in your conversations. Replies to automations come in either way.' : theirs ? 'What it sends and receives from now on shows up in your conversations. Everybody who sees a contact can read it with them.' : 'What it sends and receives shows up in your conversations. With people in your contacts, the last 90 days come in too. Replies to automations come in either way.'} checked={m.syncMail} onChange={syncMail => void patchMailbox(m.id, { syncMail })} />
       {!asks && <WhoseMail account={m} />}
-      {isGoogle && (
-        <Choice label={m.main || theirs ? 'Use its calendar' : 'Use its calendar too'} hint={m.calendarAllowed || m.syncCalendar ? 'Appointments can go there, and nobody can book over what is in it.' : 'Appointments can go there, and nobody can book over what is in it. Google asks you to allow it first.'}
-          // Google has to be asked in a window of its own, so the switch follows once that is done.
-          checked={m.syncCalendar} onChange={syncCalendar => { if (syncCalendar && !m.calendarAllowed) openGoogle({ account: m.id, email: m.email, calendar: true }); else void patchMailbox(m.id, { syncCalendar }) }} />
-      )}
+      {google && <Choice label={m.main || theirs ? 'Use its calendar' : 'Use its calendar too'} hint={m.calendarAllowed || m.syncCalendar ? 'Appointments can go there, and nobody can book over what is in it.' : 'Appointments can go there, and nobody can book over what is in it. Google asks you to allow it first.'}
+        // Google has to be asked in a window of its own, so the switch follows once that is done.
+        checked={m.syncCalendar} onChange={syncCalendar => { if (syncCalendar && !m.calendarAllowed) openGoogle({ account: m.id, email: m.email, calendar: true }); else void patchMailbox(m.id, { syncCalendar }) }} />}
     </div>
   )
 }
@@ -72,12 +70,12 @@ export function Disconnect({ account: m, onDone, className }: { account: Mailbox
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle className="wrap-anywhere">Disconnect {m.email}?</AlertDialogTitle>
-          <AlertDialogDescription>{m.syncCalendar ? 'Its email and calendar stop syncing' : 'Its email stops coming in'} until you connect it again. {m.provider === 'google' ? 'Nothing changes at Google.' : 'Nothing changes at your mail provider.'}{m.automations > 0 && ` ${plural(m.automations, 'automation uses', 'automations use')} it. People it already wrote to get no more follow-ups.`}</AlertDialogDescription>
+          <AlertDialogDescription>{m.syncCalendar ? 'Its email and calendar stop syncing' : 'Its email stops coming in'} until you connect it again. Nothing changes {m.provider === 'google' ? 'at Google' : 'there'}.{m.automations > 0 && ` ${plural(m.automations, 'automation uses', 'automations use')} it. People it already wrote to get no more follow-ups.`}</AlertDialogDescription>
         </AlertDialogHeader>
         {!!mail?.count && (!me || me.rights.delete) && (
           <label className="flex gap-3 rounded-md border p-3 text-sm">
             <Checkbox className="mt-0.5" checked={deleteMail} onCheckedChange={v => setDeleteMail(v === true)} />
-            <span>Also delete the {plural(mail.count, 'email')} that came in from it<span className="block text-[13px] text-muted-foreground">{m.provider === 'google' ? 'They stay in Gmail' : 'They stay on your mail server'}, and so does everything you sent from here.</span></span>
+            <span>Also delete the {plural(mail.count, 'email')} that came in from it<span className="block text-[13px] text-muted-foreground">They stay {m.provider === 'google' ? 'in Gmail' : 'there'}, and so does everything you sent from here.</span></span>
           </label>
         )}
         <AlertDialogFooter>
@@ -166,7 +164,7 @@ export function MyMailboxes() {
       {mine.length > 0 && <ul className="divide-y rounded-lg border">{mine.map(m => <AccountRow key={m.id} account={m} mine several={mine.length > 1} main={main === m.id} open={mine.length === 1 || open === m.id} onOpen={() => setOpen(open === m.id ? null : m.id)} />)}</ul>}
       {unknown && (owner ? <ToSetup text="Google does not know the address of your Homou yet, so nobody can sign in here before you add it there." action="Add the address" /> : <TeamAddress />)}
       <SignInStatus />
-      {missing ? <ToSetup text={missing} action={owner && (app.ready ? 'Make another app' : 'Set up Google')} />
+      {missing && mine.some(m => m.provider !== 'google') ? null : missing ? <ToSetup text={missing} action={owner && (app.ready ? 'Make another app' : 'Set up Google')} />
         : !mine.length ? (
           <div className="space-y-4 rounded-lg border p-4">
             <div className="flex gap-3"><GoogleLogo className="mt-0.5 size-5 shrink-0" /><p className="min-w-0 flex-1 text-pretty text-muted-foreground">Connect your account at Gmail or Google Workspace. You write from your own address, and your email and your meetings show up in here.{!me.alone && ' Everybody who sees a contact can read your email with them.'}</p></div>
@@ -188,24 +186,23 @@ export function useOpenRow(here: (m: MailboxView) => boolean) {
 }
 /** One account and everything about it, on My profile and among the shared ones. `mine`: it is the own one of whoever looks. */
 export function AccountRow({ account: m, mine = false, several, main, open, onOpen }: { account: MailboxView; mine?: boolean; several: boolean; main: boolean; open: boolean; onOpen: () => void }) {
-  const me = useMe(), { owner } = useOwner(), isGoogle = m.provider === 'google', test = useMutation({ mutationFn: () => api.post<MailboxView>(`/mailboxes/${m.id}/check`), onSuccess: saved => { qc.setQueryData<MailboxView[]>(LIST, old => old?.map(x => (x.id === m.id ? saved : x))); if (!saved.problem) toast.success(isGoogle ? 'It works. Google answered just now.' : 'It works. The mailbox answered just now.') } })
+  const me = useMe(), { owner } = useOwner(), test = useMutation({ mutationFn: () => api.post<MailboxView>(`/mailboxes/${m.id}/check`), onSuccess: saved => { qc.setQueryData<MailboxView[]>(LIST, old => old?.map(x => (x.id === m.id ? saved : x))); if (!saved.problem) toast.success(`It works. ${m.provider === 'google' ? 'Google' : m.email} answered just now.`) } })
   const own = mine && !me?.alone, prefer = useMutation({ mutationFn: async () => { if (own) await api.patch('/me', { mailboxId: m.id }); else await patchMailbox(m.id, { main: true }) } })
   const text = m.problem ?? endsText(m) ?? (m.importing ? 'Bringing in the last 90 days of email' : [m.syncMail && 'Email', m.syncCalendar && 'calendar'].filter(Boolean).join(' and ').replace(/^c/, 'C') || 'Only sends')
   return (
     <li>
       <div className={cn('relative flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5', several && 'hover:bg-muted/40')}>
-        <ProviderIcon provider={m.provider} />
+        <BrandLogo brand={CONNECTION_BRAND[m.provider]} name={m.provider} />
         <div className="min-w-44 flex-1">
           <p className="flex min-w-0 items-center gap-2">
             {several ? <button type="button" aria-expanded={open} onClick={onOpen} title={m.email} className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset">{m.email}</button> : <span className="truncate font-medium" title={m.email}>{m.email}</span>}
-            <ProviderBadge provider={m.provider} />
             {several && main && <span className="shrink-0 rounded-md bg-muted px-1.5 text-xs leading-5 text-muted-foreground" title={own ? 'Your email to someone new goes out from here' : 'Email to someone new goes out from here'}>Main</span>}
           </p>
           <p className="flex items-start gap-1.5 text-[13px] text-pretty text-muted-foreground"><span aria-hidden className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', m.problem ? 'bg-destructive' : m.endsAt ? 'bg-warning' : 'bg-success')} />{text}</p>
         </div>
         {(m.fix || m.endsAt) && <div className="relative z-10 flex flex-wrap gap-2">
-          {isGoogle && owner && m.endsAt && <PublishApp />}
-          {isGoogle && (m.fix === 'sign_in' || (m.endsAt && !m.fix)) ? <Button size="sm" variant={m.fix ? 'default' : 'outline'} onClick={() => openGoogle({ account: m.id, email: m.email, mine })}>Sign in again</Button> : m.fix && typeof m.fix === 'object' && owner ? <Away href={m.fix.url}>{m.fix.label}</Away> : null}
+          {owner && m.endsAt && <PublishApp />}
+          {m.fix === 'sign_in' || (m.endsAt && !m.fix) ? <Button size="sm" variant={m.fix ? 'default' : 'outline'} onClick={() => openGoogle({ account: m.id, email: m.email, mine })}>Sign in again</Button> : m.fix === 'credentials' ? <UpdateLogin id={m.id} /> : m.fix && owner ? <Away href={m.fix.url}>{m.fix.label}</Away> : null}
         </div>}
         {several && <ChevronRight className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />}
       </div>

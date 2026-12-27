@@ -1,11 +1,9 @@
-import { Mail, Plus, Send, Server } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { Link, useLocation } from 'react-router'
+import { useLocation } from 'react-router'
 import { CONNECTIONS, type ConnectionKey } from '@shared/connections'
 import { Button } from '@/components/ui/button'
-import { ConnectProviderDialog } from '@/features/mailboxes/connect-provider'
-import { useOnline } from '@/features/needs/sleep'
-import { useConnectionCards, useMailboxes } from '@/lib/queries'
+import { MailSettings } from '@/features/mailboxes/mail-settings'
+import { useConnectionCards } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { AI_INSIDE } from './ai-models'
 import { CloudSettings } from './cloud'
@@ -20,7 +18,7 @@ import { DataPlace, StoredOnline } from './data-place'
 import { VercelSettings } from './vercel'
 
 /** What is inside each card. The opening shows the same. */
-export const INSIDE: Record<ConnectionKey, ComponentType> = { ...AI_INSIDE, supabase: SupabaseSettings, google: GoogleSettings, phone: PhoneSettings, cloud: CloudSettings, vercel: VercelSettings, github: GithubSettings }
+export const INSIDE: Record<ConnectionKey, ComponentType> = { ...AI_INSIDE, supabase: SupabaseSettings, google: GoogleSettings, resend: () => <MailSettings provider="resend" />, smtp: () => <MailSettings provider="smtp" />, phone: PhoneSettings, cloud: CloudSettings, vercel: VercelSettings, github: GithubSettings }
 const SPLIT = '@2xl:grid-cols-[11rem_minmax(0,1fr)] @2xl:gap-x-6 @4xl:grid-cols-[14rem_minmax(0,1fr)] @4xl:gap-x-8'
 const keyIn = (hash: string) => CONNECTIONS.find(k => k === hash.slice(1))
 
@@ -63,7 +61,7 @@ export function ConnectionSettings() {
       {error && !cards && <div className="mb-6 flex items-center gap-3"><p className="flex-1 text-muted-foreground">{error.message}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button></div>}
       {/* All at once: connected ones come out of the fold and would push what is below them down. */}
       {known && <>
-        <ConnectionTopics open={open} isOn={c => (card(c.key)?.state ?? 'off') !== 'off'} needsYou={c => !!card(c.key)?.problem} split={SPLIT} about={{ data: <DataPlace /> }} above={{ data: <StoredOnline className="border-b px-4 py-3" /> }} below={{ email: <OtherEmailProviders /> }}>
+        <ConnectionTopics open={open} isOn={c => (card(c.key)?.state ?? 'off') !== 'off'} needsYou={c => !!card(c.key)?.problem} split={SPLIT} about={{ data: <DataPlace /> }} above={{ data: <StoredOnline className="border-b px-4 py-3" /> }}>
           {c => { const Inside = INSIDE[c.key]; return <ConnectionCard connection={c} card={card(c.key)} open={open === c.key} linked={linked === c.key} onToggle={() => toggle(c.key)}><Inside /></ConnectionCard> }}
         </ConnectionTopics>
         <div className="@container mt-7">
@@ -73,60 +71,6 @@ export function ConnectionSettings() {
           </section>
         </div>
       </>}
-    </div>
-  )
-}
-
-function OtherEmailProviders() {
-  const { data: mailboxes = [] } = useMailboxes()
-  const online = useOnline()
-  const [connect, setConnect] = useState<'resend' | 'smtp' | null>(null)
-  const resendBoxes = mailboxes.filter(m => m.provider === 'resend')
-  const smtpBoxes = mailboxes.filter(m => m.provider === 'smtp')
-
-  return (
-    <div className="divide-y border-t">
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-lg border bg-background"><Send className="size-4 text-muted-foreground" /></span>
-        <div className="min-w-44 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <p className="font-medium">Resend</p>
-            <p className="text-xs text-muted-foreground">Free to start</p>
-          </div>
-          <p className="text-[13px] text-pretty text-muted-foreground">
-            {resendBoxes.length
-              ? `${resendBoxes[0].email}${resendBoxes.length > 1 ? ` and ${resendBoxes.length - 1} more` : ''}`
-              : 'Send via Resend API and receive replies with Cloudflare Email Routing or webhooks.'}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {resendBoxes.length > 0 && <Button asChild size="sm" variant="ghost"><Link to="/workflows?tab=mailboxes"><Mail />Manage</Link></Button>}
-          <Button type="button" size="sm" variant="outline" onClick={() => setConnect('resend')}>{resendBoxes.length ? <><Plus />Add</> : 'Connect'}</Button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-lg border bg-background"><Server className="size-4 text-muted-foreground" /></span>
-        <div className="min-w-44 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <p className="font-medium">SMTP / IMAP</p>
-            <p className="text-xs text-muted-foreground">{online ? 'Local computer only' : 'Free'}</p>
-          </div>
-          <p className="text-[13px] text-pretty text-muted-foreground">
-            {smtpBoxes.length
-              ? `${smtpBoxes[0].email}${smtpBoxes.length > 1 ? ` and ${smtpBoxes.length - 1} more` : ''}`
-              : online
-                ? 'Only available when Homou runs on your own computer. Use Resend online.'
-                : 'Proton Mail Bridge, Fastmail, Zoho Mail, or any custom SMTP and IMAP server.'}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {smtpBoxes.length > 0 && <Button asChild size="sm" variant="ghost"><Link to="/workflows?tab=mailboxes"><Mail />Manage</Link></Button>}
-          {!online && <Button type="button" size="sm" variant="outline" onClick={() => setConnect('smtp')}>{smtpBoxes.length ? <><Plus />Add</> : 'Connect'}</Button>}
-        </div>
-      </div>
-
-      <ConnectProviderDialog open={connect !== null} onOpenChange={o => { if (!o) setConnect(null) }} initialProvider={connect ?? 'resend'} />
     </div>
   )
 }

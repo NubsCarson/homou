@@ -22,7 +22,7 @@ export const inThisMailbox = () => sql`coalesce(${messages.mailboxId}, ${MAIN}) 
 export const refOf = (gmailId: string) => (currentAccount() === MAIN ? gmailId : `${currentAccount()}/${gmailId}`)
 
 async function compose(m: Outgoing, messageId: string, references: string[]) {
-  return composeMime(prepareOutgoing(m, currentAccount(), state().email!, messageId, references))
+  return composeMime(prepareOutgoing(m, currentAccount(), state().email!, messageId, references), { showBcc: true })
 }
 
 type GmailMessage = { id: string; threadId: string; payload?: { headers?: { name: string; value: string }[] } }

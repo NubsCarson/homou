@@ -1,229 +1,75 @@
-import { and, eq, inArray, like, sql } from 'drizzle-orm'
-import type { EmailInbound, EmailProvider, Mailbox, MailboxView } from '../../shared/campaigns.ts'
-import { activities, conversations, db, files, mailboxes, messages, notifications, withDeleted } from '../db/index.ts'
+import { and, count, eq, inArray } from 'drizzle-orm'
+import type { EmailProvider, Mailbox, MailboxView } from '../../shared/campaigns.ts'
+import { db, mailboxes, messages, withDeleted } from '../db/index.ts'
 import { teamAddress } from '../lib/address.ts'
-import { changed } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
-import { PORT } from '../lib/paths.ts'
+import { AppError } from '../lib/errors.ts'
 import { getSetting, removeSetting } from '../lib/settings.ts'
-import { deleteFile } from '../services/files.ts'
-import { accountIds, inAccount, isConnected, MAIN, mainAccount as mainGoogleAccount, state, teammates } from './google-auth.ts'
-import { accountHealth, checkGoogle, disconnectAccount, mailCount, refreshMailbox } from './google-sync.ts'
+import { mailboxRow } from './email-compose.ts'
+import { accountIds, inAccount, isConnected, MAIN, mainAccount, state, teammates } from './google-auth.ts'
+import { accountHealth, checkGoogle, deleteMailOf, disconnectAccount, mailCount, mailReadSince as gmailReadSince, refreshMailbox } from './google-sync.ts'
 import { google, mailbox as googleMailbox } from './google.ts'
 import type { MessageProvider } from './index.ts'
-import { getMailboxSecret, removeMailboxSecret, sendResend, verifyResend } from './resend.ts'
-import { forgetSmtpLive, pollImapMailbox, refreshImapMailbox, sendViaSmtp, smtpLive, SMTP_SUPPORTED, verifySmtpImap } from './smtp-imap.ts'
+import { domainOf } from './mail-kind.ts'
+import { endTrouble, forgetMailbox, keysOf, noteTrouble, mailboxState } from './mailbox-keys.ts'
+import { sendResend, tryResend, VERIFY_DOMAIN } from './resend.ts'
+import { imapReadSince, ONLY_AT_HOME, readMailbox, refreshImapMailbox, sendViaSmtp, SMTP_SUPPORTED, tryServers } from './smtp-imap.ts'
 
-export { SMTP_SUPPORTED }
+export { mailboxRow, SMTP_SUPPORTED }
 
-export type MailboxHealthInfo = Pick<
-  MailboxView,
-  'connected' | 'lastSyncAt' | 'endsAt' | 'importing' | 'syncMail' | 'newContactsFromMail' | 'asksWhose' | 'shared' | 'syncCalendar' | 'calendarAllowed' | 'addresses' | 'webhookUrl' | 'hasWebhookSecret'
-> & {
-  problem: { message: string; fix: MailboxView['fix'] } | null
-}
-
-export function webhookBaseUrl(): string {
-  return (teamAddress() ?? `http://localhost:${PORT}`).replace(/\/$/, '')
-}
-
-export function inboundWebhookUrl(mailboxId: string): string {
-  return `${webhookBaseUrl()}/api/in/email/${encodeURIComponent(mailboxId)}`
-}
-
-export function effectiveInbound(m: Pick<Mailbox, 'provider' | 'inbound' | 'config'>): EmailInbound {
-  if (m.inbound) return m.inbound
-  if (m.provider === 'google') return 'google'
-  if (m.provider === 'smtp' && m.config?.imap?.host) return 'imap'
-  return 'none'
-}
-
-export function mailboxRow(id: string): Mailbox | undefined {
-  return db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()
-}
-
-export function providerOf(id: string): EmailProvider {
-  return mailboxRow(id)?.provider ?? 'google'
-}
-
+export const providerOf = (id: string): EmailProvider => mailboxRow(id)?.provider ?? 'google'
 export function isProviderConnected(m: Pick<Mailbox, 'id' | 'provider' | 'config'>): boolean {
   if (m.provider === 'google') return inAccount(m.id, isConnected)
-  const secret = getMailboxSecret(m.id)
-  if (m.provider === 'resend') return !!secret?.apiKey
-  if (m.provider === 'smtp') return SMTP_SUPPORTED && !!m.config?.smtp?.host && !!secret?.smtpPass
-  return false
+  const { apiKey, smtpPass } = keysOf(m.id)
+  return m.provider === 'resend' ? !!apiKey : !!smtpPass && !!m.config?.smtp
 }
-
-export function connectedMailboxIds(): string[] {
-  const googleIds = accountIds()
-  const otherIds = db.select().from(mailboxes).all()
-    .filter(m => m.provider !== 'google' && isProviderConnected(m))
-    .map(m => m.id)
-  return [...new Set([...googleIds, ...otherIds])]
-}
-
+export const connectedMailboxIds = (): string[] => [...accountIds(), ...db.select().from(mailboxes).all().filter(m => m.provider !== 'google' && isProviderConnected(m)).map(m => m.id)]
 export function mainEmailAccount(): string {
-  const others = teammates()
-  const chosen = getSetting<string>('main_account')
-  const ids = connectedMailboxIds().filter(id => !others.has(id))
-  if (chosen && ids.includes(chosen)) return chosen
-  const gIds = accountIds().filter(id => !others.has(id))
-  if (gIds.length) return mainGoogleAccount()
-  return ids[0] ?? MAIN
+  const others = teammates(), chosen = getSetting<string>('main_account'), ids = connectedMailboxIds().filter(id => !others.has(id))
+  return chosen && ids.includes(chosen) ? chosen : ids.some(id => providerOf(id) === 'google') ? mainAccount() : ids[0] ?? MAIN
 }
-
 export function providerMailbox(id: string): MessageProvider {
   const row = mailboxRow(id)
   if (!row || row.provider === 'google') return id === MAIN ? google : googleMailbox(id)
-  if (row.provider === 'resend') {
-    return {
-      name: 'resend',
-      connected: () => isProviderConnected(row),
-      from: () => row.email,
-      send: m => sendResend(row.id, m),
-    }
-  }
+  return { name: row.provider, connected: () => isProviderConnected(row), from: () => row.email, send: m => (row.provider === 'resend' ? sendResend(id, m) : sendViaSmtp(id, m)) }
+}
+
+export const readsMail = (m: Pick<Mailbox, 'id' | 'provider' | 'config'>) => m.provider === 'google' || (m.provider === 'smtp' ? !!m.config?.imap : !!keysOf(m.id).webhookSecret)
+export type MailboxHealth = Pick<MailboxView, 'connected' | 'lastSyncAt' | 'endsAt' | 'importing' | 'syncMail' | 'newContactsFromMail' | 'asksWhose' | 'shared' | 'syncCalendar' | 'calendarAllowed' | 'addresses' | 'webhookUrl' | 'readsMail'> & { problem: { message: string; fix: MailboxView['fix'] } | null }
+export function mailboxHealth(m: Mailbox): MailboxHealth {
+  if (m.provider === 'google') return { ...accountHealth(m.id), webhookUrl: null, readsMail: true }
+  const reach = duty.mine() ? null : duty.reach(), at = teamAddress(), { lastSyncAt = null, trouble = null, asksFrom = null } = mailboxState(m.id)
+  const connected = reach ? reach.mail[m.id] != null : isProviderConnected(m)
   return {
-    name: 'smtp',
-    connected: () => isProviderConnected(row),
-    from: () => row.email,
-    send: m => sendViaSmtp(row.id, m),
+    connected, lastSyncAt, endsAt: null, importing: false, syncMail: m.config?.syncMail !== false, newContactsFromMail: !m.knownOnly, asksWhose: asksFrom !== null && readsMail(m), shared: false, syncCalendar: false, calendarAllowed: false, addresses: [m.email],
+    webhookUrl: m.provider === 'resend' && at ? `${at}/api/in/email/${m.id}` : null, readsMail: reach ? connected : readsMail(m),
+    problem: reach ? null : m.provider === 'smtp' && !SMTP_SUPPORTED ? { message: ONLY_AT_HOME, fix: null } : connected ? trouble : null,
   }
 }
 
-export function mailboxHealth(m: Mailbox): MailboxHealthInfo {
-  if (m.provider === 'google') {
-    const h = accountHealth(m.id)
-    return { ...h, webhookUrl: null, hasWebhookSecret: false }
+export async function checkMailServer(m: Mailbox): Promise<void> {
+  if (m.provider === 'google') return void await inAccount(m.id, checkGoogle)
+  if (!isProviderConnected(m) || !duty.mine()) return
+  const keys = keysOf(m.id)
+  try {
+    if (m.provider === 'resend') {
+      if ((await tryResend(m.email, keys.apiKey!, !!keys.webhookSecret)).verified === false) return noteTrouble(m.id, 'out', VERIFY_DOMAIN(domainOf(m.email)))
+    } else await tryServers({ smtp: m.config!.smtp!, smtpPass: keys.smtpPass!, imap: m.config!.imap, imapPass: keys.imapPass ?? '' })
+  } catch (err) {
+    if (!(err instanceof AppError)) throw err
+    return noteTrouble(m.id, 'out', { message: err.message, fix: err.status === 400 ? 'credentials' : null, passes: err.status !== 400 })
   }
-
-  const reach = duty.mine() ? null : duty.reach()
-  const secret = getMailboxSecret(m.id)
-  const hasWebhookSecret = !!secret?.webhookSecret
-  const inbound = effectiveInbound(m)
-  const webhookUrl = inbound === 'webhook' ? inboundWebhookUrl(m.id) : null
-  const syncMail = m.config?.syncMail ?? true
-  const common = {
-    syncMail,
-    newContactsFromMail: !m.knownOnly,
-    asksWhose: false,
-    shared: !m.memberId,
-    syncCalendar: false,
-    calendarAllowed: false,
-    addresses: [m.email],
-    endsAt: null,
-    importing: false,
-    webhookUrl,
-    hasWebhookSecret,
-  }
-
-  if (reach) {
-    return { ...common, connected: reach.mail[m.id] != null, lastSyncAt: m.config?.lastSyncAt ?? null, problem: null }
-  }
-
-  if (m.provider === 'resend') {
-    const connected = !!secret?.apiKey
-    const domainUnverified = m.config?.resend?.domainVerified === false
-    const problem = !connected
-      ? { message: 'This Resend mailbox is missing its API key. Update it to send again.', fix: 'credentials' as const }
-      : domainUnverified
-        ? { message: `Verify ${m.email.split('@')[1]} in Resend so emails can be delivered.`, fix: { label: 'Open Resend', url: 'https://resend.com/domains' } }
-        : null
-    return { ...common, connected, lastSyncAt: m.config?.lastSyncAt ?? null, problem }
-  }
-
-  const live = smtpLive(m.id)
-  if (!SMTP_SUPPORTED) {
-    return {
-      ...common,
-      connected: false,
-      lastSyncAt: live.lastSyncAt ?? m.config?.lastSyncAt ?? null,
-      problem: { message: 'SMTP and IMAP mailboxes only work when the CRM runs on your own computer. Use Resend online.', fix: null },
-    }
-  }
-  const connected = !!m.config?.smtp?.host && !!secret?.smtpPass
-  const problem = !connected
-    ? { message: 'This mailbox is missing its SMTP login. Update the connection to send again.', fix: 'credentials' as const }
-    : live.problem
-      ? { message: live.problem, fix: live.fix }
-      : null
-  return { ...common, connected, lastSyncAt: live.lastSyncAt ?? m.config?.lastSyncAt ?? null, problem }
+  endTrouble(m.id)
+  await readMailbox(m.id).catch(() => {})
 }
+export const refreshAnyMailbox = (id: string, maxAgeMs: number): Promise<void> => (providerOf(id) === 'google' ? refreshMailbox(id, maxAgeMs) : refreshImapMailbox(id, maxAgeMs))
+export const mailReadSince = (at: number) => gmailReadSince(at) && imapReadSince(at)
 
-export async function checkAnyMailbox(m: Mailbox): Promise<void> {
-  if (m.provider === 'google') {
-    await inAccount(m.id, checkGoogle)
-    return
-  }
-  const secret = getMailboxSecret(m.id)
-  if (m.provider === 'resend') {
-    if (!secret?.apiKey) return
-    const status = await verifyResend(m.email, secret.apiKey)
-    db.update(mailboxes).set({
-      config: { ...m.config, resend: { ...m.config?.resend, domainVerified: status.domainVerified }, lastSyncAt: Date.now() },
-    }).where(eq(mailboxes.id, m.id)).run()
-    changed('mailboxes')
-    return
-  }
-  if (m.provider === 'smtp') {
-    if (!SMTP_SUPPORTED || !m.config?.smtp || !secret?.smtpPass) return
-    await verifySmtpImap(m.config.smtp, secret.smtpPass, m.inbound === 'imap' ? m.config.imap : undefined, secret.imapPass)
-    if (m.inbound === 'imap' && m.config.imap?.host) await pollImapMailbox(m.id)
-    else {
-      db.update(mailboxes).set({ config: { ...m.config, lastSyncAt: Date.now() } }).where(eq(mailboxes.id, m.id)).run()
-      changed('mailboxes')
-    }
-  }
-}
-
-export async function refreshAnyMailbox(id: string, maxAgeMs: number): Promise<void> {
-  const row = mailboxRow(id)
-  if (!row || row.provider === 'google') return refreshMailbox(id, maxAgeMs)
-  if (row.provider === 'smtp' && row.inbound === 'imap') return refreshImapMailbox(id, maxAgeMs)
-}
-
-export function mailCountAny(id: string): number {
-  const row = mailboxRow(id)
-  if (!row || row.provider === 'google') return mailCount(id)
-  return withDeleted(() => db.select({ n: sql<number>`count(*)` }).from(messages).where(and(eq(messages.channel, 'email'), eq(messages.mailboxId, id), inArray(messages.source, ['contact', 'sync']))).get()!.n)
-}
-
+const cameFrom = (id: string) => and(eq(messages.channel, 'email'), eq(messages.mailboxId, id), inArray(messages.source, ['contact', 'sync']))
+export const mailCountAny = (id: string): number => (providerOf(id) === 'google' ? mailCount(id) : withDeleted(() => db.select({ n: count() }).from(messages).where(cameFrom(id)).get()!.n))
 export async function disconnectAnyMailbox(id: string, deleteMail: boolean): Promise<void> {
-  const row = mailboxRow(id)
-  if (!row || row.provider === 'google') {
-    await disconnectAccount(id, deleteMail)
-    return
-  }
-  removeMailboxSecret(id)
-  forgetSmtpLive(id)
+  if (providerOf(id) === 'google') return disconnectAccount(id, deleteMail)
+  forgetMailbox(id)
   if (getSetting('main_account') === id) removeSetting('main_account')
-  if (deleteMail) {
-    withDeleted(() => {
-      const scope = and(eq(messages.channel, 'email'), eq(messages.mailboxId, id), inArray(messages.source, ['contact', 'sync']))
-      const mail = db.select({ id: messages.id, conversationId: messages.conversationId }).from(messages).where(scope).all()
-      for (const f of db.select({ id: files.id }).from(files).innerJoin(messages, eq(messages.id, files.messageId)).where(scope).all()) deleteFile(f.id)
-      db.transaction(() => {
-        for (const { id: msgId } of mail) {
-          db.delete(messages).where(eq(messages.id, msgId)).run()
-          db.delete(activities).where(and(eq(activities.type, 'email_received'), sql`json_extract(${activities.meta}, '$.messageId') = ${msgId}`)).run()
-        }
-        for (const conversationId of new Set(mail.map(m => m.conversationId))) {
-          db.delete(notifications).where(and(like(notifications.title, '% emailed you'), eq(notifications.link, `/conversations/${conversationId}`))).run()
-          const last = db.select().from(messages).where(and(eq(messages.conversationId, conversationId), sql`${messages.channel} != 'comment'`)).orderBy(sql`${messages.createdAt} desc`).limit(1).get()
-          const total = (direction: 'in' | 'out') => db.select({ at: sql<number | null>`max(${messages.createdAt})`, n: sql<number>`count(*)` }).from(messages).where(and(eq(messages.conversationId, conversationId), eq(messages.direction, direction))).get()!
-          db.update(conversations).set({ unread: sql`min(${conversations.unread}, ${total('in').n})`, lastMessageAt: last?.createdAt ?? null, lastPreview: last?.body.slice(0, 160) ?? null, lastChannel: last?.channel ?? null, lastDirection: last?.direction ?? null, lastInboundAt: total('in').at, lastOutboundAt: total('out').at }).where(eq(conversations.id, conversationId)).run()
-        }
-      })
-      changed('messages', 'conversations', 'activities', 'notifications', 'files', 'mailboxes')
-    })
-  }
-}
-
-export function allConnectedMailReach(): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const id of accountIds()) out[id] = inAccount(id, state).email ?? 'a mailbox'
-  for (const m of db.select().from(mailboxes).all()) {
-    if (m.provider !== 'google' && isProviderConnected(m)) out[m.id] = m.email
-  }
-  return out
+  if (deleteMail) deleteMailOf(cameFrom(id))
 }

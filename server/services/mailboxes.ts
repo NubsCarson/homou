@@ -1,9 +1,8 @@
-import { randomBytes } from 'node:crypto'
 import { Resolver } from 'node:dns/promises'
 import { TZDate } from '@date-fns/tz'
 import { startOfDay } from 'date-fns'
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
-import { boxesOf, type DnsHealth, type EmailInbound, type EmailProvider, type ImapConfig, type Mailbox, type MailboxProviderConfig, type MailboxView, type SmtpConfig } from '../../shared/campaigns.ts'
+import { boxesOf, SENT_BY, type DnsHealth, type EmailProvider, type Mailbox, type MailboxView } from '../../shared/campaigns.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import type { Workflow } from '../../shared/types.ts'
 import type { GoogleAppView } from '../../shared/views.ts'
@@ -13,11 +12,10 @@ import { firstMidnight } from '../lib/day.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
-import { checkAnyMailbox, disconnectAnyMailbox, effectiveInbound, isProviderConnected, mailboxHealth, mainEmailAccount, SMTP_SUPPORTED, webhookBaseUrl } from '../providers/email-adapter.ts'
+import { checkMailServer, disconnectAnyMailbox, isProviderConnected, mailboxHealth, mainEmailAccount, readsMail } from '../providers/email-adapter.ts'
 import { accountIds, inAccount, isConnected, isSomebodys, MAIN, patchState, saveApp, startSignIn, state, toPerson, type Began } from '../providers/google-auth.ts'
 import { checkSoon, googleConnected, useAccountFor } from '../providers/google-sync.ts'
-import { getMailboxSecret, setMailboxSecret, verifyResend } from '../providers/resend.ts'
-import { smtpLive, verifySmtpImap } from '../providers/smtp-imap.ts'
+import { forgetMailbox, mailboxState, patchMailbox } from '../providers/mailbox-keys.ts'
 import { sayWhen } from '../workflows/time.ts'
 import { notify } from './activity.ts'
 import { note } from './audit.ts'
@@ -28,7 +26,7 @@ import { limitToday, protection, REAL, tooManyBack } from './protection.ts'
 const DAY = 86_400_000
 
 /** Removed mailboxes by address, so that adding one again carries on with its numbers and settings. */
-const removed = () => getSetting<Record<string, Mailbox>>('old_mailboxes') ?? {}
+export const removed = () => getSetting<Record<string, Mailbox>>('old_mailboxes') ?? {}
 /** The address of every mailbox there is or was, by id. Reports outlive a mailbox. */
 export const mailboxEmails = () => new Map([...Object.values(removed()), ...db.select().from(mailboxes).all()].map(m => [m.id, m.email]))
 
@@ -36,21 +34,19 @@ export const mailboxEmails = () => new Map([...Object.values(removed()), ...db.s
 function remember(id: string, memberId?: string | null) {
   const email = inAccount(id, state).email!, { [email]: before, ...others } = removed()
   // Every new one only brings in people who are here, until somebody says otherwise. Everybody who sees a contact reads the email with them, so a teammate's own does not reach back either.
-  db.insert(mailboxes).values({ ...before, provider: 'google', inbound: 'google', knownOnly: true, id, email, ...(memberId !== undefined && { memberId, othersSend: before?.memberId === memberId && before.othersSend }), ...(isTeammate(memberId) && { importDays: 0 }) })
+  db.insert(mailboxes).values({ ...before, provider: 'google', config: null, knownOnly: true, id, email, ...(memberId !== undefined && { memberId, othersSend: before?.memberId === memberId && before.othersSend }), ...(isTeammate(memberId) && { importDays: 0 }) })
     // While somebody works alone, one that was only for automations can become their own that way.
-    .onConflictDoUpdate({ target: mailboxes.id, set: { email, provider: 'google', inbound: 'google', ...(memberId && alone() && { memberId }) } }).run()
+    .onConflictDoUpdate({ target: mailboxes.id, set: { email, provider: 'google', config: null, ...(memberId && alone() && { memberId }) } }).run()
+  forgetMailbox(id)
   if (before) setSetting('old_mailboxes', others)
   if (wanted().includes(email)) setWanted(wanted())
   changed('mailboxes')
 }
 const isTeammate = (memberId: string | null | undefined) => !!memberId && memberId !== FIRST_ID
+const isGoogle = (id: string) => (db.select({ provider: mailboxes.provider }).from(mailboxes).where(eq(mailboxes.id, id)).get()?.provider ?? 'google') === 'google'
 /** Somebody alone never said whose an account is, so it goes by what it is used for (isOwn). Before that changes it is written down, and the account stays where they found it. */
 function keepPlace(...ids: string[]) {
-  if (alone()) for (const id of ids) {
-    const row = db.select({ provider: mailboxes.provider }).from(mailboxes).where(eq(mailboxes.id, id)).get()
-    if (row?.provider !== 'google') continue
-    if (isSomebodys(id)) db.update(mailboxes).set({ memberId: FIRST_ID }).where(eq(mailboxes.id, id)).run(); else inAccount(id, () => patchState({ shared: true }))
-  }
+  if (alone()) for (const id of ids.filter(isGoogle)) if (isSomebodys(id)) db.update(mailboxes).set({ memberId: FIRST_ID }).where(eq(mailboxes.id, id)).run(); else inAccount(id, () => patchState({ shared: true }))
 }
 function forget(id: string) {
   const row = db.delete(mailboxes).where(eq(mailboxes.id, id)).returning().get()
@@ -73,19 +69,14 @@ function numbers(today: number) {
 }
 
 const domainOf = (email: string) => email.split('@')[1]
-const spfMissingNote = (provider: EmailProvider, domain: string) =>
-  provider === 'resend' ? `${domain} does not say yet that Resend may send its email, so a lot of it lands in spam.`
-    : provider === 'smtp' ? `${domain} has no SPF record yet, so a lot of its email lands in spam.`
-      : `${domain} does not say yet that Google may send its email, so a lot of it lands in spam.`
-
 /** Whether emails from here are likely to arrive, with the one thing most worth knowing. One or two that came back say nothing yet. */
 function healthOf({ email, provider, dns }: Mailbox, n: Numbers): Pick<MailboxView, 'health' | 'healthNote'> {
   const domain = domainOf(email), back = n.bounced >= 3 ? n.bounced / n.sent : 0, percent = `${Math.round(back * 100)}%`, most = protection().bounceLimit / 100
   const found: [MailboxView['health'], unknown, string][] = [
     ['bad', back > most, `${percent} of its emails bounced. Pause it and check the addresses on your lists.`],
     ['bad', dns && !dns.mx, `Replies cannot reach ${domain}, because it is not set up to receive email.`],
-    ['bad', dns && !dns.spf, spfMissingNote(provider, domain)],
-    ['bad', dns && !dns.dkim, `Emails from ${domain} are not signed yet, so a lot of them land in spam.`],
+    ['bad', dns && !dns.spf, `${domain} does not say yet that ${SENT_BY[provider]} may send its email, so a lot of it lands in spam.`],
+    ['bad', dns?.dkim === false, `Emails from ${domain} are not signed yet, so a lot of them land in spam.`],
     ['watch', back > Math.min(0.02, most / 2), `${percent} of its emails bounced. Under ${Math.min(2, protection().bounceLimit / 2)}% is healthy.`],
     ['watch', dns && !dns.dmarc, `${domain} has no DMARC record. Gmail and Outlook expect one from senders like you.`],
     ['watch', n.contacted >= 100 && n.replied / n.contacted < 0.01, 'Hardly anyone replies. The emails may be landing in spam, or need another wording.'],
@@ -107,10 +98,10 @@ function allMailboxes(): MailboxView[] {
   return rows.map(m => {
     const n = all.get(m.id) ?? { today: 0, sent: 0, contacted: 0, replied: 0, bounced: 0 }, { problem: trouble, ...now } = mailboxHealth(m)
     // Its sign-in was lost, for example with a backup that was put back without its key.
-    const problem = now.connected ? trouble : trouble ?? { message: m.provider === 'google' ? 'This mailbox is not connected any more. Sign in again to go on.' : 'This mailbox is not connected any more. Update its connection to go on.', fix: m.provider === 'google' ? 'sign_in' as const : 'credentials' as const }
+    const problem = now.connected || (trouble && m.provider !== 'google') ? trouble : { message: `This mailbox is not connected any more. ${m.provider === 'google' ? 'Sign in again' : 'Update its login'} to go on.`, fix: m.provider === 'google' ? 'sign_in' as const : 'credentials' as const }
     return {
-      ...m, ...now, inbound: effectiveInbound(m), main: m.id === main, problem: problem?.message ?? null, fix: problem?.fix ?? null,
-      sentToday: n.today, limitToday: limitToday(m), otherToday: others.get(m.id) ?? 0, answersLost: !!m.replyTo && !accountFor(m.replyTo),
+      ...m, ...now, main: m.id === main, problem: problem?.message ?? null, fix: problem?.fix ?? null,
+      sentToday: n.today, limitToday: limitToday(m), otherToday: others.get(m.id) ?? 0, answersLost: m.replyTo ? !accountFor(m.replyTo) : !now.readsMail,
       stats30d: { sent: n.sent, replied: n.replied, bounced: n.bounced }, ...healthOf(m, n), automations: inUse.filter(id => id === m.id).length,
     }
   })
@@ -123,212 +114,13 @@ export function getMailbox(id: string): MailboxView {
 /** The connected account that gets what is sent to this address. */
 export function accountFor(address: string): string | null {
   const plain = (a: string) => a.toLowerCase().replace(/\+[^@]*(?=@)/, ''), at = plain(address)
-  return db.select().from(mailboxes).all().find(m => {
-    const match = plain(m.email) === at || (m.provider === 'google' && inAccount(m.id, state).ownAddresses.some(own => plain(own) === at))
-    return match && mailboxHealth(m).connected
-  })?.id ?? null
+  return db.select().from(mailboxes).all().find(m => (plain(m.email) === at || inAccount(m.id, state).ownAddresses.some(own => plain(own) === at)) && mailboxHealth(m).connected && readsMail(m))?.id ?? null
 }
-
-export function providerInfo() {
-  return {
-    smtpSupported: SMTP_SUPPORTED,
-    webhookBaseUrl: webhookBaseUrl(),
-    providers: ['google', 'resend', 'smtp'] as const,
-  }
-}
-
-export type ConnectProviderInput =
-  | {
-    provider: 'resend'
-    email: string
-    name?: string
-    apiKey: string
-    inbound?: 'webhook' | 'none'
-    inboundMode?: 'cloudflare' | 'resend' | 'none'
-    webhookSecret?: string
-    memberId?: string | null
-  }
-  | {
-    provider: 'smtp'
-    email: string
-    name?: string
-    smtp: SmtpConfig
-    smtpPass: string
-    imap?: ImapConfig
-    imapPass?: string
-    inbound?: 'imap' | 'webhook' | 'none'
-    webhookSecret?: string
-    memberId?: string | null
-  }
-
-export async function connectProviderMailbox(input: ConnectProviderInput): Promise<{ mailbox: MailboxView; webhookSecret?: string }> {
-  const email = input.email.trim().toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AppError('Enter a valid email address')
-
-  const existing = db.select().from(mailboxes).where(eq(mailboxes.email, email)).get()
-  if (existing && existing.provider !== input.provider) {
-    throw new AppError(`${email} is already connected through ${existing.provider === 'google' ? 'Google' : existing.provider === 'resend' ? 'Resend' : 'SMTP'}. Disconnect it first to switch providers.`, { status: 409 })
-  }
-
-  let config: MailboxProviderConfig
-  let inbound: EmailInbound
-  let secretData: { apiKey?: string; webhookSecret?: string; smtpPass?: string; imapPass?: string }
-  let generatedWebhookSecret: string | undefined
-
-  if (input.provider === 'resend') {
-    const verified = await verifyResend(email, input.apiKey)
-    inbound = input.inbound ?? 'webhook'
-    const webhookSecret = inbound === 'webhook' ? (input.webhookSecret?.trim() || (generatedWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`)) : undefined
-    config = {
-      resend: { domainVerified: verified.domainVerified, inboundMode: input.inboundMode ?? (inbound === 'webhook' ? 'cloudflare' : 'none') },
-      syncMail: true,
-      lastSyncAt: Date.now(),
-    }
-    secretData = { apiKey: input.apiKey.trim(), ...(webhookSecret && { webhookSecret }) }
-  } else {
-    const imap = input.imap?.host ? { ...input.imap, host: input.imap.host.trim(), user: input.imap.user.trim(), mailbox: input.imap.mailbox?.trim() || 'INBOX' } : undefined
-    const smtp: SmtpConfig = { ...input.smtp, host: input.smtp.host.trim(), user: input.smtp.user.trim() }
-    const info = await verifySmtpImap(smtp, input.smtpPass, imap, input.imapPass)
-    inbound = input.inbound ?? (imap ? 'imap' : 'none')
-    const webhookSecret = inbound === 'webhook' ? (input.webhookSecret?.trim() || (generatedWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`)) : undefined
-    config = {
-      smtp,
-      ...(imap ? { imap: { ...imap, ...(info.uidValidity ? { uidValidity: info.uidValidity, lastUid: info.lastUid ?? 0 } : {}) } } : {}),
-      syncMail: true,
-      lastSyncAt: Date.now(),
-    }
-    secretData = {
-      smtpPass: input.smtpPass,
-      ...(input.imapPass ? { imapPass: input.imapPass } : imap ? { imapPass: input.smtpPass } : {}),
-      ...(webhookSecret && { webhookSecret }),
-    }
-  }
-
-  const me = alone() ? null : acting()
-  const memberId = input.memberId !== undefined ? input.memberId : (me && !isAdmin(me) ? me.id : null)
-  const { [email]: before, ...others } = removed()
-  const id = existing?.id ?? before?.id ?? crypto.randomUUID()
-
-  db.insert(mailboxes).values({
-    ...before,
-    id,
-    email,
-    provider: input.provider,
-    config,
-    inbound,
-    name: input.name?.trim() ?? existing?.name ?? before?.name ?? '',
-    knownOnly: existing?.knownOnly ?? before?.knownOnly ?? true,
-    memberId: memberId ?? null,
-    othersSend: before?.memberId === memberId && !!before?.othersSend,
-  }).onConflictDoUpdate({
-    target: mailboxes.id,
-    set: {
-      provider: input.provider,
-      config,
-      inbound,
-      ...(input.name !== undefined && { name: input.name.trim() }),
-    },
-  }).run()
-
-  setMailboxSecret(id, secretData)
-  if (before) setSetting('old_mailboxes', others)
-  if (wanted().includes(email)) setWanted(wanted())
-  changed('mailboxes', 'connections', 'needs')
-  note('connected', { detail: { name: email } })
-  void lookUp(id)
-  return { mailbox: getMailbox(id), ...(generatedWebhookSecret && { webhookSecret: generatedWebhookSecret }) }
-}
-
-export type CredentialsPatch = {
-  apiKey?: string
-  inbound?: EmailInbound
-  inboundMode?: 'cloudflare' | 'resend' | 'none'
-  webhookSecret?: string
-  rotateWebhookSecret?: boolean
-  smtp?: SmtpConfig
-  smtpPass?: string
-  imap?: ImapConfig | null
-  imapPass?: string
-}
-
-export async function updateMailboxCredentials(id: string, input: CredentialsPatch): Promise<{ mailbox: MailboxView; webhookSecret?: string }> {
-  const row = db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()
-  if (!row) throw notFound('Mailbox')
-  if (row.provider === 'google') {
-    throw new AppError('Google mailboxes use Sign in again, not saved credentials.')
-  }
-
-  const oldSecret = getMailboxSecret(id) ?? {}
-  const oldConfig = row.config ?? {}
-  let generatedWebhookSecret: string | undefined
-
-  if (row.provider === 'resend') {
-    const apiKey = input.apiKey?.trim() || oldSecret.apiKey
-    if (!apiKey) throw new AppError('Paste your Resend API key')
-    const verified = await verifyResend(row.email, apiKey)
-    const inbound: EmailInbound = input.inbound ?? row.inbound ?? 'webhook'
-    let webhookSecret = oldSecret.webhookSecret
-    if (inbound === 'webhook') {
-      if (input.rotateWebhookSecret) webhookSecret = generatedWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`
-      else if (input.webhookSecret?.trim()) webhookSecret = input.webhookSecret.trim()
-      else if (!webhookSecret) webhookSecret = generatedWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`
-    } else {
-      webhookSecret = undefined
-    }
-    const nextConfig: MailboxProviderConfig = {
-      ...oldConfig,
-      resend: { domainVerified: verified.domainVerified, inboundMode: input.inboundMode ?? oldConfig.resend?.inboundMode ?? (inbound === 'webhook' ? 'cloudflare' : 'none') },
-      lastSyncAt: Date.now(),
-    }
-    db.update(mailboxes).set({ config: nextConfig, inbound }).where(eq(mailboxes.id, id)).run()
-    setMailboxSecret(id, { apiKey, ...(webhookSecret && { webhookSecret }) })
-    changed('mailboxes', 'connections', 'needs')
-    return { mailbox: getMailbox(id), ...(generatedWebhookSecret && { webhookSecret: generatedWebhookSecret }) }
-  }
-
-  const smtp = input.smtp ? { ...input.smtp, host: input.smtp.host.trim(), user: input.smtp.user.trim() } : oldConfig.smtp
-  const smtpPass = input.smtpPass || oldSecret.smtpPass
-  if (!smtp?.host || !smtpPass) throw new AppError('Enter your SMTP server and password')
-  const imap = input.imap === null ? undefined : input.imap ? { ...oldConfig.imap, ...input.imap, host: input.imap.host.trim(), user: input.imap.user.trim(), mailbox: input.imap.mailbox?.trim() || 'INBOX' } : oldConfig.imap
-  const imapPass = input.imapPass || oldSecret.imapPass || smtpPass
-  const info = await verifySmtpImap(smtp, smtpPass, imap, imapPass)
-  const inbound: EmailInbound = input.inbound ?? (imap ? 'imap' : row.inbound === 'webhook' ? 'webhook' : 'none')
-  let webhookSecret = oldSecret.webhookSecret
-  if (inbound === 'webhook') {
-    if (input.rotateWebhookSecret) webhookSecret = generatedWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`
-    else if (input.webhookSecret?.trim()) webhookSecret = input.webhookSecret.trim()
-    else if (!webhookSecret) webhookSecret = generatedWebhookSecret = `whsec_${randomBytes(24).toString('base64')}`
-  } else {
-    webhookSecret = undefined
-  }
-  const nextConfig: MailboxProviderConfig = {
-    ...oldConfig,
-    smtp,
-    imap: imap ? { ...imap, ...(info.uidValidity && !imap.uidValidity ? { uidValidity: info.uidValidity, lastUid: info.lastUid ?? 0 } : {}) } : undefined,
-    lastSyncAt: Date.now(),
-  }
-  db.update(mailboxes).set({ config: nextConfig, inbound }).where(eq(mailboxes.id, id)).run()
-  setMailboxSecret(id, { smtpPass, ...(imap ? { imapPass } : {}), ...(webhookSecret && { webhookSecret }) })
-  const live = smtpLive(id)
-  live.problem = null
-  live.fix = null
-  changed('mailboxes', 'connections', 'needs')
-  return { mailbox: getMailbox(id), ...(generatedWebhookSecret && { webhookSecret: generatedWebhookSecret }) }
-}
-
-function assertProviderLimits(provider: EmailProvider, values: { dailyLimit?: number; rampStart?: number; rampStep?: number }) {
-  if (provider === 'google') {
-    if (values.dailyLimit !== undefined && values.dailyLimit > 500) throw new AppError('Google blocks accounts that send this much. 500 is the most.')
-    if (values.rampStart !== undefined && values.rampStart > 500) throw new AppError('500 is the most')
-    if (values.rampStep !== undefined && values.rampStep > 100) throw new AppError('Add at most 100 a day')
-  }
-}
-
 export type MailboxPatch = Partial<Pick<Mailbox, 'name' | 'signature' | 'paused' | 'dailyLimit' | 'rampUp' | 'rampStart' | 'rampStep' | 'gapMin' | 'gapExtra' | 'tags' | 'replyTo' | 'skipWords' | 'knownOnly' | 'importDays' | 'memberId' | 'othersSend'> & Pick<MailboxView, 'main' | 'syncMail' | 'newContactsFromMail' | 'syncCalendar'>>
+const MOST_AT_GOOGLE = 500
 export function updateMailbox(id: string, { main, syncMail, newContactsFromMail, syncCalendar, ...values }: MailboxPatch): MailboxView {
-  const before = getMailbox(id)
-  assertProviderLimits(before.provider, values)
-  const patch: Partial<Mailbox> = { ...values, ...(values.replyTo?.toLowerCase() === before.email && { replyTo: null }) }
+  const before = getMailbox(id), google = before.provider === 'google', patch: Partial<Mailbox> = { ...values, ...(values.replyTo?.toLowerCase() === before.email && { replyTo: null }) }
+  if (google && ((values.dailyLimit ?? 0) > MOST_AT_GOOGLE || (values.rampStart ?? 0) > MOST_AT_GOOGLE)) throw new AppError(`Google blocks accounts that send this much. ${MOST_AT_GOOGLE} is the most.`)
   // Written in another case it is still the same tag, and automations go by it.
   if (patch.tags) { const known = db.select({ tags: mailboxes.tags }).from(mailboxes).all().flatMap(m => m.tags); patch.tags = patch.tags.map(t => known.find(k => k.toLowerCase() === t.toLowerCase()) ?? t) }
   // Switched by hand, so it is not the CRM's doing any more. Carrying on also ends a rest, and what came back before does not count again.
@@ -336,13 +128,14 @@ export function updateMailbox(id: string, { main, syncMail, newContactsFromMail,
   // Two names for one switch.
   if (values.knownOnly !== undefined) newContactsFromMail = !values.knownOnly
   if (main) keepPlace(id, mainEmailAccount()); else if (syncCalendar !== undefined) keepPlace(id)
-  if (before.provider === 'google') {
-    const uses = Object.fromEntries(Object.entries({ syncMail, newContactsFromMail, syncCalendar }).filter(([, v]) => v !== undefined))
-    if (Object.keys(uses).length) inAccount(id, () => useAccountFor(uses))
-  } else {
-    if (newContactsFromMail !== undefined) patch.knownOnly = !newContactsFromMail
-    if (syncMail !== undefined) patch.config = { ...(before.config ?? {}), syncMail }
+  const uses = Object.fromEntries(Object.entries({ syncMail, newContactsFromMail, syncCalendar }).filter(([, v]) => v !== undefined))
+  if (google && Object.keys(uses).length) inAccount(id, () => useAccountFor(uses))
+  if (!google && newContactsFromMail !== undefined) {
+    const { asksFrom } = mailboxState(id)
+    patch.knownOnly = !newContactsFromMail
+    if (asksFrom != null) patchMailbox(id, { asksFrom: null, ...(newContactsFromMail && before.provider === 'smtp' && { lastUid: asksFrom }) })
   }
+  if (!google && syncMail !== undefined) patch.config = { ...before.config, syncMail }
   if (values.memberId !== undefined && values.memberId !== before.memberId) {
     const person = memberOf(values.memberId)
     if (values.memberId && !(person && isHere(person))) throw new AppError('This person is not in your team any more. Pick somebody else.', { status: 404, code: 'not_found' })
@@ -353,17 +146,12 @@ export function updateMailbox(id: string, { main, syncMail, newContactsFromMail,
   if (main && isTeammate(patch.memberId === undefined ? before.memberId : patch.memberId)) throw new AppError('Only yours or the team\'s can be the main one.', { status: 409 })
   if (main) {
     // The rule for whose emails come in stands in another place for the main one. It stays what it was, for this one and for the one before it.
-    const prev = mainEmailAccount()
-    const rules = [prev, id].map(box => [box, mailRules(box).everyone] as const)
+    const rules = [mainEmailAccount(), id].map(box => [box, mailRules(box).everyone] as const)
     setSetting('main_account', id)
-    for (const [box, everyone] of rules) {
-      const row = db.select({ provider: mailboxes.provider }).from(mailboxes).where(eq(mailboxes.id, box)).get()
-      if (!row || row.provider === 'google') inAccount(box, () => patchState({ newContactsFromMail: everyone }))
-      db.update(mailboxes).set({ knownOnly: !everyone }).where(eq(mailboxes.id, box)).run()
-    }
+    for (const [box, everyone] of rules) { if (isGoogle(box)) inAccount(box, () => patchState({ newContactsFromMail: everyone })); db.update(mailboxes).set({ knownOnly: !everyone }).where(eq(mailboxes.id, box)).run() }
   }
   if (Object.keys(patch).length) db.update(mailboxes).set(patch).where(eq(mailboxes.id, id)).run()
-  changed('mailboxes', 'calendars', 'google', 'connections')
+  changed('mailboxes', 'calendars', 'google')
   return getMailbox(id)
 }
 /** The same change for many. Their other tags stay as they are. */
@@ -379,6 +167,7 @@ export function updateMailboxes(ids: string[], { addTags = [], removeTags = [], 
 }
 
 const link = (id: string) => `/workflows?tab=mailboxes&box=${id}`
+/** An email came back. Too many of them and the mailbox stops by itself, before Google thinks less of it. The owner hears of it once. */
 export function checkBounces(id: string) {
   const all = db.select().from(mailboxes).all(), m = all.find(x => x.id === id)
   if (!m || m.paused) return
@@ -394,20 +183,21 @@ export function checkBounces(id: string) {
 /** The owner looked at what came back and carries on, so only later ones count. */
 export const forgiveBounces = (ids: string[]) => { if (ids.length) db.update(mailboxes).set({ bouncesFrom: Date.now() }).where(inArray(mailboxes.id, ids)).run() }
 
+/** Google keeps a sender out for up to a day. Trying every now and then is how to find out when it is over. */
 const REST = 2 * 3_600_000
+/** Google said it sent too much. It goes on by itself, and the owner hears of it once, however long it takes. */
 export function restMailbox(id: string) {
   const m = db.select().from(mailboxes).where(eq(mailboxes.id, id)).get(), until = Date.now() + REST
   if (!m) return
   db.update(mailboxes).set({ restUntil: until }).where(eq(mailboxes.id, id)).run()
   changed('mailboxes', 'workflows')
-  const who = m.provider === 'resend' ? 'Resend' : m.provider === 'smtp' ? 'Your mail server' : 'Google'
-  if ((m.restUntil ?? 0) < Date.now() - DAY) notify(`${who} wants a mailbox to slow down`, { body: `${m.email} sent as much as ${who} allows for now. The next try is ${sayWhen(until)}, and it goes on by itself. If this happens again, lower how many it may send a day.`, link: link(id), ...toPerson(id) })
+  const who = SENT_BY[m.provider]
+  if ((m.restUntil ?? 0) < Date.now() - DAY) notify(`${who[0].toUpperCase()}${who.slice(1)} wants a mailbox to slow down`, { body: `${m.email} sent as much as ${who} allows for now. The next try is ${sayWhen(until)}, and it goes on by itself. If this happens again, lower how many it may send a day.`, link: link(id), ...toPerson(id) })
 }
 export async function removeMailbox(id: string, deleteMail: boolean) {
   const { email } = getMailbox(id)
   await disconnectAnyMailbox(id, deleteMail)
   forget(id)
-  changed('connections', 'needs')
   note('disconnected', { detail: { name: email } })
 }
 
@@ -436,10 +226,13 @@ export function connectAccount({ mine, ...input }: { tag: string; account?: stri
   })
 }
 
+/**
+ * Which email a mailbox brings in. The main account only brings in people who are here, unless its own switch says otherwise. When none was
+ * chosen, everyday email goes out from the first mailbox, but that one is still there for automations.
+ */
 export function mailRules(id: string): { everyone: boolean; skipWords: string[]; importDays: number; /** Also what they wrote with people here before it was connected. Not from a teammate's own: nobody else is meant to read that. */ older: boolean } {
   const m = db.select().from(mailboxes).where(eq(mailboxes.id, id)).get(), main = id === MAIN || id === getSetting('main_account')
-  const everyone = (!m || m.provider === 'google') && main ? inAccount(id, state).newContactsFromMail : !m?.knownOnly
-  return { everyone, skipWords: m?.skipWords ?? [], importDays: main ? 0 : m?.importDays ?? 0, older: !isTeammate(m?.memberId) }
+  return { everyone: main && isGoogle(id) ? inAccount(id, state).newContactsFromMail : !m?.knownOnly, skipWords: m?.skipWords ?? [], importDays: main ? 0 : m?.importDays ?? 0, older: !isTeammate(m?.memberId) }
 }
 
 /** Addresses that still have to be connected, from a list the owner pasted. */
@@ -466,48 +259,33 @@ export function knownBox(contactId: string, threadId?: string): string | undefin
 /** Which mailbox an email to someone starts from. In a thread, only that thread counts. Someone new gets it from the one for everyday email. */
 export function senderFor(contactId: string, threadId?: string): { id: string } {
   const id = (threadId && knownBox(contactId, threadId)) || knownBox(contactId)
-  const row = id ? db.select().from(mailboxes).where(eq(mailboxes.id, id)).get() : undefined
-  const ok = id ? (row ? isProviderConnected(row) : inAccount(id, isConnected)) : false
-  return { id: ok ? id! : mainEmailAccount() }
+  const box = id && db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()
+  return { id: id && (box ? isProviderConnected(box) : inAccount(id, isConnected)) ? id : mainEmailAccount() }
 }
 
 const resolver = new Resolver({ timeout: 3_000, tries: 2 })
 /** Tests answer these themselves. */
 export const dns = { txt: async (name: string) => (await resolver.resolveTxt(name)).map(parts => parts.join('')), mx: (name: string) => resolver.resolveMx(name) }
 const orNone = (err: { code?: string }) => { if (err.code === 'ENOTFOUND' || err.code === 'ENODATA') return []; throw err }
-async function allowsSpf(name: string, match: RegExp, depth = 0): Promise<boolean> {
+/** Many domains name Google through a record of their provider, so that is followed too. */
+async function allows(sender: RegExp, name: string, depth = 0): Promise<boolean> {
   const spf = (await dns.txt(name).catch(orNone)).find(r => /^v=spf1\b/i.test(r)) ?? ''
-  if (match.test(spf)) return true
-  for (const [, next] of depth < 3 ? spf.matchAll(/\b(?:include:|redirect=)(\S+)/gi) : []) if (await allowsSpf(next, match, depth + 1)) return true
+  if (sender.test(spf)) return true
+  for (const [, next] of depth < 3 ? spf.matchAll(/\b(?:include:|redirect=)(\S+)/gi) : []) if (await allows(sender, next, depth + 1)) return true
   return false
 }
 /** What other mail servers look up before they trust a sender. Null when nobody answers, like without internet. */
-async function readDns(domain: string, provider: EmailProvider = 'google'): Promise<DnsHealth | null> {
+async function readDns(domain: string, provider: EmailProvider): Promise<DnsHealth | null> {
   if (provider === 'google' && /^(gmail|googlemail)\.com$/.test(domain)) return { checkedAt: Date.now(), spf: true, dkim: true, dmarc: true, mx: true }
   const has = async (name: string, pattern: RegExp) => (await dns.txt(name).catch(orNone)).some(r => pattern.test(r))
   try {
-    let spf: boolean
-    let dkim: boolean
-    if (provider === 'resend') {
-      const [spfSend, spfRoot, dkimResend] = await Promise.all([
-        allowsSpf(`send.${domain}`, /\bamazonses\.com\b|\bresend\.com\b/i),
-        allowsSpf(domain, /\bamazonses\.com\b|\bresend\.com\b/i),
-        has(`resend._domainkey.${domain}`, /\bp=[\w+/]/),
-      ])
-      spf = spfSend || spfRoot
-      dkim = dkimResend
-    } else if (provider === 'smtp') {
-      const selectors = ['default', 'dkim', 'mail', 'selector1', 'fm1', 'protonmail', 'zmail', 'google']
-      const [hasSpf, dkimChecks] = await Promise.all([
-        has(domain, /^v=spf1\b/i),
-        Promise.all(selectors.map(s => has(`${s}._domainkey.${domain}`, /\bp=[\w+/]/))),
-      ])
-      spf = hasSpf
-      dkim = dkimChecks.some(Boolean)
-    } else {
-      ;[spf, dkim] = await Promise.all([allowsSpf(domain, /\b_spf\.google\.com\b/i), has(`google._domainkey.${domain}`, /\bp=[\w+/]/)])
+    const signed = async (...selectors: string[]) => (await Promise.all(selectors.map(s => has(`${s}._domainkey.${domain}`, /\bp=[\w+/]/)))).some(found => found)
+    const looks: Record<EmailProvider, () => [Promise<boolean>, Promise<boolean | null>]> = {
+      google: () => [allows(/\b_spf\.google\.com\b/i, domain), signed('google')],
+      resend: () => [allows(/\bamazonses\.com\b/i, `send.${domain}`), signed('resend')],
+      smtp: () => [has(domain, /^v=spf1\b/i), signed('default', 'dkim', 'mail', 'selector1', 'fm1', 'protonmail', 'zmail').then(found => found || null)],
     }
-    const [dmarc, mx] = await Promise.all([has(`_dmarc.${domain}`, /^v=DMARC1\b/i), dns.mx(domain).catch(orNone)])
+    const [spf, dkim, dmarc, mx] = await Promise.all([...looks[provider](), has(`_dmarc.${domain}`, /^v=DMARC1\b/i), dns.mx(domain).catch(orNone)])
     return { checkedAt: Date.now(), spf, dkim, dmarc, mx: mx.length > 0 }
   } catch { return null }
 }
@@ -519,13 +297,16 @@ export async function lookUp(id: string): Promise<void> {
   changed('mailboxes')
 }
 export async function checkMailbox(id: string): Promise<MailboxView> {
-  const row = db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()
-  if (!row) throw notFound('Mailbox')
-  await Promise.all([lookUp(id), checkAnyMailbox(row)])
+  await Promise.all([lookUp(id), checkMailServer(getMailbox(id))])
   return getMailbox(id)
 }
 
 export function startMailboxes() {
   sweepUnsent()
-  void every(3_600_000, 'mailbox health', async () => { for (const m of listMailboxes()) if ((m.dns?.checkedAt ?? 0) < Date.now() - DAY) await lookUp(m.id) }, { quiet: true })()
+  void every(3_600_000, 'mailbox health', async () => {
+    for (const m of listMailboxes()) {
+      if ((m.dns?.checkedAt ?? 0) < Date.now() - DAY) await lookUp(m.id)
+      if (m.provider !== 'google' && m.problem && m.fix !== 'credentials') await checkMailServer(m)
+    }
+  }, { quiet: true })()
 }

@@ -77,7 +77,7 @@ app.onError((err, c) => {
 const api = new Hono()
 /** The CRM is somewhere else, or on its way (host/work.ts). What is here is old by then, so nothing is shown and nothing changed, only how the move goes. */
 api.use('*', async (c, next) => {
-  if (/^\/api\/(health|host|in|leads\/app)(\/|$)/.test(c.req.path) || (c.req.path === '/api/me' && c.req.method === 'GET') || c.req.path === '/api/me/prove') return next()
+  if (/^\/api\/(health|host|in(?!\/email\/)|leads\/app)(\/|$)/.test(c.req.path) || (c.req.path === '/api/me' && c.req.method === 'GET') || c.req.path === '/api/me/prove') return next()
   if (duty.closing || duty.asleep()) return c.json({ error: process.env.CRM_HOST ? 'Your CRM is stopped right now' : 'Your CRM is not on this computer right now', code: 'away' }, 503)
   if (c.req.method === 'GET') return next()
   // One that has begun is brought to its end first (start.ts).

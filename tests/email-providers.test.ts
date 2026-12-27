@@ -1,693 +1,323 @@
 import { createHmac } from 'node:crypto'
-import net from 'node:net'
+import dnsModule from 'node:dns'
 import { eq } from 'drizzle-orm'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MailboxView } from '../shared/campaigns.ts'
-import { parseMime } from '../shared/mime.ts'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ConnectionCard } from '../shared/connections.ts'
 import { app } from '../server/app.ts'
-import { contacts, db, emailEvents, emailSends, mailboxes, messages, settings } from '../server/db/index.ts'
+import { db, emailSends, mailboxes, messages, settings } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
-import { eventsSettled, onEvent, runAs, type CrmEvent } from '../server/lib/bus.ts'
-import { setAccount } from '../server/lib/settings.ts'
+import { eventsSettled, onEvent, runAs } from '../server/lib/bus.ts'
+import { removeSetting, setAccount, setSetting } from '../server/lib/settings.ts'
 import { stopAll } from '../server/lib/ticker.ts'
+import { header, people, pieces } from '../server/providers/mail-kind.ts'
+import { mailboxState, noteTrouble, patchMailbox } from '../server/providers/mailbox-keys.ts'
+import { parseMime, type MimePart } from '../server/providers/mime.ts'
 import { resendUrls } from '../server/providers/resend.ts'
-import { pollImapMailbox } from '../server/providers/smtp-imap.ts'
-import { pollImap, SMTP_SUPPORTED, useFakeSmtpImap, verifyImap, type ImapFetched, type SmtpSendInput } from '../server/providers/smtp-imap-transport.ts'
-import { createContact, findContact } from '../server/services/contacts.ts'
-import { ensureConversation, getConversation, listMessages } from '../server/services/conversations.ts'
+import { readMailbox } from '../server/providers/smtp-imap.ts'
+import { createContact, findByAddress, findContact } from '../server/services/contacts.ts'
+import { listMessages } from '../server/services/conversations.ts'
 import { dns, listMailboxes } from '../server/services/mailboxes.ts'
-import { sendMessage } from '../server/services/messages.ts'
+import { retryMessage, sendMessage } from '../server/services/messages.ts'
 import { neverEmail } from '../server/services/never-email.ts'
 import { onAnswer } from '../server/workflows/answers.ts'
+import { bounceText, emailText, FakeMailServer } from './mail-fake.ts'
 
-const FAKE_RESEND_KEY = 're_test_fake_example_key_1234567890'
-const FAKE_RESEND_KEY_2 = 're_test_fake_example_key_rotated_99'
-const FAKE_SMTP_PASS = 'smtp_fake_password_test_123'
-const FAKE_IMAP_PASS = 'imap_fake_password_test_456'
-
-const events: CrmEvent[] = []
-let seq = 0
-const person = (email = `lead${++seq}@client.test`) => createContact({ name: `Lead ${seq}`, email, type: 'cold' })
+const KEY = 're_example_key_1234567890', NEW_KEY = 're_example_key_0987654321', SIGNING = `whsec_${Buffer.from('example-signing-secret-32-bytes!').toString('base64')}`, AT = 'https://crm.example.com'
+const server = new FakeMailServer()
+let n = 0
+const person = (email = `lead${++n}@client.test`) => createContact({ name: `Lead ${n}`, email, type: 'cold' })
 const mailOf = (contactId: string) => listMessages({ contactId, limit: 200 })
+const row = (id: string) => db.select().from(messages).where(eq(messages.id, id)).get()!
 const sendOf = (id: string) => db.select().from(emailSends).where(eq(emailSends.messageId, id)).get()!
-const campaign = (contactId: string, mailboxId: string, extra: object = {}) =>
-  runAs({ actor: 'campaign', depth: 0 }, () =>
-    sendMessage({
-      contactId,
-      channel: 'email',
-      mailboxId,
-      subject: 'Quick note',
-      body: 'Hello there',
-      origin: { workflowId: 'wf-test', stepId: 'step-1', variantId: 'var-1', paced: true },
-      ...extra,
-    }),
-  )
+const box = (id: string) => listMailboxes().find(m => m.id === id)!
+const write = (contactId: string, mailboxId: string, extra: object = {}) => sendMessage({ contactId, channel: 'email', mailboxId, subject: 'Hello', body: 'Hello there', ...extra })
+const campaign = (contactId: string, mailboxId: string, extra: object = {}) => runAs({ actor: 'campaign', depth: 0 }, () => write(contactId, mailboxId, { origin: { workflowId: 'wf-test', stepId: 'step-1', variantId: 'var-1', paced: true }, ...extra }))
+const req = async (method: string, path: string, body?: unknown) => { const res = await app.request(`http://localhost:4747/api${path}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }, { door: 'home' }), text = await res.text(); return { status: res.status, text, body: JSON.parse(text) } }
+const card = async (key: 'resend' | 'smtp') => ((await req('GET', '/connections/cards')).body as ConnectionCard[]).find(c => c.key === key)!
 
-const req = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
-  app.request(
-    `http://localhost:4747/api${path}`,
-    {
-      method,
-      headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json', ...headers },
-      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
-    },
-    { door: 'home' },
-  )
+const online = async <T>(job: () => T | Promise<T>) => { setSetting('team_address', AT); try { return await job() } finally { removeSetting('team_address') } }
 
-const json = async <T = any>(method: string, path: string, body?: unknown): Promise<T> => (await req(method, path, body)).json() as Promise<T>
+type Answer = [status: number, body: unknown]
+let resend: (path: string, body: any, headers: Headers) => Answer = () => [404, {}]
+const DOMAINS = { data: [{ id: 'd1', name: 'sales.example.com', status: 'verified' }] }
+const said: string[] = []
 
-const postWebhook = (mailboxId: string, body: string | object, headers: Record<string, string> = {}) => {
-  const raw = typeof body === 'string' ? body : JSON.stringify(body)
-  return app.request(
-    `http://localhost:4747/api/in/email/${mailboxId}`,
-    {
-      method: 'POST',
-      headers: {
-        host: 'localhost:4747',
-        'content-type': typeof body === 'string' ? 'message/rfc822' : 'application/json',
-        ...headers,
-      },
-      body: raw,
-    },
-    { door: 'home' },
-  )
-}
-
-function signSvix(rawBody: string, secret: string, opts: { id?: string; timestamp?: number } = {}) {
-  const id = opts.id ?? `msg_${crypto.randomUUID()}`
-  const ts = String(opts.timestamp ?? Math.floor(Date.now() / 1000))
-  const keyBytes = secret.startsWith('whsec_') ? Buffer.from(secret.slice(6), 'base64') : Buffer.from(secret, 'utf8')
-  const sig = createHmac('sha256', keyBytes).update(`${id}.${ts}.${rawBody}`).digest('base64')
-  return { 'svix-id': id, 'svix-timestamp': ts, 'svix-signature': `v1,${sig}` }
-}
-
-const origFetch = globalThis.fetch
-const origDnsTxt = dns.txt
-const origDnsMx = dns.mx
-
-type FetchHandler = (url: string, init?: RequestInit) => Response | Promise<Response>
-let resendHandler: FetchHandler = () => new Response(JSON.stringify({ data: [] }), { status: 200 })
-
-beforeAll(() => {
+beforeAll(async () => {
   seed()
-  setAccount({ timezone: 'America/Los_Angeles', ownerName: 'Robin Test', emailSignature: 'Robin\nExample Co' })
-  onEvent(e => { events.push(e) })
+  setAccount({ timezone: 'America/Los_Angeles', ownerName: 'Robin Test', ownerEmail: 'robin@example.com' })
   onEvent(onAnswer)
   stopAll()
-
-  const records: Record<string, string[]> = {
-    'sales.example.com': ['v=spf1 include:amazonses.com ~all'],
-    'resend._domainkey.sales.example.com': ['v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOC'],
-    '_dmarc.sales.example.com': ['v=DMARC1; p=quarantine'],
-    'mail.example.com': ['v=spf1 include:fastmail.com ~all'],
-    'fm1._domainkey.mail.example.com': ['v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOC'],
-    '_dmarc.mail.example.com': ['v=DMARC1; p=none'],
-  }
-  const notFoundDns = () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) }
-  dns.txt = async name => records[name] ?? notFoundDns()
-  dns.mx = async name => (name.endsWith('.example.com') ? [{ exchange: 'mx.example.com', priority: 10 }] : notFoundDns())
-
+  dns.txt = async name => ({ 'send.sales.example.com': ['v=spf1 include:amazonses.com ~all'], 'resend._domainkey.sales.example.com': ['p=MIGf'], '_dmarc.sales.example.com': ['v=DMARC1; p=none'], 'mail.example.com': ['v=spf1 mx ~all'] })[name] ?? []
+  dns.mx = async () => [{ exchange: 'mx.example.com', priority: 10 }]
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    if (url.startsWith(resendUrls.api)) return resendHandler(url, init)
-    throw new Error(`Unexpected live fetch in tests: ${url}`)
+    const url = String(input)
+    if (!url.startsWith(resendUrls.api)) throw new Error(`No test may reach ${url}`)
+    const [status, body] = resend(url.slice(resendUrls.api.length), init?.body && JSON.parse(String(init.body)), new Headers(init?.headers))
+    return typeof body === 'string' ? new Response(body, { status }) : Response.json(body, { status })
+  })
+  for (const way of ['log', 'warn', 'error'] as const) vi.spyOn(console, way).mockImplementation((...all) => { said.push(all.map(a => (a instanceof Error ? a.stack : JSON.stringify(a))).join(' ')) })
+  await server.start()
+})
+afterAll(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); await server.stop() })
+beforeEach(async () => { await eventsSettled(); Object.assign(server, { smtpSays: null, imapSays: null, echo: false, startTls: true }) })
+
+describe('reading a raw email', () => {
+  const texts = (p: MimePart) => (pieces(p) as MimePart[]).map(x => [x.mimeType, x.filename, x.bytes.toString()])
+  it('takes names, parts, files and other alphabets the way they were meant', () => {
+    const email = parseMime(Buffer.from([
+      'From: =?UTF-8?B?TWF5YSBDaGVu?= <maya@client.test>', 'To: "Kim, Sam" <sam@mail.example.com>', 'Subject: =?iso-8859-1?Q?Caf=E9?=', '\tand more', 'Content-Type: multipart/mixed; boundary="a.b+c"', '', 'Not shown', '--a.b+c',
+      'Content-Type: multipart/alternative; boundary=inner', '', '--inner', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable', '', 'Caf=C3=A9 is =', 'open', '--inner', 'Content-Type: text/html', 'Content-Transfer-Encoding: base64', '', Buffer.from('<p>Hi</p>').toString('base64'), '--inner--', '--a.b+c',
+      "Content-Type: application/pdf; name*=UTF-8''Pr%C3%A4sentation.pdf", 'Content-Disposition: attachment', 'Content-Transfer-Encoding: base64', '', Buffer.from('PDF').toString('base64'), '--a.b+c--', 'After the end'].join('\r\n')))
+    expect(people(email, 'From')).toEqual([{ name: 'Maya Chen', address: 'maya@client.test' }])
+    expect(people(email, 'To')).toEqual([{ name: 'Kim, Sam', address: 'sam@mail.example.com' }])
+    expect(header(email, 'Subject')).toBe('Café and more')
+    expect(texts(email)).toEqual([['text/plain', undefined, 'Café is open'], ['text/html', undefined, '<p>Hi</p>'], ['application/pdf', 'Präsentation.pdf', 'PDF']])
+  })
+  it('survives what is cut off or not an email at all', () => {
+    expect(texts(parseMime(Buffer.from('')))).toEqual([['text/plain', undefined, '']])
+    expect(texts(parseMime('Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n\r\nOnly half'))).toEqual([['text/plain', undefined, 'Only half']])
+    expect(texts(parseMime('Content-Type: multipart/mixed; boundary=x\r\n\r\nno parts'))).toEqual([['text/plain', undefined, 'no parts']])
   })
 })
 
-afterAll(() => {
-  useFakeSmtpImap(null)
-  vi.stubGlobal('fetch', origFetch)
-  dns.txt = origDnsTxt
-  dns.mx = origDnsMx
-})
+describe('any mail server', () => {
+  let id = ''
+  const smtp = () => ({ host: '127.0.0.1', port: server.ports.smtp, secure: false, user: server.user }), imap = () => ({ ...smtp(), port: server.ports.imap, mailbox: 'INBOX' })
+  const login = (more: object = {}) => ({ provider: 'smtp', email: server.user, name: 'Sam Kim', smtp: smtp(), smtpPass: server.password, imap: imap(), ...more })
+  const read = async () => { await readMailbox(id); await eventsSettled() }
 
-beforeEach(async () => {
-  await eventsSettled()
-  events.length = 0
-  useFakeSmtpImap(null)
-})
-
-afterEach(async () => {
-  await eventsSettled()
-  useFakeSmtpImap(null)
-})
-
-describe('shared MIME parser', () => {
-  it('parses RFC 2047 headers, multipart text/html, QP/base64 bodies, attachments and DSN reports', () => {
-    const htmlBase64 = Buffer.from('<p>Hello <b>world</b></p><img src="cid:logo1">', 'utf8').toString('base64')
-    const attachBase64 = Buffer.from('PDF-CONTENT', 'utf8').toString('base64')
-    const raw = [
-      'From: =?UTF-8?B?TWF5YSBDaGVu?= <maya@client.test>',
-      'To: Alex <alex@sales.example.com>',
-      'Cc: Sam <sam@client.test>',
-      'Subject: =?UTF-8?Q?Re:_Caf=C3=A9_quote?=',
-      'Message-ID: <reply-1@client.test>',
-      'In-Reply-To: <orig-1@sales.example.com>',
-      'References: <root-1@sales.example.com> <orig-1@sales.example.com>',
-      'Date: Mon, 01 Dec 2025 10:00:00 +0000',
-      'Content-Type: multipart/mixed; boundary="mix"',
-      '',
-      '--mix',
-      'Content-Type: multipart/alternative; boundary="alt"',
-      '',
-      '--alt',
-      'Content-Type: text/plain; charset=utf-8',
-      'Content-Transfer-Encoding: quoted-printable',
-      '',
-      'Hi Alex,=0D=0AThanks for the caf=C3=A9 quote!',
-      '--alt',
-      'Content-Type: text/html; charset=utf-8',
-      'Content-Transfer-Encoding: base64',
-      '',
-      htmlBase64,
-      '--alt--',
-      '--mix',
-      'Content-Type: application/pdf; name="quote.pdf"',
-      'Content-Disposition: attachment; filename="quote.pdf"',
-      'Content-Transfer-Encoding: base64',
-      '',
-      attachBase64,
-      '--mix--',
-    ].join('\r\n')
-
-    const parsed = parseMime(raw)
-    expect(parsed.from).toEqual([{ name: 'Maya Chen', address: 'maya@client.test' }])
-    expect(parsed.to).toEqual([{ name: 'Alex', address: 'alex@sales.example.com' }])
-    expect(parsed.cc).toEqual([{ name: 'Sam', address: 'sam@client.test' }])
-    expect(parsed.subject).toBe('Re: Café quote')
-    expect(parsed.messageId).toBe('<reply-1@client.test>')
-    expect(parsed.inReplyTo).toBe('<orig-1@sales.example.com>')
-    expect(parsed.references).toEqual(['<orig-1@sales.example.com>', '<root-1@sales.example.com>'])
-    expect(parsed.text).toContain('Thanks for the café quote!')
-    expect(parsed.html).toContain('<p>Hello <b>world</b></p>')
-    expect(parsed.attachments).toHaveLength(1)
-    expect(parsed.attachments[0]).toMatchObject({ filename: 'quote.pdf', contentType: 'application/pdf' })
-    expect(Buffer.from(parsed.attachments[0].data).toString('utf8')).toBe('PDF-CONTENT')
+  it('says what is wrong with a login and saves nothing of it', async () => {
+    const wrong = await req('POST', '/mailboxes/connect', login({ smtpPass: 'not-the-password' }))
+    expect(wrong).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^Sending does not work yet\. 127\.0\.0\.1 did not accept the username or password/) } })
+    server.imapSays = c => (/^LOGIN/.test(c) ? 'NO [AUTHENTICATIONFAILED] No' : undefined)
+    expect((await req('POST', '/mailboxes/connect', login())).body.error).toMatch(/^Sending works, but reading does not yet\. 127\.0\.0\.1 did not accept/)
+    server.imapSays = null
+    expect((await req('POST', '/mailboxes/connect', login({ imap: { ...imap(), mailbox: 'Nowhere' } }))).body.error).toContain('no folder called "Nowhere"')
+    expect((await req('POST', '/mailboxes/connect', login({ smtp: { ...smtp(), port: 1 } }))).body.error).toMatch(/Could not reach 127\.0\.0\.1 on port 1\. Is Proton Mail Bridge open/)
+    expect((await req('POST', '/mailboxes/connect', login({ smtp: { ...smtp(), host: 'https://smtp.example.com' } }))).body.error).toContain('only the name of the server')
+    expect(listMailboxes()).toEqual([])
+  })
+  it('never sends a password without encryption, except on this computer', async () => {
+    const lookup = vi.spyOn(dnsModule, 'lookup').mockImplementation(((_: string, options: any, done: any) => (options.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4))) as any)
+    server.startTls = false
+    server.heard = []
+    const { verifyImap, verifySmtp } = await import('../server/providers/smtp-imap-transport.ts')
+    await expect(verifyImap({ ...imap(), host: 'mail.example.com' }, server.password)).rejects.toMatchObject({ code: 'ETLS' })
+    await expect(verifySmtp({ ...smtp(), host: '::ffff:127.0.0.1' }, server.password)).rejects.toMatchObject({ code: 'ETLS' })
+    server.startTls = true
+    await expect(verifyImap({ ...imap(), host: 'mail.example.com' }, server.password)).rejects.toThrow(/self.signed|certificate/i)
+    await expect(verifySmtp({ ...smtp(), host: '::ffff:127.0.0.1' }, server.password)).rejects.toThrow(/self.signed|certificate/i)
+    expect(server.heard.filter(c => /LOGIN|AUTH/i.test(c))).toEqual([])
+    lookup.mockRestore()
+  })
+  it('connects, also with a certificate made on this computer, as Proton Mail Bridge has one', async () => {
+    server.arrive(emailText({ from: 'old@client.test', body: 'From before' }))
+    const res = await req('POST', '/mailboxes/connect', login())
+    expect(res).toMatchObject({ status: 200, body: { provider: 'smtp', connected: true, problem: null, newContactsFromMail: false, asksWhose: true, readsMail: true, main: true } })
+    id = res.body.id
+    await read()
+    expect(findByAddress({ email: 'old@client.test' })).toBeNull()
+    expect(server.heard.some(c => c.startsWith('SELECT'))).toBe(false)
+    expect(await card('smtp')).toMatchObject({ state: 'on', detail: server.user, problem: null })
+    expect((await req('GET', '/setup')).body.connected).toMatchObject({ smtp: true, resend: false, google: false })
+    expect((await req('GET', '/connections')).body.google).toMatchObject({ connected: true, email: server.user, calendar: false })
+  })
+  it('sends one, and the reply stands in the same conversation', async () => {
+    const maya = person('maya@client.test'), out = await write(maya.id, id, { cc: 'kim@client.test', bcc: 'hidden@client.test' })
+    expect(out).toMatchObject({ status: 'sent', provider: 'smtp', fromAddress: server.user })
+    const [mail] = server.sent.splice(0)
+    expect(mail).toMatchObject({ from: server.user, to: ['maya@client.test', 'kim@client.test', 'hidden@client.test'] })
+    expect(mail.raw).toContain('From: Sam Kim <sam@mail.example.com>')
+    expect(mail.raw).toContain(`Message-ID: ${out.rfcMessageId}`)
+    expect(mail.raw).not.toMatch(/hidden@client\.test|^bcc/im)
+    server.arrive(emailText({ from: 'Maya <maya@client.test>', body: 'Tuesday works.\n\nOn Mon, Sam Kim wrote:\n> Hello there', headers: { 'In-Reply-To': out.rfcMessageId! } }))
+    await read()
+    expect(mailOf(maya.id).map(m => [m.direction, m.body, m.threadId])).toEqual([['out', 'Hello there', out.threadId], ['in', 'Tuesday works.', out.threadId]])
+    const again = await write(maya.id, id, { subject: 'Re: Hello', threadId: out.threadId })
+    expect(server.sent.pop()!.raw).toMatch(new RegExp(`In-Reply-To: ${mailOf(maya.id)[1].rfcMessageId}`))
+    expect(again.threadId).toBe(out.threadId)
+  })
+  it('only brings in people who are here, until somebody chooses otherwise', async () => {
+    server.arrive(emailText({ from: 'Nora Neu <nora@stranger.test>', subject: 'A question' }))
+    await read()
+    expect(findByAddress({ email: 'nora@stranger.test' })).toBeNull()
+    expect((await req('PATCH', `/mailboxes/${id}`, { newContactsFromMail: true })).body).toMatchObject({ newContactsFromMail: true, asksWhose: false })
+    await read()
+    expect(findByAddress({ email: 'nora@stranger.test' })).toMatchObject({ name: 'Nora Neu' })
+    expect(findByAddress({ email: 'old@client.test' })).toBeNull()
+    server.arrive(emailText({ from: 'Omar Reyes <omar@stranger.test>', subject: 'A question', body: 'How much is it?' }))
+    server.arrive(emailText({ from: 'News <newsletter@shop.test>', subject: 'Sale', headers: { 'List-Unsubscribe': '<https://shop.test>' } }))
+    await read()
+    expect(findByAddress({ email: 'omar@stranger.test' })).toMatchObject({ name: 'Omar Reyes', type: 'other' })
+    expect(findByAddress({ email: 'newsletter@shop.test' })).toBeNull()
+    await req('PATCH', `/mailboxes/${id}`, { newContactsFromMail: false })
+  })
+  it('notes a bounce, and a stop reply ends the emails', async () => {
+    const gone = person('gone@client.test'), out = await campaign(gone.id, id)
+    server.arrive(bounceText('gone@client.test', out.rfcMessageId!))
+    const stops = person('stop@client.test'), wrote = await campaign(stops.id, id)
+    server.arrive(emailText({ from: 'stop@client.test', body: 'Please stop', headers: { 'In-Reply-To': wrote.rfcMessageId! } }))
+    await read()
+    expect(row(out.id)).toMatchObject({ status: 'failed', error: 'This email bounced. That email address does not exist.' })
+    expect(sendOf(out.id).bouncedAt).toBeGreaterThan(0)
+    expect(neverEmail(gone.id, 'gone@client.test')).toBe('bounced')
+    expect(sendOf(wrote.id).unsubscribedAt).toBeGreaterThan(0)
+    expect(findContact(stops.id)!.dnd.email).toBe(true)
+    await expect(write(stops.id, id, { origin: { workflowId: 'wf-test', stepId: 'step-2', variantId: 'v', paced: true } })).rejects.toThrow()
+    server.sent = []
+  })
+  it('takes no email twice, and one it cannot read does not hold up the others', async () => {
+    const maya = findByAddress({ email: 'maya@client.test' })!, before = mailOf(maya.id).length
+    patchMailbox(id, { lastUid: undefined })
+    server.uidValidity++
+    server.arrive('\0\0\0')
+    server.arrive(emailText({ from: 'maya@client.test', body: 'One more thing' }))
+    await read()
+    expect(mailOf(maya.id)).toHaveLength(before + 1)
+    expect(mailOf(maya.id).filter(m => m.body === 'One more thing')).toHaveLength(1)
+    expect(mailboxState(id)).toMatchObject({ uidValidity: server.uidValidity, lastUid: server.nextUid - 1 })
+  })
+  it('shows a login that stopped working in the bar, with the button that solves it', async () => {
+    server.password = 'another-app-password'
+    server.echo = true
+    await expect(readMailbox(id)).rejects.toThrow('did not accept the username or password')
+    expect(box(id)).toMatchObject({ connected: true, fix: 'credentials' })
+    expect((await card('smtp')).problem).toMatchObject({ text: expect.stringMatching(/^sam@mail\.example\.com does not work right now\. 127\.0\.0\.1 did not accept/), fix: { label: 'Update the login', mailbox: id }, quiet: false })
+    const maya = findByAddress({ email: 'maya@client.test' })!, out = await write(maya.id, id)
+    expect(out).toMatchObject({ status: 'failed', error: expect.stringContaining('did not accept'), rfcMessageId: null })
+    expect((await req('PATCH', `/mailboxes/${id}/credentials`, { smtp: { ...smtp(), host: 'localhost' } })).body.error).toContain('Type the password again')
+    expect((await req('PATCH', `/mailboxes/${id}/credentials`, {})).status).toBe(400)
+    expect(await req('PATCH', `/mailboxes/${id}/credentials`, { smtpPass: server.password })).toMatchObject({ status: 200, body: { problem: null, fix: null } })
+    expect((await card('smtp')).problem).toBeNull()
+    expect((await retryMessage(out.id)).status).toBe('sent')
+  })
+  it('says nothing in the bar about what passes by itself, until it lasts', async () => {
+    server.imapSays = c => (/^EXAMINE/.test(c) ? 'NO [UNAVAILABLE] Try again later' : undefined)
+    await expect(readMailbox(id)).rejects.toThrow('is busy right now')
+    expect((await card('smtp')).problem).toMatchObject({ quiet: true })
+    patchMailbox(id, { trouble: { ...mailboxState(id).trouble!, since: Date.now() - 2 * 3_600_000 } })
+    expect((await card('smtp')).problem).toMatchObject({ quiet: false, fix: { label: 'Check the connection', mailbox: id } })
+    server.imapSays = null
+    await read()
+    expect((await card('smtp')).problem).toBeNull()
+  })
+  it('tells apart what is about the address, the mailbox and the moment', async () => {
+    const to = async (command: RegExp, answer: string) => { server.smtpSays = c => (command.test(c) ? answer : undefined); return (await write(person().id, id)).error }
+    expect(await to(/^RCPT/, '550 5.1.1 No such user\r\n')).toContain('did not accept one of the email addresses')
+    expect(await to(/^MAIL/, '421 4.7.0 Slow down\r\n')).toContain('too many emails')
+    expect(await to(/^RCPT/, '450 4.2.0 Greylisted\r\n')).toContain('said no')
+    expect(await to(/^END/, '554 5.7.1 Looks like spam\r\n')).toContain('Looks like spam')
+    expect(box(id).problem).toBeNull()
+  })
+  it('keeps passwords out of answers, the log and what goes to Supabase', async () => {
+    const all = JSON.stringify([db.select().from(mailboxes).all(), db.select().from(settings).all(), (await req('GET', '/mailboxes')).text, (await req('GET', '/connections/cards')).text, (await req('GET', '/connections')).text, db.select().from(messages).all(), said])
+    for (const password of ['example-app-password', 'another-app-password', 'not-the-password']) for (const form of [password, Buffer.from(password).toString('base64'), Buffer.from(`\0${server.user}\0${password}`).toString('base64')]) expect(all).not.toContain(form)
+    expect(JSON.stringify(box(id).config)).not.toMatch(/pass/i)
+  })
+  it('forgets the login when it is disconnected, and can take its mail along', async () => {
+    expect((await req('GET', `/mailboxes/${id}/mail`)).body.count).toBeGreaterThan(2)
+    expect((await req('DELETE', `/mailboxes/${id}?deleteMail=true`)).status).toBe(200)
+    expect(db.select().from(settings).all().filter(s => s.key.includes(id))).toEqual([])
+    expect(db.select().from(messages).where(eq(messages.mailboxId, id)).all().every(m => m.source !== 'contact')).toBe(true)
+    expect(await card('smtp')).toMatchObject({ state: 'off' })
   })
 })
 
-describe('Resend provider & Cloudflare Email Routing inbound webhook', () => {
-  let resendBoxId = ''
-  let webhookSecret = ''
-  const sentRequests: { url: string; headers: Headers; body: any }[] = []
+describe('Resend', () => {
+  let id = ''
+  const hook = async (body: string | object, headers: Record<string, string> = {}, to = id) => { const res = await online(() => app.request(`${AT}/api/in/email/${to}`, { method: 'POST', headers: { host: 'crm.example.com', 'content-type': typeof body === 'string' ? 'message/rfc822' : 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) }, { door: 'team' })); return { status: res.status, text: await res.text() } }
+  const signed = (body: object, at = Date.now(), secret = SIGNING) => { const ts = String(Math.floor(at / 1000)), key = Buffer.from(secret.slice(6), 'base64'); return hook(body, { 'svix-id': 'msg_1', 'svix-timestamp': ts, 'svix-signature': `v1,${createHmac('sha256', key).update(`msg_1.${ts}.${JSON.stringify(body)}`).digest('base64')}` }) }
+  const event = async (type: string, data: object) => { const res = await signed({ type, created_at: new Date().toISOString(), data }); await eventsSettled(); expect(res.status, res.text).toBe(200); return JSON.parse(res.text).status }
+  const taking = () => { const sent: any[] = []; resend = (path, body, headers) => { if (path !== '/emails') return [200, DOMAINS]; sent.push({ ...body, key: headers.get('authorization'), once: headers.get('idempotency-key') }); return [200, { id: `re_${++n}` }] }; return sent }
 
-  it('connects a Resend mailbox without Google OAuth configured, encrypts secrets, and exposes provider status', async () => {
-    expect(SMTP_SUPPORTED).toBe(true)
-    expect(await json('GET', '/google/status')).toMatchObject({ connected: false, app: { ready: false } })
-    expect(await json('GET', '/mailboxes/providers')).toMatchObject({ smtpSupported: true, webhookBaseUrl: expect.any(String) })
-
-    const badKey = await req('POST', '/mailboxes/connect', {
-      provider: 'resend',
-      email: 'alex@sales.example.com',
-      apiKey: 'not-a-resend-key',
-    })
-    expect(badKey.status).toBe(400)
-
-    resendHandler = () => new Response(JSON.stringify({ name: 'validation_error', message: 'API key is invalid' }), { status: 401 })
-    const rejected = await req('POST', '/mailboxes/connect', {
-      provider: 'resend',
-      email: 'alex@sales.example.com',
-      apiKey: FAKE_RESEND_KEY,
-    })
-    expect(rejected.status).toBe(400)
-    expect((await rejected.json()).error).toMatch(/Resend did not accept that API key/)
-
-    resendHandler = (url) => {
-      if (url.endsWith('/domains')) {
-        return new Response(JSON.stringify({ data: [{ id: 'dom_1', name: 'sales.example.com', status: 'verified' }] }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }
-
-    const res = await req('POST', '/mailboxes/connect', {
-      provider: 'resend',
-      email: 'alex@sales.example.com',
-      name: 'Alex Sales',
-      apiKey: FAKE_RESEND_KEY,
-      inbound: 'webhook',
-      inboundMode: 'cloudflare',
-    })
-    expect(res.status).toBe(200)
-    const connected = await res.json() as { mailbox: MailboxView; webhookSecret?: string }
-    expect(connected.mailbox).toMatchObject({
-      email: 'alex@sales.example.com',
-      name: 'Alex Sales',
-      provider: 'resend',
-      inbound: 'webhook',
-      connected: true,
-      hasWebhookSecret: true,
-      webhookUrl: expect.stringContaining(`/api/in/email/${connected.mailbox.id}`),
-    })
-    expect(connected.webhookSecret).toBeTruthy()
-    resendBoxId = connected.mailbox.id
-    webhookSecret = connected.webhookSecret!
-
-    const rawSettings = JSON.stringify(db.select().from(settings).all())
-    expect(rawSettings).not.toContain(FAKE_RESEND_KEY)
-    expect(rawSettings).not.toContain(webhookSecret)
-    expect(JSON.stringify(await json('GET', '/mailboxes'))).not.toContain(FAKE_RESEND_KEY)
-    expect(JSON.stringify(await json('GET', '/mailboxes'))).not.toContain(webhookSecret)
-
-    const conns = await json('GET', '/connections')
-    expect(conns.email).toMatchObject({ connected: true, address: 'alex@sales.example.com', provider: 'resend', smtpSupported: true })
-    expect(conns.google).toMatchObject({ connected: true, email: 'alex@sales.example.com', calendar: false })
-
-    expect(await json('PATCH', `/mailboxes/${resendBoxId}`, { dailyLimit: 2000, rampUp: false })).toMatchObject({ dailyLimit: 2000, limitToday: 2000 })
-    expect((await req('PATCH', `/mailboxes/${resendBoxId}`, { dailyLimit: 10_001 })).status).toBe(400)
-
-    const checked = await json<MailboxView>('POST', `/mailboxes/${resendBoxId}/check`)
-    expect(checked).toMatchObject({ health: 'good', dns: { spf: true, dkim: true, dmarc: true, mx: true } })
+  it('says what is wrong with a key', async () => {
+    const connect = (apiKey = KEY) => req('POST', '/mailboxes/connect', { provider: 'resend', email: 'alex@sales.example.com', apiKey })
+    expect((await connect('hello')).body.error).toContain('starts with re_')
+    resend = () => [400, { name: 'validation_error', message: 'API key is invalid' }]
+    expect(await connect()).toMatchObject({ status: 400, body: { error: expect.stringMatching(/did not accept this API key/) } })
+    expect(listMailboxes()).toEqual([])
+    resend = () => [401, { name: 'restricted_api_key', message: 'This API key is restricted to only send emails.' }]
+    expect(await connect()).toMatchObject({ status: 200, body: { connected: true, readsMail: false, answersLost: true, webhookUrl: null } })
+    id = listMailboxes()[0].id
+    expect(await online(() => box(id).webhookUrl)).toBe(`${AT}/api/in/email/${id}`)
+    expect((await req('PATCH', `/mailboxes/${id}/credentials`, { webhookSecret: SIGNING })).body.error).toContain('Full access')
+    resend = () => [200, { data: [{ name: 'sales.example.com', status: 'pending' }] }]
+    await req('POST', `/mailboxes/${id}/check`)
+    expect((await card('resend')).problem).toMatchObject({ text: expect.stringContaining('not verified'), fix: { label: 'Open Resend', url: 'https://resend.com/domains' }, quiet: false })
+    resend = () => [200, DOMAINS]
+    expect(await req('PATCH', `/mailboxes/${id}/credentials`, { webhookSecret: SIGNING })).toMatchObject({ status: 200, body: { readsMail: true, problem: null, answersLost: false } })
   })
-
-  it('accepts a sending-only (restricted) Resend API key', async () => {
-    resendHandler = () => new Response(JSON.stringify({ name: 'restricted_api_key', message: 'This API key is restricted to only send emails' }), { status: 401 })
-    const res = await req('POST', '/mailboxes/connect', {
-      provider: 'resend',
-      email: 'restricted@sales.example.com',
-      apiKey: FAKE_RESEND_KEY,
-      inbound: 'none',
-    })
-    expect(res.status).toBe(200)
-    const { mailbox } = await res.json() as { mailbox: MailboxView }
-    expect(mailbox).toMatchObject({ provider: 'resend', inbound: 'none', connected: true })
-    expect((await req('DELETE', `/mailboxes/${mailbox.id}`)).status).toBe(200)
+  it('sends with the thread in it, and once however often it is tried', async () => {
+    const sent = taking(), maya = person('maya2@client.test'), first = await write(maya.id, id), next = await write(maya.id, id, { subject: 'Re: Hello', threadId: first.threadId, bcc: 'kim@client.test' })
+    expect(sent[0]).toMatchObject({ from: '"Robin Test" <alex@sales.example.com>', to: ['maya2@client.test'], key: `Bearer ${KEY}`, once: first.id, headers: { 'X-CRM-ID': first.rfcMessageId, References: first.rfcMessageId } })
+    expect(sent[1]).toMatchObject({ bcc: ['kim@client.test'], headers: { 'In-Reply-To': first.rfcMessageId, References: `${first.rfcMessageId} ${next.rfcMessageId}` } })
+    expect(next.threadId).toBe(first.threadId)
   })
-
-  it('sends outbound email and threaded follow-up via Resend with Idempotency-Key and RFC headers, and maps API errors', async () => {
-    sentRequests.length = 0
-    let resendId = 0
-    resendHandler = async (url, init) => {
-      if (url.endsWith('/emails') && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body))
-        sentRequests.push({ url, headers: new Headers(init.headers), body })
-        return new Response(JSON.stringify({ id: `re_msg_${++resendId}` }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }
-
-    await json('PATCH', `/mailboxes/${resendBoxId}`, { replyTo: 'replies@sales.example.com' })
-    const c = person('maya@client.test')
-    const first = await campaign(c.id, resendBoxId, { subject: 'Intro to Homou', body: 'Hi Maya!' })
-    expect(first).toMatchObject({ status: 'sent', provider: 'resend', mailboxId: resendBoxId, fromAddress: 'alex@sales.example.com', simulated: false })
-    expect(sentRequests).toHaveLength(1)
-    expect(sentRequests[0].headers.get('authorization')).toBe(`Bearer ${FAKE_RESEND_KEY}`)
-    expect(sentRequests[0].headers.get('idempotency-key')).toBe(first.id)
-    expect(sentRequests[0].body).toMatchObject({
-      from: '"Alex Sales" <alex@sales.example.com>',
-      to: ['maya@client.test'],
-      reply_to: 'replies@sales.example.com',
-      subject: 'Intro to Homou',
-      headers: {
-        'Message-ID': first.rfcMessageId,
-        'X-CRM-ID': first.rfcMessageId,
-      },
-    })
-
-    const follow = await campaign(c.id, resendBoxId, { subject: 'Re: Intro to Homou', body: 'Following up', threadId: first.threadId })
-    expect(follow.status).toBe('sent')
-    expect(follow.threadId).toBe(first.threadId)
-    expect(sentRequests[1].body.headers['In-Reply-To']).toBe(first.rfcMessageId)
-    expect(sentRequests[1].body.headers['References']).toBe(first.rfcMessageId)
-
-    resendHandler = () => new Response(JSON.stringify({ message: 'Rate limit exceeded' }), { status: 429 })
-    const rateLimited = await campaign(person().id, resendBoxId)
-    expect(rateLimited).toMatchObject({ status: 'failed', error: expect.stringMatching(/too many emails/) })
-
-    resendHandler = () => new Response(JSON.stringify({ message: 'The domain is not verified.' }), { status: 422 })
-    const unverified = await campaign(person().id, resendBoxId)
-    expect(unverified).toMatchObject({ status: 'failed', error: expect.stringMatching(/domain is not verified/) })
-
-    resendHandler = () => new Response(JSON.stringify({ message: 'Invalid recipient email address' }), { status: 422 })
-    const badAddr = await campaign(person().id, resendBoxId)
-    expect(badAddr).toMatchObject({ status: 'failed', error: expect.stringMatching(/did not accept one of the email addresses/) })
-
-    await json('PATCH', `/mailboxes/${resendBoxId}`, { replyTo: null })
+  it('shows a key that stopped working in the bar, and tells a full day from a wrong address', async () => {
+    const failing = async (status: number, name: string, message: string) => { resend = () => [status, { name, message }]; return (await write(person().id, id)).error }
+    expect(await failing(429, 'daily_quota_exceeded', 'You have exceeded your daily email sending quota.')).toContain('too many emails')
+    expect(await failing(422, 'validation_error', 'Invalid `to` field. The email address needs to follow the format')).toContain('did not accept one of the email addresses')
+    expect(box(id).problem).toBeNull()
+    expect(await failing(403, 'validation_error', 'The sales.example.com domain is not verified. Please, add and verify your domain.')).toContain('domain is not verified')
+    expect(await failing(401, 'validation_error', 'API key is invalid')).toContain('did not accept the API key')
+    expect((await card('resend')).problem).toMatchObject({ fix: { label: 'Update the login', mailbox: id }, quiet: false })
+    resend = () => [200, DOMAINS]
+    expect(await req('PATCH', `/mailboxes/${id}/credentials`, { apiKey: NEW_KEY })).toMatchObject({ status: 200, body: { problem: null, readsMail: true } })
   })
-
-  it('verifies webhook auth (secret header, Bearer, Svix HMAC-SHA256) and rejects bad/missing/stale/CSRF requests', async () => {
-    const payload = { from: 'stranger@unknown.test', to: 'alex@sales.example.com', subject: 'Hi', text: 'Test' }
-    expect((await postWebhook(resendBoxId, payload)).status).toBe(401)
-    expect((await postWebhook(resendBoxId, payload, { 'x-homou-webhook-secret': 'wrong-secret' })).status).toBe(401)
-    expect((await postWebhook(resendBoxId, payload, { authorization: 'Bearer wrong-secret' })).status).toBe(401)
-    expect((await postWebhook(resendBoxId, payload, { 'x-homou-webhook-secret': webhookSecret, origin: 'https://evil.example' })).status).toBe(403)
-    const raw = JSON.stringify(payload)
-    expect((await postWebhook(resendBoxId, raw, { 'content-type': 'application/json', 'svix-id': 'msg_1', 'svix-timestamp': String(Math.floor(Date.now() / 1000)), 'svix-signature': 'v1,invalid' })).status).toBe(401)
-    const stale = signSvix(raw, webhookSecret, { timestamp: Math.floor(Date.now() / 1000) - 600 })
-    expect((await postWebhook(resendBoxId, raw, { 'content-type': 'application/json', ...stale })).status).toBe(401)
-    expect((await postWebhook(resendBoxId, payload, { 'x-homou-webhook-secret': webhookSecret })).status).toBe(200)
-    expect((await postWebhook(resendBoxId, payload, { authorization: `Bearer ${webhookSecret}` })).status).toBe(200)
-    const whsec = `whsec_${Buffer.from('test-svix-signing-key-32-bytes!!').toString('base64')}`
-    resendHandler = () => new Response(JSON.stringify({ data: [{ id: 'd1', name: 'sales.example.com', status: 'verified' }] }), { status: 200 })
-    await json('PATCH', `/mailboxes/${resendBoxId}/credentials`, { webhookSecret: whsec })
-    const validSvix = signSvix(raw, whsec)
-    expect((await postWebhook(resendBoxId, raw, { 'content-type': 'application/json', ...validSvix })).status).toBe(200)
-    const rotated = await json<{ mailbox: MailboxView; webhookSecret?: string }>('PATCH', `/mailboxes/${resendBoxId}/credentials`, {
-      apiKey: FAKE_RESEND_KEY_2,
-      rotateWebhookSecret: true,
-    })
-    expect(rotated.webhookSecret).toBeTruthy()
-    expect(rotated.webhookSecret).not.toBe(whsec)
-    webhookSecret = rotated.webhookSecret!
+  it('lets nobody in without the secret', async () => {
+    const mail = emailText({ from: 'maya2@client.test' })
+    for (const headers of [{}, { 'x-homou-webhook-secret': 'wrong' }, { authorization: 'Bearer wrong' }, { 'svix-id': 'a', 'svix-timestamp': '1', 'svix-signature': 'v1,x' }] as Record<string, string>[]) expect((await hook(mail, headers)).status).toBe(401)
+    expect((await signed({ type: 'email.received', data: {} }, Date.now() - 600_000)).status).toBe(401)
+    expect((await signed({ type: 'email.received', data: {} }, Date.now(), `whsec_${Buffer.from('another').toString('base64')}`)).status).toBe(401)
+    expect((await hook(mail, { 'x-homou-webhook-secret': SIGNING, origin: 'https://evil.example' })).status).toBe(403)
+    expect((await hook(mail, { 'x-homou-webhook-secret': SIGNING }, 'nobody')).status).toBe(404)
   })
-
-  it('threads JSON & Cloudflare Worker raw RFC 5322 inbound replies, deduplicates, handles OOO, STOP, and bounces', async () => {
-    let sendCount = 100
-    resendHandler = async () => new Response(JSON.stringify({ id: `re_live_${++sendCount}` }), { status: 200 })
-
-    const c1 = person('reply1@client.test')
-    const out1 = await campaign(c1.id, resendBoxId)
-    const replyPayload = {
-      id: 'cf-evt-1',
-      from: 'Reply One <reply1@client.test>',
-      to: 'alex@sales.example.com',
-      subject: 'Re: Quick note',
-      text: 'Yes, let us talk next Tuesday!\n\nOn Mon, Alex wrote:\n> Hello there',
-      messageId: '<cf-reply-1@client.test>',
-      inReplyTo: out1.rfcMessageId,
-      references: [out1.rfcMessageId],
-    }
-    const r1 = await postWebhook(resendBoxId, replyPayload, { 'x-homou-webhook-secret': webhookSecret })
-    expect(r1.status).toBe(200)
-    expect(await r1.json()).toMatchObject({ ok: true, status: 'stored' })
-    await eventsSettled()
-
-    const r1Dup = await postWebhook(resendBoxId, replyPayload, { 'x-homou-webhook-secret': webhookSecret })
-    expect(await r1Dup.json()).toMatchObject({ ok: true, status: 'duplicate' })
-
-    expect(mailOf(c1.id).map(m => [m.direction, m.body])).toEqual([['out', 'Hello there'], ['in', 'Yes, let us talk next Tuesday!']])
-    expect(mailOf(c1.id)[1].threadId).toBe(out1.threadId)
-    expect(sendOf(out1.id).repliedAt).toBeGreaterThan(0)
-
-    const c2 = person('cfraw@client.test')
-    const out2 = await campaign(c2.id, resendBoxId)
-    const cfRaw = [
-      'From: CF Lead <cfraw@client.test>',
-      'To: alex@sales.example.com',
-      'Subject: Re: Quick note',
-      'Message-ID: <cf-raw-1@client.test>',
-      `In-Reply-To: ${out2.rfcMessageId}`,
-      'Content-Type: text/plain; charset=utf-8',
-      '',
-      'Sounds great, send over the details.',
-    ].join('\r\n')
-    const r2 = await postWebhook(resendBoxId, { raw: cfRaw }, { authorization: `Bearer ${webhookSecret}` })
-    expect(await r2.json()).toMatchObject({ ok: true, status: 'stored' })
-    await eventsSettled()
-    expect(mailOf(c2.id).at(-1)).toMatchObject({ direction: 'in', body: 'Sounds great, send over the details.', threadId: out2.threadId })
-    expect(sendOf(out2.id).repliedAt).toBeGreaterThan(0)
-
-    const c3 = person('ooo@client.test')
-    const out3 = await campaign(c3.id, resendBoxId)
-    const r3 = await postWebhook(
-      resendBoxId,
-      {
-        id: 'cf-ooo-1',
-        from: 'ooo@client.test',
-        to: 'alex@sales.example.com',
-        subject: 'Automatic reply: Quick note',
-        text: 'I am out of office until Monday.',
-        inReplyTo: out3.rfcMessageId,
-        headers: { 'Auto-Submitted': 'auto-replied' },
-      },
-      { 'x-homou-webhook-secret': webhookSecret },
-    )
-    expect(await r3.json()).toMatchObject({ ok: true, status: 'stored' })
-    await eventsSettled()
-    expect(sendOf(out3.id).autoRepliedAt).toBeGreaterThan(0)
-    expect(sendOf(out3.id).repliedAt).toBeNull()
-    expect(getConversation(ensureConversation(c3.id).id).unread).toBe(0)
-
-    const c4 = person('stopme@client.test')
-    const out4 = await campaign(c4.id, resendBoxId)
-    const r4 = await postWebhook(
-      resendBoxId,
-      {
-        id: 'cf-stop-1',
-        from: 'stopme@client.test',
-        to: 'alex@sales.example.com',
-        subject: 'Re: Quick note',
-        text: 'STOP',
-        inReplyTo: out4.rfcMessageId,
-      },
-      { 'x-homou-webhook-secret': webhookSecret },
-    )
-    expect(await r4.json()).toMatchObject({ ok: true, status: 'stored' })
-    await eventsSettled()
-    expect(sendOf(out4.id).unsubscribedAt).toBeGreaterThan(0)
-    expect(findContact(c4.id)?.dnd.email).toBe(true)
-    expect(neverEmail(c4.id, 'stopme@client.test')).toBe('unsubscribed')
-
-    const c5 = person('bounced@client.test')
-    const out5 = await campaign(c5.id, resendBoxId)
-    expect(out5.providerId).toBeTruthy()
-    const delivRes = await postWebhook(
-      resendBoxId,
-      { type: 'email.delivered', data: { email_id: out5.providerId } },
-      { 'x-homou-webhook-secret': webhookSecret },
-    )
-    expect(await delivRes.json()).toEqual({ ok: true, event: 'email.delivered' })
-    expect(db.select().from(messages).where(eq(messages.id, out5.id)).get()?.status).toBe('delivered')
-
-    const bounceRes = await postWebhook(
-      resendBoxId,
-      {
-        type: 'email.bounced',
-        data: { email_id: out5.providerId, bounce: { type: 'Permanent', subType: 'General', message: 'User unknown' } },
-      },
-      { 'x-homou-webhook-secret': webhookSecret },
-    )
-    expect(await bounceRes.json()).toEqual({ ok: true, event: 'email.bounced' })
-    await eventsSettled()
-    expect(db.select().from(messages).where(eq(messages.id, out5.id)).get()).toMatchObject({ status: 'failed', error: expect.stringMatching(/^This email bounced\./) })
-    expect(sendOf(out5.id).bouncedAt).toBeGreaterThan(0)
-    expect(findContact(c5.id)?.emailStatus).toBe('invalid')
-    expect(neverEmail(c5.id, 'bounced@client.test')).toBe('bounced')
-
-    const c6 = person('dsnbounce@client.test')
-    const out6 = await campaign(c6.id, resendBoxId)
-    const dsnRaw = [
-      'From: Mail Delivery Subsystem <mailer-daemon@mx.example.com>',
-      'To: alex@sales.example.com',
-      'Subject: Delivery Status Notification (Failure)',
-      `In-Reply-To: ${out6.rfcMessageId}`,
-      `X-Failed-Recipients: ${c6.email}`,
-      'Content-Type: multipart/report; boundary="dsn"; report-type=delivery-status',
-      '',
-      '--dsn',
-      'Content-Type: text/plain; charset=utf-8',
-      '',
-      'Your message could not be delivered.',
-      '--dsn',
-      'Content-Type: message/delivery-status',
-      '',
-      `Final-Recipient: rfc822; ${c6.email}`,
-      'Action: failed',
-      'Status: 5.1.1',
-      '--dsn--',
-    ].join('\r\n')
-    const dsnRes = await postWebhook(resendBoxId, { raw: dsnRaw }, { 'x-homou-webhook-secret': webhookSecret })
-    expect(await dsnRes.json()).toMatchObject({ ok: true, status: 'bounced' })
-    await eventsSettled()
-    expect(db.select().from(messages).where(eq(messages.id, out6.id)).get()).toMatchObject({ status: 'failed', error: expect.stringMatching(/does not exist/) })
-    expect(sendOf(out6.id).bouncedAt).toBeGreaterThan(0)
-    expect(findContact(c6.id)?.emailStatus).toBe('invalid')
-    expect(neverEmail(c6.id, 'dsnbounce@client.test')).toBe('bounced')
+  it('fetches what the webhook leaves out, and only for its own address', async () => {
+    const maya = findByAddress({ email: 'maya2@client.test' })!, [first] = mailOf(maya.id), asked: string[] = []
+    const reply = emailText({ from: 'Maya <maya2@client.test>', to: 'alex@sales.example.com', body: 'Yes, please.', headers: { 'In-Reply-To': '<010f@example.com>', References: `${first.rfcMessageId} <010f@example.com>` } })
+    resend = (path, _, headers) => { asked.push(`${path} ${headers.get('authorization')}`); return [200, { from: 'maya2@client.test', to: ['alex@sales.example.com'], subject: 'Re: Hello', text: 'Yes, please.', message_id: '<r1@client.test>', headers: Object.fromEntries(reply.split('\r\n\r\n')[0].split('\r\n').map(l => l.split(': '))), raw: null }] }
+    const data = { email_id: 'in-1', from: 'maya2@client.test', to: ['alex@sales.example.com'], subject: 'Re: Hello', message_id: '<r1@client.test>' }
+    expect(await event('email.received', data)).toBe('stored')
+    expect(await event('email.received', data)).toBe('duplicate')
+    expect(asked[0]).toBe(`/emails/receiving/in-1 Bearer ${NEW_KEY}`)
+    expect(mailOf(maya.id).at(-1)).toMatchObject({ direction: 'in', body: 'Yes, please.', threadId: first.threadId, mailboxId: id })
+    expect(await event('email.received', { ...data, email_id: 'in-2', to: ['boss@sales.example.com'] })).toBe('ignored')
+    expect(await event('email.received', { ...data, email_id: 'in-3', from: 'nora@stranger.test' })).toBe('duplicate')
   })
-})
-
-describe('Generic SMTP / IMAP provider', () => {
-  let smtpBoxId = ''
-  const smtpSent: SmtpSendInput[] = []
-
-  it('validates config, redacts secrets, sends MIME over SMTP, rotates credentials, and polls IMAP', async () => {
-    const badPort = await req('POST', '/mailboxes/connect', {
-      provider: 'smtp',
-      email: 'sam@mail.example.com',
-      smtp: { host: 'smtp.mail.example.com', port: 99999, secure: true, user: 'sam@mail.example.com' },
-      smtpPass: FAKE_SMTP_PASS,
-    })
-    expect(badPort.status).toBe(400)
-
-    useFakeSmtpImap({
-      verifySmtp: async () => { throw Object.assign(new Error('Invalid login'), { responseCode: 535, code: 'EAUTH' }) },
-    })
-    const authFail = await req('POST', '/mailboxes/connect', {
-      provider: 'smtp',
-      email: 'sam@mail.example.com',
-      smtp: { host: 'smtp.mail.example.com', port: 465, secure: true, user: 'sam@mail.example.com' },
-      smtpPass: FAKE_SMTP_PASS,
-    })
-    expect(authFail.status).toBe(400)
-    expect((await authFail.json()).error).toMatch(/did not accept the saved username or password/)
-
-    let polledItems: ImapFetched[] = []
-    let smtpShouldFailAuth = false
-    useFakeSmtpImap({
-      verifySmtp: async () => {},
-      verifyImap: async () => ({ uidValidity: 42, uidNext: 101 }),
-      sendSmtp: async (_cfg, _pass, mail) => {
-        if (smtpShouldFailAuth) throw Object.assign(new Error('535 Authentication failed'), { responseCode: 535, code: 'EAUTH' })
-        smtpSent.push(mail)
-        return { messageId: `<smtp-${smtpSent.length}@mail.example.com>` }
-      },
-      pollImap: async (_cfg, _pass, cursor) => ({
-        uidValidity: 42,
-        lastUid: Math.max(cursor.lastUid ?? 100, ...polledItems.map(i => i.uid)),
-        messages: polledItems,
-      }),
-    })
-
-    const res = await req('POST', '/mailboxes/connect', {
-      provider: 'smtp',
-      email: 'sam@mail.example.com',
-      name: 'Sam Bridge',
-      smtp: { host: '127.0.0.1', port: 1025, secure: false, user: 'sam@mail.example.com', rejectUnauthorized: false },
-      smtpPass: FAKE_SMTP_PASS,
-      imap: { host: '127.0.0.1', port: 1143, secure: false, user: 'sam@mail.example.com', mailbox: 'INBOX', rejectUnauthorized: false },
-      imapPass: FAKE_IMAP_PASS,
-      inbound: 'imap',
-    })
-    expect(res.status).toBe(200)
-    const { mailbox } = await res.json() as { mailbox: MailboxView }
-    smtpBoxId = mailbox.id
-    expect(mailbox).toMatchObject({
-      email: 'sam@mail.example.com',
-      provider: 'smtp',
-      inbound: 'imap',
-      connected: true,
-      config: {
-        smtp: { host: '127.0.0.1', port: 1025, secure: false, user: 'sam@mail.example.com' },
-        imap: { host: '127.0.0.1', port: 1143, secure: false, user: 'sam@mail.example.com', uidValidity: 42, lastUid: 100 },
-      },
-    })
-
-    const boxRow = db.select().from(mailboxes).where(eq(mailboxes.id, smtpBoxId)).get()!
-    expect(JSON.stringify(boxRow)).not.toContain(FAKE_SMTP_PASS)
-    expect(JSON.stringify(boxRow)).not.toContain(FAKE_IMAP_PASS)
-    expect(JSON.stringify(db.select().from(settings).all())).not.toContain(FAKE_SMTP_PASS)
-    expect(JSON.stringify(db.select().from(settings).all())).not.toContain(FAKE_IMAP_PASS)
-    expect(JSON.stringify(await json('GET', '/mailboxes'))).not.toContain(FAKE_SMTP_PASS)
-
-    const c = person('imap-lead@client.test')
-    const out = await campaign(c.id, smtpBoxId, { subject: 'SMTP Hello', body: 'Testing SMTP' })
-    expect(out).toMatchObject({ status: 'sent', provider: 'smtp', mailboxId: smtpBoxId, fromAddress: 'sam@mail.example.com' })
-    expect(smtpSent).toHaveLength(1)
-    const mimeStr = smtpSent[0].raw.toString('utf8')
-    expect(mimeStr).toContain('From: Sam Bridge <sam@mail.example.com>')
-    expect(mimeStr).toContain(`Message-ID: ${out.rfcMessageId}`)
-    expect(mimeStr.toLowerCase()).toContain(`x-crm-id: ${out.rfcMessageId!.toLowerCase()}`)
-    expect(mimeStr).toContain('Testing SMTP')
-
-    smtpShouldFailAuth = true
-    const failed = await campaign(person().id, smtpBoxId)
-    expect(failed.status).toBe('failed')
-    expect(listMailboxes().find(m => m.id === smtpBoxId)).toMatchObject({ fix: 'credentials', problem: expect.stringMatching(/did not accept/) })
-
-    smtpShouldFailAuth = false
-    const updated = await json<{ mailbox: MailboxView }>('PATCH', `/mailboxes/${smtpBoxId}/credentials`, { smtpPass: 'new_smtp_fake_pass_789' })
-    expect(updated.mailbox.fix).toBeNull()
-    expect(updated.mailbox.problem).toBeNull()
-
-    const replyRaw = Buffer.from(
-      [
-        'From: IMAP Lead <imap-lead@client.test>',
-        'To: sam@mail.example.com',
-        'Subject: Re: SMTP Hello',
-        'Message-ID: <imap-reply-101@client.test>',
-        `In-Reply-To: ${out.rfcMessageId}`,
-        'Content-Type: text/plain; charset=utf-8',
-        '',
-        'Got your SMTP email!',
-      ].join('\r\n'),
-      'utf8',
-    )
-    const deletedRaw = Buffer.from(
-      'From: imap-lead@client.test\r\nTo: sam@mail.example.com\r\nSubject: Deleted\r\nMessage-ID: <del@client.test>\r\n\r\nSkip me',
-      'utf8',
-    )
-    polledItems = [
-      { uid: 101, date: Date.now(), flags: ['\\Seen'], raw: replyRaw },
-      { uid: 102, date: Date.now(), flags: ['\\Deleted'], raw: deletedRaw },
-    ]
-    await pollImapMailbox(smtpBoxId)
-    await eventsSettled()
-
-    expect(mailOf(c.id).map(m => [m.direction, m.body])).toEqual([['out', 'Testing SMTP'], ['in', 'Got your SMTP email!']])
-    expect(sendOf(out.id).repliedAt).toBeGreaterThan(0)
-    expect(db.select().from(mailboxes).where(eq(mailboxes.id, smtpBoxId)).get()?.config?.imap?.lastUid).toBe(102)
+  it('takes the whole email from Cloudflare, with files', async () => {
+    const maya = findByAddress({ email: 'maya2@client.test' })!
+    const raw = ['From: maya2@client.test', 'To: alex@sales.example.com', 'Subject: The plan', 'Message-ID: <cf-1@client.test>', 'Content-Type: multipart/mixed; boundary=b', '', '--b', '', 'Here it is', '--b', 'Content-Type: text/csv; name=plan.csv', 'Content-Disposition: attachment', '', 'a,b', '--b--'].join('\r\n')
+    expect(JSON.parse((await hook(raw, { 'x-homou-webhook-secret': SIGNING })).text)).toEqual({ ok: true, status: 'stored' })
+    expect(JSON.parse((await hook(raw, { authorization: `Bearer ${SIGNING}` })).text).status).toBe('duplicate')
+    expect(mailOf(maya.id).at(-1)).toMatchObject({ body: 'Here it is', files: [{ name: 'plan.csv' }] })
+    expect((await hook({ hello: 1 }, { 'x-homou-webhook-secret': SIGNING })).status).toBe(400)
   })
-
-  it('speaks RFC 3501 over a local loopback TCP IMAP server (CAPABILITY, LOGIN, SELECT, UID SEARCH, UID FETCH literal)', async () => {
-    const rawMsg = Buffer.from(
-      [
-        'From: Loopback User <loop@client.test>',
-        'To: sam@mail.example.com',
-        'Subject: Loopback IMAP test',
-        'Message-ID: <loop-1@client.test>',
-        'Content-Type: text/plain; charset=utf-8',
-        '',
-        'Hello over raw TCP IMAP!',
-      ].join('\r\n'),
-      'utf8',
-    )
-    const commands: string[] = []
-    const server = net.createServer(sock => {
-      sock.write('* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] Mock IMAP ready\r\n')
-      let buf = ''
-      sock.on('data', chunk => {
-        buf += chunk.toString('latin1')
-        let idx: number
-        while ((idx = buf.indexOf('\r\n')) >= 0) {
-          const line = buf.slice(0, idx)
-          buf = buf.slice(idx + 2)
-          const [, tag, rest] = /^(\S+)\s+(.*)$/.exec(line) ?? []
-          if (!tag) continue
-          commands.push(rest)
-          if (/^CAPABILITY/i.test(rest)) {
-            sock.write(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY completed\r\n`)
-          } else if (/^LOGIN\b/i.test(rest)) {
-            sock.write(`${tag} OK LOGIN completed\r\n`)
-          } else if (/^SELECT\b/i.test(rest)) {
-            sock.write(`* 1 EXISTS\r\n* OK [UIDVALIDITY 777] UIDs valid\r\n* OK [UIDNEXT 12] Predicted next UID\r\n${tag} OK [READ-WRITE] SELECT completed\r\n`)
-          } else if (/^UID SEARCH\b/i.test(rest)) {
-            sock.write(`* SEARCH 11\r\n${tag} OK UID SEARCH completed\r\n`)
-          } else if (/^UID FETCH\b/i.test(rest)) {
-            sock.write(`* 1 FETCH (UID 11 FLAGS (\\Seen) INTERNALDATE "01-Dec-2025 12:00:00 +0000" BODY[] {${rawMsg.byteLength}}\r\n`)
-            sock.write(rawMsg)
-            sock.write(`\r\n)\r\n${tag} OK UID FETCH completed\r\n`)
-          } else if (/^LOGOUT/i.test(rest)) {
-            sock.write(`* BYE Logging out\r\n${tag} OK LOGOUT completed\r\n`)
-            sock.end()
-          } else {
-            sock.write(`${tag} BAD Unknown command\r\n`)
-          }
-        }
-      })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as net.AddressInfo
-
-    try {
-      const cfg = { host: '127.0.0.1', port, secure: false, user: 'sam@mail.example.com', mailbox: 'INBOX' }
-      const info = await verifyImap(cfg, 'loop-pass')
-      expect(info).toEqual({ uidValidity: 777, uidNext: 12 })
-
-      const res = await pollImap(cfg, 'loop-pass', { uidValidity: 777, lastUid: 10 })
-      expect(res.uidValidity).toBe(777)
-      expect(res.lastUid).toBe(11)
-      expect(res.messages).toHaveLength(1)
-      const parsed = parseMime(res.messages[0].raw)
-      expect(parsed.subject).toBe('Loopback IMAP test')
-      expect(parsed.text).toBe('Hello over raw TCP IMAP!')
-      expect(commands.some(c => c.startsWith('UID SEARCH UID 11:*'))).toBe(true)
-    } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()))
-    }
+  it('hears of delivered, bounced and marked as spam', async () => {
+    taking()
+    const a = person(), ok = await campaign(a.id, id), back = await campaign(person().id, id), full = await campaign(person().id, id)
+    expect(await event('email.delivered', { email_id: ok.providerId })).toBe('noted')
+    expect(row(ok.id).status).toBe('delivered')
+    expect(await event('email.bounced', { email_id: back.providerId, bounce: { type: 'Permanent', subType: 'General', message: 'Bounced', diagnosticCode: ['smtp; 550 5.1.1 User unknown'] } })).toBe('noted')
+    expect(row(back.id)).toMatchObject({ status: 'failed', error: 'This email bounced. That email address does not exist.' })
+    await event('email.bounced', { email_id: full.providerId, bounce: { type: 'Temporary', message: '552 5.2.2 Mailbox full' } })
+    expect(row(full.id).error).toBe('This email bounced. Their mailbox is full.')
+    expect([back, full].map(m => findContact(m.contactId)!.emailStatus)).toEqual(['invalid', expect.not.stringContaining('invalid')])
+    await event('email.complained', { email_id: ok.providerId })
+    expect(sendOf(ok.id).unsubscribedAt).toBeGreaterThan(0)
+    expect(await event('email.bounced', { email_id: 'not-ours' })).toBe('ignored')
   })
-
-  it('removes provider mailbox and wipes encrypted secrets on disconnect', async () => {
-    expect((await req('DELETE', `/mailboxes/${smtpBoxId}`)).status).toBe(200)
-    expect(db.select().from(settings).where(eq(settings.key, `mailbox_secret_${smtpBoxId}`)).get()).toBeUndefined()
-    expect(listMailboxes().some(m => m.id === smtpBoxId)).toBe(false)
+  it('allows more a day than Google, and shows no key anywhere', async () => {
+    expect((await req('PATCH', `/mailboxes/${id}`, { dailyLimit: 2_000, rampUp: false })).body).toMatchObject({ dailyLimit: 2_000, limitToday: 2_000 })
+    expect((await req('PATCH', `/mailboxes/${id}`, { dailyLimit: 10_001 })).status).toBe(400)
+    const all = JSON.stringify([db.select().from(mailboxes).all(), db.select().from(settings).all(), (await req('GET', '/mailboxes')).text, (await req('GET', '/connections/cards')).text, db.select().from(messages).all(), said])
+    for (const secret of [KEY, NEW_KEY, SIGNING, SIGNING.slice(6)]) expect(all).not.toContain(secret)
+  })
+  it('stops being the main one when it goes, and Google keeps its own limit', async () => {
+    expect((await req('POST', '/mailboxes/connect', { provider: 'smtp', email: 'alex@sales.example.com', smtp: { host: 'smtp.example.com', port: 465, secure: true, user: 'a' }, smtpPass: 'b' })).body.error).toContain('connected through Resend already')
+    expect((await req('DELETE', `/mailboxes/${id}`)).status).toBe(200)
+    db.insert(mailboxes).values({ id: 'g1', email: 'sam@example.com' }).run()
+    expect((await req('PATCH', '/mailboxes/g1', { dailyLimit: 501 })).body.error).toContain('Google blocks')
+    noteTrouble('gone', 'out', { message: 'Nobody hears this', fix: 'credentials' })
+    expect(mailboxState('gone').trouble).toBeUndefined()
   })
 })

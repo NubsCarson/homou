@@ -12,7 +12,7 @@ import { AppError } from '../lib/errors.ts'
 import { ROOT } from '../lib/paths.ts'
 import { getSetting, removeSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { ownUrl } from '../providers/cloud.ts'
-import { allConnectedMailReach, mainEmailAccount } from '../providers/email-adapter.ts'
+import { connectedMailboxIds, mainEmailAccount, providerMailbox } from '../providers/email-adapter.ts'
 import { choiceOf, inOrder } from '../providers/twilio-setup.ts'
 import { phone } from '../providers/twilio.ts'
 import { notify } from './activity.ts'
@@ -25,7 +25,7 @@ import { cleanToken, createProject, listProjects, lookInside, NEWER, newSecret, 
 import { partsOf, stopWatching, tableOf, TABLES, watchChanges, type Wire } from '../sync/tables.ts'
 
 mine.reach = () => {
-  return { phone: phone.connected() ? phone.from() : null, phones: inOrder().map(choiceOf), mail: allConnectedMailReach(), everyday: mainEmailAccount(), page: ownUrl(), claude: claudeStatus().connected }
+  return { phone: phone.connected() ? phone.from() : null, phones: inOrder().map(choiceOf), mail: Object.fromEntries(connectedMailboxIds().map(id => [id, providerMailbox(id).from() ?? 'a mailbox'])), everyday: mainEmailAccount(), page: ownUrl(), claude: claudeStatus().connected }
 }
 
 mine.tookOver = (from, missing, asked, older) => {

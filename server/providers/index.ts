@@ -4,7 +4,7 @@ import { duty, type Reach } from '../lib/duty.ts'
 import { needs, notConnected } from '../lib/errors.ts'
 import { claudeStatus } from '../ai/client.ts'
 import type { Outgoing } from '../services/email-dress.ts'
-import { connectedMailboxIds, mainEmailAccount, providerMailbox, providerOf, SMTP_SUPPORTED, webhookBaseUrl } from './email-adapter.ts'
+import { connectedMailboxIds, mainEmailAccount, providerMailbox } from './email-adapter.ts'
 import { calendarAccounts, MAIN } from './google-auth.ts'
 import { choiceOf, inOrder } from './twilio-setup.ts'
 import { phone } from './twilio.ts'
@@ -36,6 +36,8 @@ export const everyday = () => (duty.mine() ? null : duty.reach()?.everyday) ?? m
 /** The mailbox with this id, wherever it is connected. */
 export const mailSender = (id: string) => sender(providerMailbox(id), r => r.mail[id])
 
+export const mailIds = () => [everyday(), ...connectedMailboxIds(), ...Object.keys((duty.mine() ? null : duty.reach())?.mail ?? {})].filter(id => mailSender(id).connected())
+
 /** Sample contacts only ever get practice messages, whatever is connected. */
 function pick(real: MessageProvider, what: 'phone' | 'google', contact: Pick<Contact, 'sample'>) {
   if (contact.sample) return testProvider
@@ -64,19 +66,10 @@ export function providerFor(message: Pick<Message, 'channel' | 'provider' | 'mai
 /** What the UI needs to know about each connection. Never includes a secret. */
 export function connectionStatus() {
   // In a team the main one can be missing while somebody has their own.
-  const phone = phoneSender(), ids = [everyday(), ...connectedMailboxIds()]
-  const activeId = ids.find(id => mailSender(id).connected()) ?? everyday()
-  const email = mailSender(activeId)
+  const phone = phoneSender(), email = mailSender(mailIds()[0] ?? everyday())
   return {
     phone: { connected: phone.connected(), number: phone.connected() ? phone.from() : null, numbers: myNumbers() },
     google: { connected: email.connected(), email: email.connected() ? email.from() : null, calendar: calendarAccounts().length > 0 },
-    email: {
-      connected: email.connected(),
-      address: email.connected() ? email.from() : null,
-      provider: email.connected() ? providerOf(activeId) : null,
-      smtpSupported: SMTP_SUPPORTED,
-      webhookBaseUrl: webhookBaseUrl(),
-    },
     claude: claudeStatus(),
     /** Any AI, whichever company it is from. */
     ai: { connected: claudeStatus().connected },
