@@ -46,6 +46,7 @@
 - GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
 - Dictate in Ask AI: click the microphone, talk, and read it before you send it.
 - Notifications on your computer come only while you are not looking at the CRM, open the right record with a click, and can be chosen under My profile, also when you work alone.
+- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay.
 - Find leads, AI Agents and Automations start in the middle of the page while there is nothing in them yet.
 - Files in messages, the previews of your booking page and website chat, and the Supabase SQL open in a small window of the app. When your CRM ran online they used to end with "Sign in to go on".
 - Newer versions of the packages Homou is built from, and three security warnings in them are closed.
