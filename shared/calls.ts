@@ -64,3 +64,57 @@ export function readSaid(transcript: string): Said[] | null {
   const turns = transcript.split('\n').map(line => TURN.exec(line))
   return turns.every(t => t !== null) ? turns.map(([, h, m, s, who, text]) => ({ at: Number(h ?? 0) * 3600 + Number(m) * 60 + Number(s), who: who === 'Us' ? 'us' : 'them', text })) : null
 }
+
+// ---- Call transports and local Bluebox ----
+export const BLUEBOX_MODES = ['Rehearsal', 'MacContinuity', 'Carrier'] as const
+export type BlueboxMode = (typeof BLUEBOX_MODES)[number]
+export type BlueboxPosture = 'LocalSafe' | 'Supervised' | 'LiveAutonomous'
+export type CallTransport = 'twilio_webrtc' | 'bluebox_local' | 'manual'
+export type CallCapabilities = { webrtc: boolean; handover: boolean; numberProvisioning: boolean; localRelay: boolean }
+
+export type BlueboxHealth = {
+  ok: boolean
+  online: boolean
+  posture: BlueboxPosture | null
+  killSwitch: boolean
+  daemonStatus: string | null
+  activeCalls: number
+  consoleUrl: string
+  error?: string
+}
+export type BlueboxConfig = {
+  enabled: boolean
+  url: string
+  mode: BlueboxMode
+  voiceId: string | null
+}
+export type BlueboxStatus = BlueboxConfig & {
+  /** False when the CRM is hosted online, where local loopback Bluebox cannot run. */
+  available: boolean
+  health: BlueboxHealth
+}
+export type PhoneReady = {
+  connected: boolean
+  transport: CallTransport
+  provider: 'twilio' | 'bluebox' | null
+  capabilities: CallCapabilities | null
+  twilio: { connected: boolean; number: string | null }
+  bluebox: { enabled: boolean; mode: BlueboxMode; url: string; consoleUrl: string; available: boolean }
+}
+export type DialResult = {
+  phone: string
+  contactId: string | null
+  name: string | null
+  of?: string | null
+  connected: boolean
+  practice: boolean
+  transport: CallTransport
+  from: string | null
+  /** Present when prepared in local Bluebox. */
+  callId?: string
+  recordId?: string | null
+  mode?: BlueboxMode
+  posture?: BlueboxPosture | null
+  requiresHumanApproval?: boolean
+  consoleUrl?: string
+}

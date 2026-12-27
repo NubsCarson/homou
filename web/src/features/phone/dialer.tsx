@@ -1,11 +1,14 @@
+import { useQuery } from '@tanstack/react-query'
 import { Grid3x3, Phone } from 'lucide-react'
 import parsePhoneNumber from 'libphonenumber-js'
 import { useDeferredValue, useEffect, useRef, useState } from 'react'
+import type { PhoneReady } from '@shared/calls'
 import { ContactAvatar } from '@/components/app/contact'
 import { usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { NeedsLine } from '@/features/needs/line'
+import { api } from '@/lib/api'
 import { phoneText } from '@/lib/format'
 import { useConnections, useContactSearch } from '@/lib/queries'
 import { CallLine, LogFilters, useCallLog } from './call-log'
@@ -19,6 +22,7 @@ const FEW = 6
 export function Dialer({ online, refused, onType, onLeave }: { online: boolean; refused: string | null; onType: () => void; onLeave: () => void }) {
   const { call } = usePhone()
   const line = useConnections().data?.phone
+  const ready = useQuery({ queryKey: ['connections', 'phone-ready'], queryFn: () => api.get<PhoneReady>('/phone/ready'), retry: false }).data
   const [text, setRaw] = useState('')
   const setText = (next: string) => { setRaw(next); onType() }
   const [keypad, setKeypad] = useState(false)
@@ -60,7 +64,7 @@ export function Dialer({ online, refused, onType, onLeave }: { online: boolean; 
       </CommandList>
       <div className="flex items-center gap-2 border-t py-1.5 pr-1.5 pl-4">
         <div className="flex min-w-0 flex-1 items-center text-[13px] text-muted-foreground">
-          {!line ? null : !line.connected ? <span className="flex flex-wrap items-center gap-x-1.5">No phone line yet. <span className="flex" onClick={onLeave}><NeedsLine name="calls" /></span></span> : !online ? 'Reconnecting. Calls do not ring here right now.' : choices.length ? <><span className="shrink-0 pr-0.5">Calling from</span><FromMenu prefix="Calling from" side="top" number={from} choices={choices} onChange={setPicked} onClosed={() => input.current?.focus()} className="px-1.5 text-[13px] text-foreground" /></> : !me ? `Calling from ${phoneText(line.number)}` : from ? `Calling from ${name(from).replace(/^Your/, 'your')}` : 'You have no number to call from. Ask an admin.'}
+          {ready?.transport === 'bluebox_local' ? <span>Calling with Bluebox ({ready.bluebox.mode})</span> : !line ? null : !line.connected ? <span className="flex flex-wrap items-center gap-x-1.5">No phone line yet. <span className="flex" onClick={onLeave}><NeedsLine name="calls" /></span></span> : !online ? 'Reconnecting. Calls do not ring here right now.' : choices.length ? <><span className="shrink-0 pr-0.5">Calling from</span><FromMenu prefix="Calling from" side="top" number={from} choices={choices} onChange={setPicked} onClosed={() => input.current?.focus()} className="px-1.5 text-[13px] text-foreground" /></> : !me ? `Calling from ${phoneText(line.number)}` : from ? `Calling from ${name(from).replace(/^Your/, 'your')}` : 'You have no number to call from. Ask an admin.'}
         </div>
         <Button variant={keypad ? 'secondary' : 'ghost'} size="icon-sm" aria-label="Keypad" aria-expanded={keypad} onClick={() => setKeypad(!keypad)}><Grid3x3 /></Button>
       </div>

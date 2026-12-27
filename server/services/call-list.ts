@@ -9,7 +9,7 @@ import { AppError } from '../lib/errors.ts'
 import { formatPhone } from '../lib/phone.ts'
 import { getSetting } from '../lib/settings.ts'
 import { openings, zonesOf } from '../lib/their-time.ts'
-import { readyState } from '../providers/twilio-api.ts'
+import { activeCallProvider } from '../providers/call-provider.ts'
 import { US_AND_CANADA } from '../providers/twilio-function.ts'
 import { dayEnd, hasTime } from './call-results.ts'
 import { pickContacts } from './contact-bulk.ts'
@@ -21,7 +21,7 @@ import { createTask } from './tasks.ts'
 /** The CRM's own line calls the US and Canada. From your own phone everything goes. */
 export const lineCalls = (phone: string) => US_AND_CANADA.test(phone)
 /** Nothing rings: there is no line, and either it is a sample person or practice mode is on. */
-export const practiceCall = (contact: Pick<ContactView, 'sample'> | null | undefined, connected = readyState() != null) => !connected && (!!contact?.sample || getSetting('practice_mode') === true)
+export const practiceCall = (contact: Pick<ContactView, 'sample'> | null | undefined, connected = activeCallProvider() != null) => !connected && (!!contact?.sample || getSetting('practice_mode') === true)
 
 /** The window each person is on the phone in right now, and until when that counts if it is not heard of again. Nobody can be on two calls, and everybody on one of their own. */
 const onCall = new Map<string, { tab: string; until: number }>()
@@ -56,13 +56,13 @@ type Who = { contact: ContactView; phone: string | null; out?: string; opensAt: 
 /** Whether each of these can be called now, by the same rules for a list, a window that asks first, and the call itself. `once`: in their order, and of two people with one number only the first one. */
 function standing(people: ContactView[], now = Date.now(), once = false): Who[] {
   // Who said no and what rang today counts also when it was somebody the caller does not see.
-  const connected = readyState() != null, wrong = asCrm(() => wrongNumbers()), silent = asCrm(() => silentNumbers('call')), opens = openings(now), later = (at: number) => (at > now ? at : 0), numbers = new Set<string>()
+  const provider = activeCallProvider(), connected = provider != null, wrong = asCrm(() => wrongNumbers()), silent = asCrm(() => silentNumbers('call')), opens = openings(now), later = (at: number) => (at > now ? at : 0), numbers = new Set<string>()
   // Also when it was somebody who was deleted since: that phone rang today.
   const today = new Map(asCrm(() => withDeleted(() => db.select().from(calls).where(and(eq(calls.direction, 'out'), gte(calls.startedAt, startOfDay(now).getTime()))).all())).map(c => [c.toNumber, c.contactId]))
   return people.map(contact => {
     const all = [contact.phone, ...contact.additionalPhones].filter(p => p != null), phone = all.find(p => !wrong.has(`${contact.id} ${p}`)) ?? null, zones = zonesOf(contact.timezone, phone)
     const twin = phone && numbers.has(phone), called = phone ? today.get(phone) : undefined, practice = practiceCall(contact, connected)
-    const out = contact.dnd.all || contact.dnd.call ? 'Asked not to be called' : !all.length ? 'Without a phone number' : !phone ? 'With a wrong number' : contact.sample && connected ? 'Made up, from the sample data' : connected && !lineCalls(phone) ? 'With a number outside the US and Canada, which your line cannot call'
+    const out = contact.dnd.all || contact.dnd.call ? 'Asked not to be called' : !all.length ? 'Without a phone number' : !phone ? 'With a wrong number' : contact.sample && connected ? 'Made up, from the sample data' : provider && !provider.canDial(phone) ? 'With a number outside the US and Canada, which your line cannot call'
       : phone && silent.has(phone) ? 'With the number of somebody who asked not to be called' : once && twin ? TWIN : called && called !== contact.id ? 'With a number that was called today already' : undefined
     if (phone && !out) numbers.add(phone)
     // With two clocks, the one that is in the way.

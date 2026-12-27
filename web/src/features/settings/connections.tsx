@@ -8,6 +8,7 @@ import { useOnline } from '@/features/needs/sleep'
 import { useConnectionCards, useMailboxes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { AI_INSIDE } from './ai-models'
+import { BlueboxSettings } from './bluebox'
 import { CloudSettings } from './cloud'
 import { ConnectionCard } from './connection-card'
 import { ConnectionTopics } from './connection-topics'
@@ -63,7 +64,7 @@ export function ConnectionSettings() {
       {error && !cards && <div className="mb-6 flex items-center gap-3"><p className="flex-1 text-muted-foreground">{error.message}</p><Button size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button></div>}
       {/* All at once: connected ones come out of the fold and would push what is below them down. */}
       {known && <>
-        <ConnectionTopics open={open} isOn={c => (card(c.key)?.state ?? 'off') !== 'off'} needsYou={c => !!card(c.key)?.problem} split={SPLIT} about={{ data: <DataPlace /> }} above={{ data: <StoredOnline className="border-b px-4 py-3" /> }} below={{ email: <OtherEmailProviders /> }}>
+        <ConnectionTopics open={open} isOn={c => (card(c.key)?.state ?? 'off') !== 'off'} needsYou={c => !!card(c.key)?.problem} split={SPLIT} about={{ data: <DataPlace /> }} above={{ data: <StoredOnline className="border-b px-4 py-3" /> }} below={{ email: <OtherEmailProviders />, texts: <BlueboxSettings /> }}>
           {c => { const Inside = INSIDE[c.key]; return <ConnectionCard connection={c} card={card(c.key)} open={open === c.key} linked={linked === c.key} onToggle={() => toggle(c.key)}><Inside /></ConnectionCard> }}
         </ConnectionTopics>
         <div className="@container mt-7">

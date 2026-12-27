@@ -7,6 +7,8 @@ import { currentActor } from '../lib/bus.ts'
 import { AppError, notConnected } from '../lib/errors.ts'
 import { body } from '../lib/http.ts'
 import { note } from '../services/audit.ts'
+import { BLUEBOX_CALL_ID_RE, blueboxStatus, saveBlueboxSettings, startBlueboxCall, validateBlueboxUrl } from '../providers/bluebox-calls.ts'
+import { phoneReady } from '../providers/call-provider.ts'
 import { identityOf, readyState, voiceToken } from '../providers/twilio-api.ts'
 import { callOf, logCall, prepareCall, recentCalls, recordingOf, updateCall, whoIsCalling, whyBlocked, writeCallAgain } from '../providers/twilio-calls.ts'
 import { dropGreeting, setGreeting } from '../providers/twilio-greetings.ts'
@@ -15,7 +17,7 @@ import { buyNumber, countries, giveBack, searchNumbers } from '../providers/twil
 import { SCRIPT } from '../providers/twilio-function.ts'
 import { connect, disconnect, FOR_ALL, leaveNumber, lineOf, ownedNumbers, phoneStatus, pickNumber, repairNumber, saveLine, saveOptions, sendRingPlans, sidOf } from '../providers/twilio-setup.ts'
 import { isTeammate, syncNow } from '../providers/twilio-sync.ts'
-import { THEN, type Then } from '../../shared/calls.ts'
+import { BLUEBOX_MODES, THEN, type Then } from '../../shared/calls.ts'
 import { ringInput } from '../../shared/inputs.ts'
 import { addCalls, checkCalls, holdLine, listCalls } from '../services/call-list.ts'
 import { addResult, listResults, saveResults } from '../services/call-results.ts'
@@ -85,8 +87,29 @@ phoneRoutes.post('/sync', async c => { await syncNow(); await lookNow().catch(er
 phoneRoutes.get('/recordings/:callId', c => c.redirect(`/api/files/${recordingOf(c.req.param('callId'))}/content`))
 
 // ---- Texts and calls ----
+phoneRoutes.get('/ready', c => c.json(phoneReady()))
+const blueboxInput = z.object({ enabled: z.boolean().optional(), url: short.optional(), mode: z.enum(BLUEBOX_MODES).optional(), voiceId: z.string().trim().max(128).nullable().optional(), test: z.boolean().optional() })
+phoneRoutes.get('/bluebox', async c => c.json(await blueboxStatus()))
+phoneRoutes.post('/bluebox', async c => {
+  const b = await body(c, blueboxInput)
+  const hasChanges = b.enabled !== undefined || b.mode !== undefined || b.voiceId !== undefined || (!b.test && b.url !== undefined)
+  if (hasChanges) {
+    saveBlueboxSettings({ enabled: b.enabled, url: b.url, mode: b.mode, voiceId: b.voiceId })
+    if (b.enabled !== undefined) note(b.enabled ? 'connected' : 'disconnected', { detail: { name: 'Bluebox' } })
+    return c.json(await blueboxStatus())
+  }
+  const url = b.url !== undefined ? validateBlueboxUrl(b.url) : undefined
+  return c.json(await blueboxStatus(url))
+})
 phoneRoutes.get('/from', c => c.json(usualNumber(c.req.query('contactId') || null, c.req.query('for') === 'call' ? 'voice' : 'sms', byHand())))
-phoneRoutes.post('/dial', async c => c.json(prepareCall(await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional() })))))
+phoneRoutes.post('/dial', async c => {
+  const b = await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional(), provider: z.enum(['twilio', 'bluebox']).optional(), objective: z.string().max(400).optional(), recordRequested: z.boolean().optional() }))
+  const prepared = prepareCall(b)
+  if (prepared.transport !== 'bluebox_local') return c.json(prepared)
+  const started = await startBlueboxCall({ to: prepared.phone, contactId: prepared.contactId, objective: b.objective, recordRequested: b.recordRequested })
+  const logged = !prepared.contactId && isTeammate(prepared.phone) ? null : logCall({ phone: prepared.phone, contactId: prepared.contactId, direction: 'out', sid: started.callId, taskId: b.taskId })
+  return c.json({ ...prepared, callId: started.callId, recordId: logged?.id ?? null, mode: started.mode, posture: started.posture, requiresHumanApproval: started.requiresHumanApproval, consoleUrl: started.consoleUrl })
+})
 /** Which window is on a call, so that no other one starts a second. */
 phoneRoutes.post('/line', async c => { const b = await body(c, z.object({ tab: short, on: z.boolean() })); holdLine(b.tab, b.on); return c.json({ ok: true }) })
 phoneRoutes.get('/blocked', async c => c.json({ why: await whyBlocked() }))
@@ -95,12 +118,13 @@ phoneRoutes.get('/calls', c => { const { contactId, since, who, number, missed, 
 phoneRoutes.get('/calls/:id', c => c.json(callOf(c.req.param('id'))))
 phoneRoutes.post('/calls/:id/write', c => { writeCallAgain(c.req.param('id')); return c.json({ ok: true }) })
 // ---- Giving a call to somebody else while it goes on ----
-const callSid = z.string().regex(/^CA[0-9a-zA-Z]{32}$/), one = z.object({ sid: callSid })
+const twilioCallSid = z.string().regex(/^CA[0-9a-zA-Z]{32}$/), one = z.object({ sid: twilioCallSid })
+const callSid = z.union([twilioCallSid, z.string().regex(BLUEBOX_CALL_ID_RE)])
 phoneRoutes.get('/handover', c => c.json(handoverView(c.req.query('sid') ?? '')))
 phoneRoutes.get('/handover/who', c => c.json(whoCanAnswer(visitorOf(c).person.id)))
 phoneRoutes.post('/handover', async c => { const b = await body(c, one.extend({ to: z.object({ memberId: short, phone: short }).partial(), ask: z.boolean() })); return c.json(await handOver(b.sid, b.to, b.ask, visitorOf(c).person)) })
 /** Which call the talk before it is. */
-phoneRoutes.post('/handover/talk', async c => { const b = await body(c, one.extend({ talk: callSid })); await talkIs(b.sid, b.talk, visitorOf(c).person); return c.json({ ok: true }) })
+phoneRoutes.post('/handover/talk', async c => { const b = await body(c, one.extend({ talk: twilioCallSid })); await talkIs(b.sid, b.talk, visitorOf(c).person); return c.json({ ok: true }) })
 phoneRoutes.post('/handover/now', async c => c.json(await giveNow((await body(c, one)).sid, visitorOf(c).person)))
 phoneRoutes.post('/handover/back', async c => { await takeBack((await body(c, one)).sid, visitorOf(c).person); return c.json({ ok: true }) })
 const notes = z.string().max(20_000), at = z.number().int().min(0).optional()

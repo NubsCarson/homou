@@ -2,7 +2,7 @@ import type { Call as VoiceCall } from '@twilio/voice-sdk'
 import { useQuery } from '@tanstack/react-query'
 import { createContext, use, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import type { CallResult, Resulted } from '@shared/calls'
+import type { BlueboxMode, BlueboxPosture, CallResult, DialResult, Resulted } from '@shared/calls'
 import type { Call } from '@shared/types'
 import type { HandoverView } from '@shared/views'
 import { api, qs, showError, type ApiError } from '@/lib/api'
@@ -45,6 +45,8 @@ export type Live = {
   manual?: boolean
   /** Nobody is called. */
   practice?: boolean
+  /** Prepared in local Bluebox; live dialing stays behind Bluebox's confirmation console. */
+  bluebox?: { callId: string; mode: BlueboxMode; posture: BlueboxPosture | null; requiresHumanApproval: boolean; consoleUrl: string }
   taskId?: string
 }
 export type Whom = { memberId?: string; phone?: string }
@@ -256,8 +258,8 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (busy()) { setCollapsed(false); toast('You are already on a call'); return }
     if (dialing.current) return
     dialing.current = true
-    let to: { phone: string; contactId: string | null; name: string | null; of?: string | null; connected: boolean; practice: boolean; from: string | null }
-    try { to = await api.post('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, taskId: target.list && target.taskId, again: target.again, tab: TAB }) } catch (err) {
+    let to: DialResult
+    try { to = await api.post<DialResult>('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, taskId: target.list && target.taskId, again: target.again, tab: TAB }) } catch (err) {
       // Next to the number that was typed, or as a message when the call was started from somewhere else.
       if (target.onRefused) target.onRefused(err as Error)
       else if (dialer) setRefused((err as Error).message)
@@ -268,6 +270,28 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (!to.connected && !to.practice) { set(null); setDialer(false); return setNoLine({ phone: to.phone, contactId: to.contactId, name, taskId: target.taskId }) }
     // Somebody called in that very moment.
     if (busy()) return holdLine(false)
+    if (to.transport === 'bluebox_local' && to.callId && to.consoleUrl) {
+      show({
+        id: crypto.randomUUID(),
+        phase: 'ended',
+        direction: 'out',
+        phone: to.phone,
+        contactId: to.contactId,
+        name,
+        of: to.of,
+        sid: to.callId,
+        callId: to.recordId ?? undefined,
+        taskId: target.taskId,
+        bluebox: {
+          callId: to.callId,
+          mode: to.mode ?? 'Rehearsal',
+          posture: to.posture ?? null,
+          requiresHumanApproval: to.requiresHumanApproval !== false,
+          consoleUrl: to.consoleUrl,
+        },
+      })
+      return
+    }
     const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined }
     show(next)
     if (to.practice) {
