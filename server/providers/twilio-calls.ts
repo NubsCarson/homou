@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm'
 import { FIRST_ID } from '../../shared/team.ts'
-import type { Resulted } from '../../shared/calls.ts'
+import type { CallTransport, Resulted } from '../../shared/calls.ts'
 import type { Call, ContactView } from '../../shared/types.ts'
 import type { RecentCall } from '../../shared/views.ts'
 import { calls, contacts, db, numbers, seesAll, withDeleted } from '../db/index.ts'
@@ -8,7 +8,7 @@ import { asCrm, currentActor } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { normalizePhone } from '../lib/phone.ts'
 import { contactsById, everybodyAt, findByAddress, getContact } from '../services/contacts.ts'
-import { holdLine, lineCalls, mayCall, practiceCall, wrongNumbers, wrongNumberText } from '../services/call-list.ts'
+import { holdLine, mayCall, practiceCall, wrongNumbers, wrongNumberText } from '../services/call-list.ts'
 import { picked, setResult } from '../services/call-results.ts'
 import { assertCanContact, saveCall } from '../services/messages.ts'
 import { assign } from '../services/assign.ts'
@@ -17,6 +17,8 @@ import { byHand, numberFor, personOf, ringsFirst } from '../services/phone-numbe
 import { foundIn } from '../services/search.ts'
 import { noteOnContact } from '../services/tasks.ts'
 import { comeBack } from '../services/trash.ts'
+import { isBlueboxCallId } from './bluebox-calls.ts'
+import { activeCallProvider } from './call-provider.ts'
 import { findProfile } from './twilio-a2p.ts'
 import { defaultLine, readyState } from './twilio-api.ts'
 import { handoverOf, pickedUp } from './twilio-handover.ts'
@@ -31,7 +33,7 @@ const nameFor = (c: ContactView) => (seesAll([c.id]) ? c.name : whoseContact(c.a
 /** The call itself is theirs, so they can write down how it went. Whom it was with stays out of the answer. */
 const told = <T extends Call>(call: T): T => (seesAll([call.contactId]) ? call : { ...call, contactId: null, messageId: null, recordingFileId: null, transcript: null, summary: null })
 
-type Dial = { phone: string; contactId?: string | null; from?: string; /** The call task this is for, when a list is gone through. */ taskId?: string; /** They were called today already, and you want to again. */ again?: boolean; /** The window that calls. */ tab?: string }
+type Dial = { phone: string; contactId?: string | null; from?: string; /** The call task this is for, when a list is gone through. */ taskId?: string; /** They were called today already, and you want to again. */ again?: boolean; /** The window that calls. */ tab?: string; provider?: 'twilio' | 'bluebox' }
 /** Everything that has to be right before a phone rings. `connected` false means the CRM has no line of its own yet, `practice` that nobody is called. `from`: the number it goes out from. */
 export function prepareCall({ taskId, again, tab, ...input }: Dial) {
   if (taskId) input = { ...input, ...mayCall(taskId, again) }
@@ -39,15 +41,17 @@ export function prepareCall({ taskId, again, tab, ...input }: Dial) {
   const phone = normalizePhone(input.phone)
   if (!phone) throw new AppError(input.phone.trim() ? `"${input.phone.trim()}" is not a full phone number` : 'Enter a phone number')
   const contact = input.contactId ? getContact(input.contactId) : findByAddress({ phone })
-  const connected = readyState() != null, practice = practiceCall(contact, connected)
+  const provider = activeCallProvider({ preferTwilio: Boolean(input.from) || input.provider === 'twilio' })
+  const connected = provider != null, practice = practiceCall(contact, connected)
   if (contact?.sample && !practice) throw new AppError(`${nameFor(contact)} is a sample person with a made-up number, so there is nobody to call`, { code: 'sample' })
   // Somebody who was deleted and asked for no calls still gets none. Without that they are back as soon as you call them.
   for (const person of [contact, ...everybodyAt({ phone })]) if (person) assertCanContact({ ...person, name: nameFor(person) }, 'call')
   if (contact && wrongNumbers(contact.id).has(`${contact.id} ${phone}`)) throw new AppError(wrongNumberText(phone, nameFor(contact)), { status: 409, code: 'wrong_number' })
-  if (connected && !lineCalls(phone)) throw new AppError('Your CRM line can only call US and Canada numbers. Use your own phone for this one.')
-  if (tab && (connected || practice)) holdLine(tab)
+  if (provider && !provider.canDial(phone)) throw new AppError('Your CRM line can only call US and Canada numbers. Use your own phone for this one.')
+  if (tab && (provider?.capabilities.webrtc || practice)) holdLine(tab)
   const seen = contact && seesAll([contact.id])
-  return { phone, contactId: seen ? contact.id : null, name: seen ? contact.name : null, ...(contact && !seen && { of: contact.assignedId }), connected, practice, from: connected ? numberFor(contact?.id ?? null, 'voice', input.from ? [input.from] : undefined, byHand()) : null }
+  const transport: CallTransport = provider ? provider.transport : 'manual'
+  return { phone, contactId: seen ? contact.id : null, name: seen ? contact.name : null, ...(contact && !seen && { of: contact.assignedId }), connected, practice, transport, from: provider?.name === 'twilio' ? numberFor(contact?.id ?? null, 'voice', input.from ? [input.from] : undefined, byHand()) : null }
 }
 
 /** Twilio calls US and Canadian phones only for accounts it has verified. The browser just sees such a call end, so this is asked afterwards. Null: that is not why. */
@@ -69,7 +73,7 @@ function keepLogged(input: Logged): Call | Resulted {
   const handed = known && handoverOf(input.sid!) && (input.answered ? pickedUp(input.sid!, by ?? FIRST_ID) : known)
   if (handed) return handed
   const why = input.direction === 'out' ? 'You called them' : 'They called you', contact = input.contactId ? comeBack(input.contactId, why) : contactFor(input.phone, 'Call', why, () => (incoming ? personForNew(personOf(input.line)) : by))
-  const line = input.line || (defaultLine()?.number ?? null), other = normalizePhone(input.phone) ?? input.phone
+  const line = input.line || (isBlueboxCallId(input.sid) ? null : defaultLine()?.number ?? null), other = normalizePhone(input.phone) ?? input.phone
   const call = saveCall({
     contactId: contact.id, direction: input.direction, providerSid: input.sid, simulated: input.practice,
     status: input.sid ? (input.answered ? 'in_progress' : 'ringing') : input.practice && !input.outcome ? (input.answered ? 'completed' : 'no_answer') : picked(input.outcome),

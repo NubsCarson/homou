@@ -58,6 +58,8 @@ POST /google/open any
 POST /google/app owner prove
 * /google/* owner
 GET /phone/status any
+GET /phone/ready any
+GET /phone/bluebox any
 GET /phone/from any
 GET /phone/recordings/* any
 GET /phone/token calls
@@ -77,6 +79,7 @@ POST /phone/results calls
 PATCH /phone/results setup
 POST /phone/connect owner prove
 POST /phone/disconnect owner prove
+POST /phone/bluebox owner prove
 POST /phone/sync calls
 * /phone/* owner
 GET /mailboxes any

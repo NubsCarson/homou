@@ -1,6 +1,6 @@
 import { addDays, nextMonday, set } from 'date-fns'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, CalendarPlus, Check, CircleCheckBig, Grid3x3, MessageSquare, Mic, MicOff, Phone, PhoneForwarded, PhoneOff } from 'lucide-react'
+import { ArrowRight, CalendarPlus, Check, CircleCheckBig, ExternalLink, Grid3x3, MessageSquare, Mic, MicOff, Phone, PhoneForwarded, PhoneOff } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import type { CallResult, Resulted } from '@shared/calls'
@@ -44,7 +44,7 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
   const wrapUp = phase === 'ended' || phase === 'log', asking = live.hand?.how === 'asking' && phase === 'active', back = live.hand?.how === 'back' && phase === 'connecting', asked = live.hand?.how === 'asked'
   // A teammate has it now, and says how it went.
   const theirs = wrapUp && live.hand?.how === 'given' && !!live.hand.who.memberId
-  const how = [live.practice && 'Practice, nobody is called', phase === 'ended' && !live.manual && (live.answeredAt ? `Talked for ${duration((live.endedAt! - live.answeredAt) / 1000)}` : 'Not answered'), phase === 'active' && recording && !asking && !asked && 'Recording']
+  const how = [live.practice && 'Practice, nobody is called', live.bluebox && `Bluebox · ${live.bluebox.mode}`, phase === 'ended' && !live.manual && !live.bluebox && (live.answeredAt ? `Talked for ${duration((live.endedAt! - live.answeredAt) / 1000)}` : 'Not answered'), phase === 'active' && recording && !asking && !asked && 'Recording']
   return (
     <div className={cn('space-y-4', !docked && 'p-4')}>
       {docked ? (
@@ -84,6 +84,22 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
       )}
       {phase === 'active' && open === 'hand' && !live.hand?.talking && !asking && <HandOver live={live} first={first} controls={controls} />}
       {phase === 'active' && !asking && keypad && <div className="space-y-2">{sent && <p aria-label="Keys pressed" className="truncate text-center font-medium tabular-nums" dir="rtl">{sent}</p>}<Keypad onPress={d => { controls.press(d); setSent(s => s + d) }} /></div>}
+      {live.bluebox && (
+        <div className="space-y-2.5 rounded-md border bg-muted/40 p-3 text-[13px]">
+          <div className="space-y-1">
+            <p className="font-medium text-foreground">{live.bluebox.mode === 'Rehearsal' ? 'Rehearsal ready in Bluebox' : 'Confirm live dial in Bluebox'}</p>
+            <p className="text-pretty text-muted-foreground">
+              {live.bluebox.mode === 'Rehearsal'
+                ? 'Prepared locally in Rehearsal mode. Open Bluebox Console to run it without placing a real call.'
+                : `Prepared in Bluebox (${live.bluebox.mode}${live.bluebox.posture ? ` · ${live.bluebox.posture}` : ''}). Open Bluebox Console to approve live dialing.`}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="truncate font-mono text-xs text-muted-foreground">{live.bluebox.callId}</span>
+            <Button size="sm" asChild><a href={live.bluebox.consoleUrl} target="_blank" rel="noreferrer">Open Bluebox Console<ExternalLink /></a></Button>
+          </div>
+        </div>
+      )}
       {wrapUp && live.unlisted && <p className="text-[13px] text-muted-foreground">This is a teammate's own phone, so nothing is kept of the call.</p>}
       {wrapUp && live.hand?.how === 'given' && <Given live={live} first={first} controls={controls} />}
       {wrapUp && !docked && !live.unlisted && (!theirs || live.taskId) && <HowItWent live={live} controls={controls} />}
@@ -182,7 +198,7 @@ function NextSteps({ live, first, onDone }: { live: Live; first: string; onDone:
         {added ? <span className="flex items-center gap-1.5 px-1 text-[13px] text-muted-foreground"><Check className="size-4 text-success" />Task added</span>
           : <Button variant="ghost" size="sm" disabled={!live.contactId} aria-expanded={title !== null} onClick={() => setTask(title === null ? `Follow up with ${first}` : null)}><CircleCheckBig />Add task</Button>}
         <Button variant="ghost" size="sm" disabled={!live.contactId} onClick={text}><MessageSquare />Text</Button>
-        <Button size="sm" className="ml-auto" onClick={onDone}>Done</Button>
+        <Button size="sm" variant={live.bluebox ? 'outline' : 'default'} className="ml-auto" onClick={onDone}>Done</Button>
       </div>
     </>
   )
