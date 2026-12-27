@@ -42,7 +42,7 @@ export function ProfileSettings() {
   return (
     <div className="space-y-10">
       <Details me={me} />
-      <Group id="connections" title="My email and calendar" description={me.alone ? 'Your own account at Google.' : 'Your own account at Google. Nobody else can connect, open or disconnect it.'}><MyMailboxes /></Group>
+      <Group id="connections" title="My email and calendar" description={me.alone ? 'Your own email, and your calendar at Google.' : 'Your own email, and your calendar at Google. Nobody else can connect, open or disconnect them.'}><MyMailboxes /></Group>
       <MyCalendars />
       {signsIn(me) && <>
         {!me.alone && <Group id="calls" title="Calls"><MyNumbers /></Group>}

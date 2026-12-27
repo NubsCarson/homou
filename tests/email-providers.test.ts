@@ -88,9 +88,9 @@ describe('any mail server', () => {
 
   it('says what is wrong with a login and saves nothing of it', async () => {
     const wrong = await req('POST', '/mailboxes/connect', login({ smtpPass: 'not-the-password' }))
-    expect(wrong).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^Sending does not work yet\. 127\.0\.0\.1 did not accept the username or password/) } })
+    expect(wrong).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^Your mail server did not accept the username or password/) } })
     server.imapSays = c => (/^LOGIN/.test(c) ? 'NO [AUTHENTICATIONFAILED] No' : undefined)
-    expect((await req('POST', '/mailboxes/connect', login())).body.error).toMatch(/^Sending works, but reading does not yet\. 127\.0\.0\.1 did not accept/)
+    expect((await req('POST', '/mailboxes/connect', login())).body.error).toMatch(/^Sending works, but reading does not\. Your mail server did not accept/)
     server.imapSays = null
     expect((await req('POST', '/mailboxes/connect', login({ imap: { ...imap(), mailbox: 'Nowhere' } }))).body.error).toContain('no folder called "Nowhere"')
     expect((await req('POST', '/mailboxes/connect', login({ smtp: { ...smtp(), port: 1 } }))).body.error).toMatch(/Could not reach 127\.0\.0\.1 on port 1\. Is Proton Mail Bridge open/)
@@ -182,7 +182,7 @@ describe('any mail server', () => {
     server.echo = true
     await expect(readMailbox(id)).rejects.toThrow('did not accept the username or password')
     expect(box(id)).toMatchObject({ connected: true, fix: 'credentials' })
-    expect((await card('smtp')).problem).toMatchObject({ text: expect.stringMatching(/^sam@mail\.example\.com does not work right now\. 127\.0\.0\.1 did not accept/), fix: { label: 'Update the login', mailbox: id }, quiet: false })
+    expect((await card('smtp')).problem).toMatchObject({ text: expect.stringMatching(/^sam@mail\.example\.com does not work right now\. Your mail server did not accept/), fix: { label: 'Update the login', mailbox: id }, quiet: false })
     const maya = findByAddress({ email: 'maya@client.test' })!, out = await write(maya.id, id)
     expect(out).toMatchObject({ status: 'failed', error: expect.stringContaining('did not accept'), rfcMessageId: null })
     expect((await req('PATCH', `/mailboxes/${id}/credentials`, { smtp: { ...smtp(), host: 'localhost' } })).body.error).toContain('Type the password again')

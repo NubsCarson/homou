@@ -33,13 +33,13 @@ const withoutPassword = (text: string, pass: string, user: string) => [pass, Buf
 function say(kind: Kind, err: MailError, server: SmtpConfig | ImapConfig, pass: string): string {
   const { host, port, user } = server, folder = 'mailbox' in server && server.mailbox
   switch (kind) {
-    case 'login': return `${host} did not accept the username or password. Many providers want an app password, which you make in their settings.`
+    case 'login': return `Your mail server did not accept the username or password. Many providers want an app password, which you make in their settings.`
     case 'unsafe': return `${host} offers no safe connection, so your password was not sent. Check the server and the port.`
     case 'folder': return `There is no folder called "${folder}" at ${host}.`
     case 'offline': return `Could not reach ${host} on port ${port}. ${/^(localhost|127\.|::1)/i.test(host) ? 'Is Proton Mail Bridge open, or whatever runs there?' : 'Check the server, the port and your internet connection.'}`
-    case 'busy': return folder ? `${host} is busy right now. The CRM tries again by itself.` : `${host} says too many emails were sent for now. Try again later.`
-    case 'address': return `${host} did not accept one of the email addresses. Check them and try again.`
-    case 'refused': return `${host} said no: ${withoutPassword(err.response ?? err.message ?? '', pass, user).replace(/\s+/g, ' ').slice(0, 200)}`
+    case 'busy': return folder ? `Your mail server is busy right now. The CRM tries again by itself.` : `Your mail server says too many emails were sent for now. Try again later.`
+    case 'address': return `Your mail server did not accept one of the email addresses. Check them and try again.`
+    case 'refused': return `Your mail server said no: ${withoutPassword(err.response ?? err.message ?? '', pass, user).replace(/\s+/g, ' ').slice(0, 200)}`
   }
 }
 const fixOf = (kind: Kind) => (['login', 'unsafe', 'folder'].includes(kind) ? 'credentials' as const : null)
@@ -48,11 +48,11 @@ const trouble = (kind: Kind, message: string) => ({ message, fix: fixOf(kind), p
 export type MailServers = { smtp: SmtpConfig; smtpPass: string; imap?: ImapConfig; imapPass: string }
 export async function tryServers({ smtp, smtpPass, imap, imapPass }: MailServers): Promise<{ uidValidity: number; uidNext: number } | null> {
   if (!SMTP_SUPPORTED) throw new AppError(ONLY_AT_HOME)
-  const attempt = async <T>(what: string, cfg: SmtpConfig | ImapConfig, pass: string, job: Promise<T>) => {
-    try { return await job } catch (err) { throw new AppError(`${what} ${say(kindOf(err as MailError), err as MailError, cfg, pass)}`) }
+  const attempt = async <T>(cfg: SmtpConfig | ImapConfig, pass: string, job: Promise<T>, before = '') => {
+    try { return await job } catch (err) { throw new AppError(before + say(kindOf(err as MailError), err as MailError, cfg, pass)) }
   }
-  await attempt('Sending does not work yet.', smtp, smtpPass, verifySmtp(smtp, smtpPass))
-  return imap ? attempt('Sending works, but reading does not yet.', imap, imapPass, verifyImap(imap, imapPass)) : null
+  await attempt(smtp, smtpPass, verifySmtp(smtp, smtpPass))
+  return imap ? attempt(imap, imapPass, verifyImap(imap, imapPass), 'Sending works, but reading does not. ') : null
 }
 
 export async function sendViaSmtp(mailboxId: string, m: Outgoing): Promise<SendResult> {

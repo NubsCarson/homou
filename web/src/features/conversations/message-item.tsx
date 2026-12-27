@@ -165,7 +165,7 @@ function EmailCard({ message: m, contact, onToggle }: Props & { onToggle: (opene
         )}
       </article>
       <Failure message={m} />
-      <Meta message={m} icon={Mail} label="Email" address={my.several && m.provider === 'gmail' && mine ? `${out ? 'from' : 'to'} ${mine}` : undefined} />
+      <Meta message={m} icon={Mail} label="Email" address={my.several && m.provider !== 'practice' && mine ? `${out ? 'from' : 'to'} ${mine}` : undefined} />
     </div>
   )
 }

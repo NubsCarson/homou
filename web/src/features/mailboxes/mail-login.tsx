@@ -102,7 +102,7 @@ export function UpdateLogin({ id, label = 'Update the login', size = 'sm', varia
       <Button size={size} variant={variant} onClick={() => setOpen(true)}>{label}</Button>
       <Dialog open={open && !!mailbox} onOpenChange={setOpen}>
         <DialogContent className="max-h-[90svh] overflow-y-auto">
-          <DialogHeader><DialogTitle className="wrap-anywhere">{mailbox?.email}</DialogTitle><DialogDescription>{mailbox?.problem ?? 'It works right now.'}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle className="wrap-anywhere">{mailbox?.email}</DialogTitle><DialogDescription>It is tried first, and saved once it works.</DialogDescription></DialogHeader>
           {mailbox && mailbox.provider !== 'google' && <MailLogin key={mailbox.id} provider={mailbox.provider} mailbox={mailbox} onDone={() => setOpen(false)} />}
         </DialogContent>
       </Dialog>

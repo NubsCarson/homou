@@ -31,6 +31,7 @@ import { addAddress, connectLines } from './google-steps'
 export function AccountUses({ account: m }: { account: MailboxView }) {
   // Nobody else is meant to read what somebody wrote before.
   const theirs = !!m.memberId && m.memberId !== FIRST_ID, asks = m.asksWhose && m.syncMail, google = m.provider === 'google'
+  if (!m.readsMail) return <p className="text-[13px] text-pretty text-muted-foreground">It only sends. What people write to it does not come in here.</p>
   return (
     <div className="space-y-4">
       {asks && <AskWhose boxes={[m]} />}
@@ -188,7 +189,7 @@ export function useOpenRow(here: (m: MailboxView) => boolean) {
 export function AccountRow({ account: m, mine = false, several, main, open, onOpen }: { account: MailboxView; mine?: boolean; several: boolean; main: boolean; open: boolean; onOpen: () => void }) {
   const me = useMe(), { owner } = useOwner(), test = useMutation({ mutationFn: () => api.post<MailboxView>(`/mailboxes/${m.id}/check`), onSuccess: saved => { qc.setQueryData<MailboxView[]>(LIST, old => old?.map(x => (x.id === m.id ? saved : x))); if (!saved.problem) toast.success(`It works. ${m.provider === 'google' ? 'Google' : m.email} answered just now.`) } })
   const own = mine && !me?.alone, prefer = useMutation({ mutationFn: async () => { if (own) await api.patch('/me', { mailboxId: m.id }); else await patchMailbox(m.id, { main: true }) } })
-  const text = m.problem ?? endsText(m) ?? (m.importing ? 'Bringing in the last 90 days of email' : [m.syncMail && 'Email', m.syncCalendar && 'calendar'].filter(Boolean).join(' and ').replace(/^c/, 'C') || 'Only sends')
+  const text = m.problem ?? endsText(m) ?? (m.importing ? 'Bringing in the last 90 days of email' : [m.syncMail && m.readsMail && 'Email', m.syncCalendar && 'calendar'].filter(Boolean).join(' and ').replace(/^c/, 'C') || 'Only sends')
   return (
     <li>
       <div className={cn('relative flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5', several && 'hover:bg-muted/40')}>
