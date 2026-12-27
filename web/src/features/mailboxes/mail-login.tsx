@@ -62,7 +62,7 @@ export function MailLogin({ provider, mailbox, onDone, onCancel }: { provider: '
       return mailbox ? api.patch<MailboxView>(`/mailboxes/${mailbox.id}/credentials`, login) : api.post<MailboxView>('/mailboxes/connect', { provider, email: address, ...login })
     },
     onError: () => {},
-    onSuccess: now => { saved(now); toast.success(mailbox ? `${now.email} works again` : `${now.email} is connected`); onDone?.() },
+    onSuccess: now => { saved(now); toast.success(mailbox ? `${now.email} works again` : `${now.email} is connected`, { id: 'connected' }); onDone?.() },
   })
   const ready = !!address && (!!password || !!mailbox) && (resend || !!out.host.trim())
   const servers = <>
