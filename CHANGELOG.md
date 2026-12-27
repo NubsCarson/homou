@@ -47,6 +47,7 @@
 - Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
 - GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
 - Dictate in Ask AI: click the microphone, talk, and read it before you send it.
+- Have an answer of Ask AI read aloud: the speaker below it.
 - Notifications on your computer come only while you are not looking at the CRM, open the right record with a click, and can be chosen under My profile, also when you work alone.
 - While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay.
 - Find leads, AI Agents and Automations start in the middle of the page while there is nothing in them yet.

@@ -327,6 +327,7 @@ GoHighLevel is the measure: whatever a team does there with users, assigned cont
 | Faster answers are only there with an OpenAI API key, and count twice for the monthly limit | That is what OpenAI bills. Claude's own API has no fast mode for the three models used here, and a plan has no price that can be counted | |
 | Of the Codex models only GPT-5.3 Codex is known by name | OpenAI had switched off the others by July 2026, and this one goes on April 1, 2027. It is shown with that day | |
 | Dictation takes the best way there is: OpenAI or Groq with an API key, else the browser's own, and the Mac's own in the app | Claude takes no sound, so with Claude alone something else has to listen. In Electron the browser's own is reported to end with a network error, and only a Mac lets an app start its dictation | A speech model inside the app: free and private everywhere, but 100 to 200 MB to download and a new dependency |
+| An answer is read aloud by the voice of the browser or the computer, by the button below it | It is there on every Mac and Windows computer and costs nothing | Voices of an AI company: better, but every answer costs |
 | While a recording is going, Enter ends it and does not send | The words are only there after it stops, so sending would leave them out | Sending what is typed and throwing the recording away |
 | The log of AI use says that somebody dictated and what it cost, not what was said, and the recording is not kept | What was said stands in the box and may never be sent | Keeping the text like for every other call |
 
