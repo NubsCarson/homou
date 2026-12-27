@@ -9,6 +9,7 @@ import { duty } from '../lib/duty.ts'
 import { AppError, needs, notConnected, notFound } from '../lib/errors.ts'
 import { doneBefore, heldMessages } from '../lib/hold.ts'
 import { missingTags, render } from '../lib/merge.ts'
+import { asksInASentence, onlyAsksToStop, saysMinor } from '../lib/no-more.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { opensAt, zonesOf } from '../lib/their-time.ts'
 import { MAIN } from '../providers/google-auth.ts'
@@ -80,7 +81,7 @@ export const STOP = /^[\s.!]*(stop|stopall|unsubscribe|cancel|end|quit|revoke|op
 const START = /^[\s.!]*(start|unstop|yes)[\s.!]*$/i
 /** The same in their own words, which counts just as much. Only what can mean nothing else: "Don't text me before nine" is no such thing. */
 const NO_TEXTS = /\b(stop|quit) (texting|txting|messaging|contacting|spamming|bothering) (me|us|this number)\b|\bstop sending (me |us )?(any |more |these |your )*(texts?|sms|messages)\b|\b(do not|don'?t|never) (text|txt|message|contact) (me|us|this number)( again| any ?more| ever| please)*\s*([.!,;]|$)|\bno more (texts?|text messages|sms)\b|\b(take|remove) (me|us|my number|this number) (off|from) (your|the|this) (?!wait|guest)(\w+ )?list( please| now)?\s*([.!,;]|$)/i
-export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && NO_TEXTS.test(text.replace(/[’‘]/g, "'")))
+export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && (NO_TEXTS.test(text.replace(/[’‘]/g, "'")) || onlyAsksToStop(text) || asksInASentence(text, 'sms')))
 /** `history` is old mail being filed: it never reopens or wakes a conversation. Nobody waits for an answer to an automatic one. `written`: when you wrote it, which can be long before it goes out. */
 function bumpConversation(m: Message, history = false, automatic = false, written = m.createdAt) {
   const inbound = m.direction === 'in'
@@ -460,7 +461,7 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
   const { channel, provider, providerId } = input
   if (withDeleted(() => db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get())) return null
   // In a chat these are words like any other. Carriers only listen for them in texts.
-  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body)
+  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body), minor = inbound && !input.website && !input.history && !input.automatic && !input.bulk && saysMinor(input.body)
   const other = inbound ? input.from : input.to ?? ''
   const address = channel === 'sms' ? { phone: other } : { email: other }
   let contact = input.contactId ? withDeleted(() => getContact(input.contactId!)) : anybody(address)
@@ -508,8 +509,9 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
     logActivity({ type: input.website ? 'website_message' : `${channel}_received`, title: input.website ? input.subject! : channel === 'sms' ? 'Text received' : `Email received: ${input.subject ?? ''}`, contactId, meta: { messageId: row.id, preview: input.website ? row.body.slice(0, 160) : preview(row) } })
     if (stop) sayNo(row)
     else if (texted && START.test(input.body) && dnd.sms) setDnd(contactId, { sms: false }, 'Replied START. Texts turned back on')
-    notify(`${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })
-    if (!input.bulk) emit('message.received', { contactId, messageId: row.id, data: { channel, body: row.body, subject: row.subject } })
+    if (minor) { setDnd(contactId, { all: true }, 'May be a minor. Do not disturb turned on'); engine.stopFor(contactId, 'They may be a minor') }
+    notify(minor ? `${name} may be a minor` : `${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: minor ? `Automations have stopped for them and do not disturb is on. They wrote: ${preview(row)}` : preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })
+    if (!input.bulk && !minor) emit('message.received', { contactId, messageId: row.id, data: { channel, body: row.body, subject: row.subject } })
     return getMessage(row.id)
   }))
   return gone ? withDeleted(store) : store()

@@ -32,6 +32,8 @@
 
 **Automations and email**
 - Automations can be in folders. They stand at the top of the list: open one, drag an automation onto it, or use "Move to" in its menu.
+- "Please stop", "wrong number, stop", "remove my number" and other clear ways to say it turn texts off like STOP does, and end emails too. What stands below a reply is not taken for their own words, also when their email program speaks German, French, Spanish, Italian, Dutch or Portuguese.
+- Somebody who writes that they are a minor, or that the phone belongs to one, gets nothing more. Automations end for them, do not disturb is on, and you get a notice.
 - An email that could not be delivered is called "Bounced" everywhere, opens and clicks are "tracked", and people who write back have "replied".
 - Everything else goes on while thousands of people are added to an automation, also when they are shared out to your team or start a few at a time.
 
