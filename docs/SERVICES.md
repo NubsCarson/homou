@@ -91,6 +91,14 @@ Read on 2026-12-24. One driver for each way of talking, in `server/ai/providers/
 - 911 and 1-900 numbers are refused on purpose.
 - T-Mobile takes only so many texts a day from one registered business. What is over that fails with 30023, and the count starts again at midnight Pacific time. How many it is depends on the registration.
 
+## Bluebox
+- It answers on this computer only, at `http://127.0.0.1:4290`. `GET /health` says whether it is Bluebox, `GET /api/console/snapshot` has everything, and `POST /api/console/action` takes what its own page does, with the header `X-Bluebox-Console: 1`. The CRM only ever sends `prepareCall`, and `killCall` for one that has not begun.
+- `prepareCall` answers with everything there is and not with the id of the new call. It is the last one to that number that is still `CallPrepared`.
+- A real call needs a yes there, the number on its list, a posture other than `LocalSafe` and no kill switch. `inTheWay` says which one is missing.
+- It does not say when a call began or ended. The first and the last thing that was said do, and otherwise when the CRM saw it, which looks every 3 seconds while a call is open.
+- It has no address for a recording. The file lies in `recordings` in the folder that the snapshot names, and is not always there when the snapshot says that it was saved.
+- There is no word on whether somebody picked up. When only we spoke, it counts as no answer.
+
 ## Supabase
 - The token is made on [their page](https://supabase.com/dashboard/account/tokens), and what each request needs is in [their list](https://supabase.com/docs/guides/platform/personal-access-tokens#permission-scopes). The names on the screen are the ones from there. Seeing the projects is "Projects (account-wide)", which is not "Project settings". Reading the Data API settings takes "Data API JWT secret" next to "Data API config". A token is made for projects that exist, so the project comes first. The list the CRM shows is `TOKEN_RIGHTS` in `shared/sync.ts`.
 - Running SQL through the Management API is marked as beta there and can change.
