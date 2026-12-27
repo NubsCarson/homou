@@ -209,6 +209,20 @@ describe('any mail server', () => {
     expect(await to(/^END/, '554 5.7.1 Looks like spam\r\n')).toContain('Looks like spam')
     expect(box(id).problem).toBeNull()
   })
+  it('never sends an email of an automation twice when nobody knows whether it went out', async () => {
+    server.sent = []
+    server.smtpSays = c => (c === 'END' ? 'HANG UP' : undefined)
+    const out = await campaign(person().id, id)
+    expect(out).toMatchObject({ status: 'failed', error: expect.stringContaining('may have arrived') })
+    server.smtpSays = null
+    expect(await retryMessage(out.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('may have arrived') })
+    expect(server.sent).toHaveLength(1)
+    server.imapSays = c => (/^EXAMINE/.test(c) ? 'NO [UNAVAILABLE] Try again later' : undefined)
+    await readMailbox(id).catch(() => {})
+    server.imapSays = null
+    expect((await write(person().id, id)).status).toBe('sent')
+    expect(box(id).problem).toBeNull()
+  })
   it('keeps passwords out of answers, the log and what goes to Supabase', async () => {
     const all = JSON.stringify([db.select().from(mailboxes).all(), db.select().from(settings).all(), (await req('GET', '/mailboxes')).text, (await req('GET', '/connections/cards')).text, (await req('GET', '/connections')).text, db.select().from(messages).all(), said])
     for (const password of ['example-app-password', 'another-app-password', 'not-the-password']) for (const form of [password, Buffer.from(password).toString('base64'), Buffer.from(`\0${server.user}\0${password}`).toString('base64')]) expect(all).not.toContain(form)

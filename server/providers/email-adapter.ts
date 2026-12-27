@@ -1,4 +1,4 @@
-import { and, count, eq, inArray } from 'drizzle-orm'
+import { and, count, eq, inArray, ne } from 'drizzle-orm'
 import type { EmailProvider, Mailbox, MailboxView } from '../../shared/campaigns.ts'
 import { db, mailboxes, messages, withDeleted } from '../db/index.ts'
 import { teamAddress } from '../lib/address.ts'
@@ -23,10 +23,13 @@ export function isProviderConnected(m: Pick<Mailbox, 'id' | 'provider' | 'config
   const { apiKey, smtpPass } = keysOf(m.id)
   return m.provider === 'resend' ? !!apiKey : !!smtpPass && !!m.config?.smtp
 }
-export const connectedMailboxIds = (): string[] => [...accountIds(), ...db.select().from(mailboxes).all().filter(m => m.provider !== 'google' && isProviderConnected(m)).map(m => m.id)]
+const notAtGoogle = () => db.select().from(mailboxes).where(ne(mailboxes.provider, 'google')).orderBy(mailboxes.createdAt).all().filter(isProviderConnected).map(m => m.id)
+export const connectedMailboxIds = (): string[] => [...accountIds(), ...notAtGoogle()]
 export function mainEmailAccount(): string {
-  const others = teammates(), chosen = getSetting<string>('main_account'), ids = connectedMailboxIds().filter(id => !others.has(id))
-  return chosen && ids.includes(chosen) ? chosen : ids.some(id => providerOf(id) === 'google') ? mainAccount() : ids[0] ?? MAIN
+  const elsewhere = notAtGoogle()
+  if (!elsewhere.length) return mainAccount()
+  const others = teammates(), chosen = getSetting<string>('main_account'), [first, ...more] = elsewhere.filter(id => !others.has(id))
+  return chosen && [first, ...more].includes(chosen) ? chosen : accountIds().some(id => !others.has(id)) ? mainAccount() : first ?? MAIN
 }
 export function providerMailbox(id: string): MessageProvider {
   const row = mailboxRow(id)

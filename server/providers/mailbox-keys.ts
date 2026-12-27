@@ -32,7 +32,7 @@ export function noteTrouble(id: string, way: Trouble['way'], said: Said) {
 }
 export function endTrouble(id: string, way?: Trouble['way']) {
   const { trouble } = mailboxState(id)
-  if (!trouble || (way && trouble.way !== way)) return
+  if (!trouble || (way && trouble.way !== way && !trouble.passes)) return
   patchMailbox(id, { trouble: null })
   changed('mailboxes', 'connections', 'me')
 }

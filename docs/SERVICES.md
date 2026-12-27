@@ -76,6 +76,7 @@ Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has
 - **A server elsewhere has to encrypt** before the password goes out, also when it says that it cannot.
 - Reading asks for the folder with `EXAMINE`, so nothing is marked as read over there. How far it got is the number of the last email (`UID`). When a server counts anew (`UIDVALIDITY`), the last week is read again, and the Message-ID keeps out what is here.
 - Gmail reads the Bcc line of an email and takes it out. Other servers pass it on to everybody, so it is not written at all.
+- When the connection breaks right after the email was handed over, nobody knows whether it went out, and there is no Sent folder to look in. An automation does not send that one again, only a person does.
 - A login that was refused is not tried again by itself, because some providers lock the account.
 
 ## Twilio

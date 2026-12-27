@@ -39,7 +39,8 @@ function readContent(payload: MimePart) {
 }
 
 function handleUnsubscribe(ref: string, { at, payload }: Inbound): boolean {
-  const token = /^\s*unsubscribe[\s:]+([\w-]{10,64})\s*$/i.exec(header(payload, 'Subject') ?? '')?.[1], send = token && db.select().from(emailSends).where(eq(emailSends.token, token)).get()
+  const token = /^\s*unsubscribe[\s:]+([\w-]{10,64})\s*$/i.exec(header(payload, 'Subject') ?? '')?.[1]
+  const send = token && db.select().from(emailSends).where(eq(emailSends.token, token)).get()
   if (send) noteEvent(send.messageId, { type: 'unsubscribe', at, ref: `unsubscribe:${ref}` })
   return !!send
 }

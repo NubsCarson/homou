@@ -53,7 +53,7 @@ export class FakeMailServer {
       talk.say(user === this.user && password === this.password ? '235 Welcome\r\n' : `535 5.7.8 No${this.echo ? ` for ${given} which is ${password}` : ''}\r\n`)
     }
     return (line: string, talk: Talk) => {
-      if (step === 'data') { if (line === '.') { step = 'commands'; const no = this.smtpSays?.('END'); if (!no) this.sent.push(email); return talk.say(no ?? '250 Taken\r\n') } email.raw += `${line.replace(/^\./, '')}\r\n`; return }
+      if (step === 'data') { if (line === '.') { step = 'commands'; const no = this.smtpSays?.('END'); if (!no || no === 'HANG UP') this.sent.push(email); return no === 'HANG UP' ? talk.end() : talk.say(no ?? '250 Taken\r\n') } email.raw += `${line.replace(/^\./, '')}\r\n`; return }
       this.heard.push(line)
       if (step === 'login') { step = 'commands'; return login(line, talk) }
       const no = this.smtpSays?.(line)
