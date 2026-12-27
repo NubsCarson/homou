@@ -1,12 +1,22 @@
 import { AppError } from '../lib/errors.ts'
 import { getSetting } from '../lib/settings.ts'
+import { DEFAULT_BLUEBOX_URL, validateBlueboxUrl } from '../providers/bluebox-calls.ts'
 import { keyName, modeOf, urls } from './companies.ts'
 import { explain } from './providers/problems.ts'
 import { SaidNo } from './providers/wire.ts'
 
 /** Audio transcription and optional local speech synthesis for Ask AI. Local Bluebox is preferred on this computer; OpenAI Whisper works anywhere. */
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024
-export const voiceTargets = { bluebox: 'http://127.0.0.1:4290' }
+export const voiceTargets = { bluebox: DEFAULT_BLUEBOX_URL }
+
+function blueboxBaseUrl() {
+  if (voiceTargets.bluebox !== DEFAULT_BLUEBOX_URL) return voiceTargets.bluebox
+  const configured = getSetting<string>('bluebox_url')
+  if (typeof configured === 'string' && configured.trim()) {
+    try { return validateBlueboxUrl(configured) } catch { /* fall back to default loopback */ }
+  }
+  return voiceTargets.bluebox
+}
 
 export type TranscribeInput = {
   audio: Uint8Array
@@ -38,7 +48,7 @@ export async function transcribeAudio(input: TranscribeInput): Promise<Transcrib
 
   if (!process.env.CRM_HOST) {
     try {
-      const res = await sendTranscription(`${voiceTargets.bluebox}/v1/audio/transcriptions`, {}, input, 15_000)
+      const res = await sendTranscription(`${blueboxBaseUrl()}/v1/audio/transcriptions`, {}, input, 15_000)
       if (res.ok) {
         const data = await res.json().catch(() => null) as { text?: unknown } | null
         if (typeof data?.text === 'string') return { text: data.text.trim(), provider: 'bluebox' }
@@ -73,16 +83,17 @@ export async function transcribeAudio(input: TranscribeInput): Promise<Transcrib
   )
 }
 
-export async function speakAudio(text: string, voice = 'alloy'): Promise<{ audio: ArrayBuffer; mime: string; provider: 'bluebox' }> {
+export async function speakAudio(text: string, voice?: string): Promise<{ audio: ArrayBuffer; mime: string; provider: 'bluebox' }> {
   if (process.env.CRM_HOST) throw new AppError('Local voice playback only works while the CRM runs on your own computer.', { status: 503, code: 'offline' })
+  const chosenVoice = voice?.trim() || getSetting<string>('bluebox_voice_id')?.trim() || 'alloy'
   try {
-    const res = await fetch(`${voiceTargets.bluebox}/v1/audio/speech`, {
+    const res = await fetch(`${blueboxBaseUrl()}/v1/audio/speech`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'tts-1', input: text, voice }),
+      body: JSON.stringify({ model: 'tts-1', input: text, voice: chosenVoice }),
       signal: AbortSignal.timeout(15_000),
     })
-    if (res.ok) return { audio: await res.arrayBuffer(), mime: res.headers.get('content-type') || 'audio/mpeg', provider: 'bluebox' }
+    if (res.ok) return { audio: await res.arrayBuffer(), mime: res.headers.get('content-type') || 'audio/wav', provider: 'bluebox' }
   } catch { /* Local Bluebox is optional; the browser falls back to built-in speech. */ }
   throw new AppError('Local voice playback is not running on this computer.', { status: 503, code: 'offline' })
 }

@@ -6,8 +6,10 @@ import { seed } from '../server/db/seed.ts'
 import { setSecret, removeSetting, setSetting } from '../server/lib/settings.ts'
 import { createContact } from '../server/services/contacts.ts'
 import { todayView } from '../server/services/reports.ts'
+import { parseOrgLinks } from '../server/routes/crm.ts'
 import { createToken, revokeToken } from '../server/services/tokens.ts'
 import { FIRST_ID } from '../shared/team.ts'
+import { splitLinkifiedText } from '../web/src/components/app/linkified-text.tsx'
 
 const HOUR = 3_600_000
 const DAY = 86_400_000
@@ -38,10 +40,10 @@ afterEach(() => {
 })
 
 describe('Home /api/reports/today upcoming tasks and pending approvals', () => {
-  it('returns the next 5 open tasks due in the next 14 days ordered by due date and priority', async () => {
+  it('counts all open non-today tasks (including >14 days out and undated) while ordering nearest-due first', async () => {
     const tomorrow = NOW + DAY
     db.insert(tasks).values([
-      { title: 'Due in 20 days (outside horizon)', dueAt: NOW + 20 * DAY, priority: 'high' },
+      { title: 'Due in 20 days (still counted)', dueAt: NOW + 20 * DAY, priority: 'high' },
       { title: 'Completed tomorrow', dueAt: tomorrow, priority: 'high', completedAt: NOW - HOUR },
       { title: 'Tomorrow low', dueAt: tomorrow + HOUR, priority: 'low' },
       { title: 'Tomorrow high', dueAt: tomorrow + HOUR, priority: 'high' },
@@ -49,12 +51,12 @@ describe('Home /api/reports/today upcoming tasks and pending approvals', () => {
       { title: 'Day 5 task', dueAt: NOW + 5 * DAY, priority: 'none' },
       { title: 'Day 7 task', dueAt: NOW + 7 * DAY, priority: 'high' },
       { title: 'Day 10 task', dueAt: NOW + 10 * DAY, priority: 'low' },
-      { title: 'Undated task ignored while dated upcoming exist', priority: 'high' },
+      { title: 'Undated high task', priority: 'high' },
     ]).run()
 
     const view = todayView(NOW, 'America/Los_Angeles')
     expect(view.tasks).toEqual([])
-    expect(view.upcomingTasksTotal).toBe(6)
+    expect(view.upcomingTasksTotal).toBe(8)
     expect(view.upcomingTasks.map(t => t.title)).toEqual([
       'Tomorrow high',
       'Tomorrow low',
@@ -68,6 +70,28 @@ describe('Home /api/reports/today upcoming tasks and pending approvals', () => {
     expect(Array.isArray(http.body.upcomingTasks)).toBe(true)
     expect(typeof http.body.upcomingTasksTotal).toBe('number')
     expect(typeof http.body.pendingApprovals).toBe('number')
+  })
+
+  it('orders nearest-due dated tasks first (including >14d) followed by undated high-priority tasks', () => {
+    db.insert(tasks).values([
+      { title: 'Due in 25 days', dueAt: NOW + 25 * DAY, priority: 'medium' },
+      { title: 'Due tomorrow', dueAt: NOW + DAY, priority: 'low' },
+      { title: 'Undated low', priority: 'low', createdAt: NOW - 2_000 },
+      { title: 'Undated high', priority: 'high', createdAt: NOW - 1_000 },
+      { title: 'Undated medium', priority: 'medium', createdAt: NOW },
+      { title: 'Due today', dueAt: NOW + HOUR, priority: 'high' },
+    ]).run()
+
+    const view = todayView(NOW, 'America/Los_Angeles')
+    expect(view.tasks.map(t => t.title)).toEqual(['Due today'])
+    expect(view.upcomingTasksTotal).toBe(5)
+    expect(view.upcomingTasks.map(t => t.title)).toEqual([
+      'Due tomorrow',
+      'Due in 25 days',
+      'Undated high',
+      'Undated medium',
+      'Undated low',
+    ])
   })
 
   it('falls back to the next 5 undated open tasks prioritized by high priority when none have due dates', () => {
@@ -149,5 +173,60 @@ describe('Home setup checklist accuracy for Resend/SMTP, Bluebox, and MCP API to
 
     revokeToken(FIRST_ID, tok.id)
     expect(step('ai').done).toBe(false)
+  })
+})
+
+describe('Optional CRM_ORGS multi-org switcher parsing and /api/account exposure', () => {
+  const prevOrgs = process.env.CRM_ORGS
+  afterEach(() => {
+    if (prevOrgs === undefined) delete process.env.CRM_ORGS
+    else process.env.CRM_ORGS = prevOrgs
+  })
+
+  it('omits orgs when CRM_ORGS is unset, malformed, single-entry, or contains unsafe URLs', async () => {
+    expect(parseOrgLinks(undefined)).toBeUndefined()
+    expect(parseOrgLinks('not-json')).toBeUndefined()
+    expect(parseOrgLinks('{"id":"a"}')).toBeUndefined()
+    expect(parseOrgLinks(JSON.stringify([{ id: 'only', name: 'Only Org', url: 'http://127.0.0.1:4758' }]))).toBeUndefined()
+    expect(parseOrgLinks(JSON.stringify([
+      { id: 'ok', name: 'Valid', url: 'http://127.0.0.1:4758' },
+      { id: 'xss', name: 'Bad', url: 'javascript:alert(1)' },
+      { id: 'http-remote', name: 'Insecure', url: 'http://example.com' },
+      { id: 'creds', name: 'Creds', url: 'https://user:pass@example.com' },
+    ]))).toBeUndefined()
+
+    delete process.env.CRM_ORGS
+    const plain = await req('GET', '/account')
+    expect(plain.status).toBe(200)
+    expect('orgs' in plain.body).toBe(false)
+  })
+
+  it('exposes validated loopback and https org links on GET /api/account when 2+ entries exist', async () => {
+    process.env.CRM_ORGS = JSON.stringify([
+      { id: 'alpha-phone', name: 'Alpha Phone', subtitle: 'Shared · Nubs + Shaw', url: 'http://127.0.0.1:4758/' },
+      { id: 'portfolio', name: 'Venture Portfolio', subtitle: '4 Solo Ventures', url: 'http://localhost:4759' },
+      { id: 'personal', name: 'Personal HQ', subtitle: 'Local-Only', url: 'https://hq.example.com', localOnly: true },
+      { id: 'bad', name: 'Blocked', url: 'javascript:void(0)' },
+    ])
+
+    const res = await req('GET', '/account')
+    expect(res.status).toBe(200)
+    expect(res.body.orgs).toEqual([
+      { id: 'alpha-phone', name: 'Alpha Phone', subtitle: 'Shared · Nubs + Shaw', url: 'http://127.0.0.1:4758' },
+      { id: 'portfolio', name: 'Venture Portfolio', subtitle: '4 Solo Ventures', url: 'http://localhost:4759' },
+      { id: 'personal', name: 'Personal HQ', subtitle: 'Local-Only', url: 'https://hq.example.com', localOnly: true },
+    ])
+  })
+})
+
+describe('LinkifiedText URL splitting and trailing punctuation stripping', () => {
+  it('extracts http(s) URLs cleanly, strips trailing punctuation, and never linkifies javascript: URIs', () => {
+    expect(splitLinkifiedText('See (https://github.com/AlphaPhone/alpha/pull/42). Also https://www.wrenchgroup.com/contact, and javascript:alert(1)')).toEqual([
+      { type: 'text', value: 'See (' },
+      { type: 'link', href: 'https://github.com/AlphaPhone/alpha/pull/42' },
+      { type: 'text', value: '). Also ' },
+      { type: 'link', href: 'https://www.wrenchgroup.com/contact' },
+      { type: 'text', value: ', and javascript:alert(1)' },
+    ])
   })
 })

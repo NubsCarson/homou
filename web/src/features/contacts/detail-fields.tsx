@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import type { FieldKind } from '@shared/fields'
 import type { CustomField } from '@shared/types'
 import { FieldInput } from '@/components/app/field-input'
+import { LinkifiedText } from '@/components/app/linkified-text'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -27,11 +28,28 @@ export const OpenLink = ({ href }: { href: string }) => <Button asChild variant=
 export type Row = { id: string; label: string; kind?: FieldKind; value: any; onSave: (value: any) => void; choices?: { value: string; label: string }[]; placeholder?: string }
 /** One value you click to change. It saves when you leave it. */
 export function DetailField({ id, label, kind = 'text', value, onSave, choices, placeholder = 'Add' }: Row) {
+  const [editing, setEditing] = useState(false)
   const href = kind === 'url' ? webLink(value) : null
   const save = (v: unknown) => onSave(kind === 'date' ? dayValue(v) : v)
+  const longtext = kind === 'longtext' && typeof value === 'string' && value.trim().length > 0
   return (
     <DetailRow label={label} htmlFor={id} date={kind === 'date'} empty={!value} action={href ? <OpenLink href={href} /> : (kind === 'email' || kind === 'phone') && value ? <CopyButton text={value} label={`Copy ${label.toLowerCase()}`} /> : undefined}>
-      {kind === 'checkbox' ? <div className="flex h-8 items-center px-2"><FieldInput id={id} kind={kind} value={value} onChange={save} /></div> : <FieldInput id={id} kind={kind} value={value} onChange={save} options={choices} placeholder={kind === 'date' ? undefined : placeholder} className={kind === 'select' ? 'w-full' : undefined} />}
+      {kind === 'checkbox' ? <div className="flex h-8 items-center px-2"><FieldInput id={id} kind={kind} value={value} onChange={save} /></div>
+        : longtext && !editing ? (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label={`Edit ${label}`}
+            onClick={e => {
+              if ((e.target as HTMLElement).closest('a') || window.getSelection()?.toString()) return
+              setEditing(true)
+            }}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditing(true) } }}
+            className="min-h-8 cursor-text rounded-md border border-transparent px-2 py-1.5 text-sm leading-relaxed whitespace-pre-wrap break-words outline-none hover:border-input focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+          >
+            <LinkifiedText text={value} />
+          </div>
+        ) : <FieldInput id={id} kind={kind} value={value} onChange={save} options={choices} placeholder={kind === 'date' ? undefined : placeholder} className={kind === 'select' ? 'w-full' : undefined} autoFocus={editing} onBlur={editing ? () => setEditing(false) : undefined} />}
     </DetailRow>
   )
 }

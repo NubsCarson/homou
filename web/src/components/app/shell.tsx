@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bot, Building2, ScanSearch, CalendarDays, ChartNoAxesColumn, CircleCheckBig, FolderClosed, House, Inbox, KanbanSquare, MessagesSquare, Moon, Phone, Search, Settings, Sparkles, Sun, Target, Users, Zap, type LucideIcon } from 'lucide-react'
+import { Bot, Building2, ScanSearch, CalendarDays, ChartNoAxesColumn, Check, ChevronsUpDown, CircleCheckBig, FolderClosed, House, Inbox, KanbanSquare, Lock, MessagesSquare, Moon, Phone, Search, Settings, Sparkles, Sun, Target, Users, Zap, type LucideIcon } from 'lucide-react'
 import { useTheme } from 'next-themes'
-import { createContext, use, useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, use, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router'
 import type { Right } from '@shared/team'
+import type { OrgLink } from '@shared/types'
 import { Letters, Mark } from '@/components/app/logo'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Kbd } from '@/components/ui/kbd'
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -73,6 +75,65 @@ function TopAction({ onOpen, ...props }: { onOpen: () => void } & React.Componen
 const isAt = (pathname: string, root: string) => pathname === root || pathname.startsWith(`${root}/`)
 /** On the chat page the address says which chat is open. Elsewhere it is the one in the panel. */
 const threadInView = () => { const [, page, id] = location.pathname.split('/'); return page === 'chat' ? id ?? null : currentThread() }
+
+function isCurrentOrg(org: OrgLink, exactMatched: boolean): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const target = new URL(org.url)
+    if (window.location.origin === target.origin) return true
+    if (exactMatched) return false
+    const loopback = (h: string) => h === '127.0.0.1' || h === 'localhost'
+    return window.location.protocol === target.protocol && window.location.port === target.port && loopback(window.location.hostname) && loopback(target.hostname)
+  } catch {
+    return false
+  }
+}
+
+function OrgSwitcher({ orgs, children }: { orgs: OrgLink[]; children: ReactNode }) {
+  const exactMatched = typeof window !== 'undefined' && orgs.some(o => {
+    try { return window.location.origin === new URL(o.url).origin } catch { return false }
+  })
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-org-switcher=""
+          aria-label="Switch workspace"
+          className="-ml-1 flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {children}
+          <ChevronsUpDown className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-60">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Workspaces</DropdownMenuLabel>
+        {orgs.map(org => {
+          const current = isCurrentOrg(org, exactMatched)
+          return (
+            <DropdownMenuItem key={org.id} asChild className={cn('cursor-pointer py-2', current && 'bg-accent/60')}>
+              <a href={org.url} onClick={e => { if (current) e.preventDefault() }} className="flex items-center gap-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate font-medium">{org.name}</span>
+                    {org.localOnly && (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                        <Lock className="size-2.5" />
+                        {org.subtitle && /local/i.test(org.subtitle) ? null : 'Local-Only'}
+                      </span>
+                    )}
+                  </span>
+                  {org.subtitle && <span className="block truncate text-xs text-muted-foreground">{org.subtitle}</span>}
+                </span>
+                {current && <Check className="size-4 shrink-0 text-brand" aria-label="Current workspace" />}
+              </a>
+            </DropdownMenuItem>
+          )
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
 
 export function Shell() {
   useLiveUpdates()
@@ -169,8 +230,17 @@ export function Shell() {
           <SidebarHeader className="top-row relative gap-1.5 p-2">
             {/* On a Mac the window's buttons have the first row, with nothing of ours but the bell at its other end. It is gone before it would pass behind them as the menu folds away. */}
             <div className="mt-[max(0px,calc(var(--room-top-left)-0.75rem))] flex h-7 items-center gap-2 pr-10 pl-2">
-              <span data-film="mark" className="size-5 shrink-0"><Mark ofWord={account?.businessName === ''} /></span>
-              <span data-film="name" className={cn('h-5 font-semibold tracking-tight', account?.businessName && 'truncate')}>{account && (account.businessName || <Letters />)}</span>
+              {account?.orgs && account.orgs.length > 1 ? (
+                <OrgSwitcher orgs={account.orgs}>
+                  <span data-film="mark" className="size-5 shrink-0"><Mark ofWord={account.businessName === ''} /></span>
+                  <span data-film="name" className={cn('h-5 font-semibold tracking-tight', account.businessName && 'truncate')}>{account.businessName || <Letters />}</span>
+                </OrgSwitcher>
+              ) : (
+                <>
+                  <span data-film="mark" className="size-5 shrink-0"><Mark ofWord={account?.businessName === ''} /></span>
+                  <span data-film="name" className={cn('h-5 font-semibold tracking-tight', account?.businessName && 'truncate')}>{account && (account.businessName || <Letters />)}</span>
+                </>
+              )}
             </div>
             <NotificationsMenu className="absolute top-[max(0.5rem,calc((var(--room-top-left)-1.75rem)/2))] right-4 in-[.app]:transition-opacity in-[.app]:delay-100 in-[.app]:duration-75 in-[.app]:group-data-[state=collapsed]:opacity-0 in-[.app]:group-data-[state=collapsed]:delay-0" />
             <ProjectSwitcher />

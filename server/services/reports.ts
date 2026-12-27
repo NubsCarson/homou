@@ -114,7 +114,7 @@ function setupSteps(): TodayView['setup'] {
  */
 export function todayView(now = Date.now(), timezone = getAccount().timezone, who?: Whose): HomeView {
   const day = today(timezone, now)
-  const start = startOf(day, timezone), end = startOf(nextDay(day), timezone), horizon = startOf(nextDay(day, 15), timezone)
+  const start = startOf(day, timezone), end = startOf(nextDay(day), timezone)
   const week = now - 7 * DAY, month = now - 30 * DAY, mine = countsFor(who), me = currentActor().by ?? FIRST_ID
   /** Everybody a meeting is with has it on their day. One without a person is the first one's. */
   const isWith = (a: { assignedId: string | null; withIds: string[] }) => !who || (who !== 'none' && [a.assignedId ?? FIRST_ID, ...a.withIds].includes(who === 'me' || who === 'both' ? me : who))
@@ -127,14 +127,12 @@ export function todayView(now = Date.now(), timezone = getAccount().timezone, wh
   const openTasks = listTasks({ done: false, who })
   const dueTasks = openTasks.filter(t => t.dueAt != null && t.dueAt < end)
   const datedUpcoming = openTasks
-    .filter(t => t.dueAt != null && t.dueAt >= end && t.dueAt < horizon)
+    .filter(t => t.dueAt != null && t.dueAt >= end)
     .sort((a, b) => a.dueAt! - b.dueAt! || PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || b.createdAt - a.createdAt)
-  const undatedOpen = datedUpcoming.length
-    ? []
-    : openTasks
-        .filter(t => t.dueAt == null)
-        .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || b.createdAt - a.createdAt)
-  const upcomingPool = datedUpcoming.length ? datedUpcoming : undatedOpen
+  const undatedOpen = openTasks
+    .filter(t => t.dueAt == null)
+    .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || b.createdAt - a.createdAt)
+  const upcomingPool = [...datedUpcoming, ...undatedOpen]
   return {
     appointments: listAppointments({ from: start, to: end }).filter(isWith).filter(a => a.status !== 'cancelled' && a.status !== 'invalid'),
     tasks: dueTasks,

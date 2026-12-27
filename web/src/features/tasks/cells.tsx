@@ -195,7 +195,7 @@ export const NotesCell = memo(function NotesCell({ task, inline }: CellProps & {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild><button ref={cell} type="button" aria-label={t.description ? `Notes: ${t.description.slice(0, 80)}. Change` : 'Add notes'} title={t.description ?? undefined} onKeyDown={typeToOpen(setOpen)} className={CELL}>{t.description ? <span className="truncate text-muted-foreground">{t.description.replace(/\s+/g, ' ')}</span> : <span className={HINT}>Notes</span>}</button></PopoverTrigger>
-      <PopoverContent className="w-80 p-1" align="end" collisionPadding={8} onCloseAutoFocus={stay}><NotesBox key={times} {...box} onDone={() => setOpen(false)} /></PopoverContent>
+      <PopoverContent className="w-96 max-w-[calc(100vw-1rem)] p-1" align="end" collisionPadding={8} onCloseAutoFocus={stay}><NotesBox key={times} {...box} onDone={() => setOpen(false)} /></PopoverContent>
     </Popover>
   )
 })
@@ -203,6 +203,7 @@ export const NotesCell = memo(function NotesCell({ task, inline }: CellProps & {
 /** The circle, the words, and what is rarely needed at the end. */
 export const MainCell = memo(function MainCell({ task, within, sheet }: CellProps) {
   const { ticked, tick } = useTick(task)
+  const [notesOpen, setNotesOpen] = useState(false)
   if (task.id === NEW) return <div className="flex items-center gap-2 pl-px"><span aria-hidden className="size-[18px] shrink-0 rounded-full border-[1.5px] border-dashed border-muted-foreground/40" /><TitleCell task={task} within={within} /></div>
   return (
     <div className="relative flex min-w-0 items-center gap-2 pl-px">
@@ -210,7 +211,18 @@ export const MainCell = memo(function MainCell({ task, within, sheet }: CellProp
       <TitleCell task={task} struck={ticked} />
       <Whose task={task} face={!!within} />
       {/* The Tasks page has a column for them. */}
-      {within && task.description && <span title={task.description} className="mr-1 shrink-0"><StickyNote className="size-3 text-muted-foreground" aria-label="Has notes" /></span>}
+      {within && task.description && (
+        <Popover open={notesOpen} onOpenChange={setNotesOpen}>
+          <PopoverTrigger asChild>
+            <button type="button" title={task.description} aria-label="Show task notes" onClick={e => e.stopPropagation()} className="mr-1 shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+              <StickyNote className="size-3" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent className="w-96 max-w-[calc(100vw-1rem)] p-1" align="end" collisionPadding={8}>
+            <NotesBox value={task.description} onSave={description => void patchTask(task.id, { description })} onDone={() => setNotesOpen(false)} />
+          </PopoverContent>
+        </Popover>
+      )}
       {task.source !== 'me' && (task.source === 'agent' ? <Bot className="mr-1 size-3 shrink-0 text-muted-foreground" aria-label="Added by AI" /> : <Zap className="mr-1 size-3 shrink-0 text-muted-foreground" aria-label="Added by an automation" />)}
       <TaskActions task={task} within={within} sheet={sheet} className="absolute inset-y-0 right-1 my-auto opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 has-data-[state=open]:opacity-100 pointer-coarse:opacity-100" />
     </div>

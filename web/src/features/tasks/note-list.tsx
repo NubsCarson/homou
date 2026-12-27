@@ -7,6 +7,7 @@ import TextareaAutosize from 'react-textarea-autosize'
 import { toast } from 'sonner'
 import { FIRST_ID } from '@shared/team'
 import type { NoteView } from '@shared/types'
+import { splitLinkifiedText } from '@/components/app/linkified-text'
 import { PersonAvatar, PersonPicker, usePeople } from '@/components/app/person'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -25,13 +26,48 @@ const notes = optimistic<NoteView>('notes')
 export function Markdown({ text, className }: { text: string; className?: string }) {
   const html = useMemo(() => {
     const clean = DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: true }), { ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'del', 'a', 'ul', 'ol', 'li', 'blockquote', 'code', 'pre', 'h1', 'h2', 'h3', 'h4', 'hr', 'table', 'thead', 'tbody', 'tr', 'th', 'td'], ALLOWED_ATTR: ['href'] })
-    // Links are set to open in a new tab after cleaning, on a detached copy.
-    const box = new DOMParser().parseFromString(clean, 'text/html').body
-    for (const a of box.querySelectorAll('a')) { a.target = '_blank'; a.rel = 'noopener noreferrer' }
+    // Links are set to open in a new tab after cleaning, on a detached copy, and any remaining bare http(s) URLs are auto-linkified safely.
+    const doc = new DOMParser().parseFromString(clean, 'text/html'), box = doc.body
+    const walker = doc.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+    const nodes: Text[] = []
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement
+      if (parent && !parent.closest('a, code, pre') && /https?:\/\//.test(node.nodeValue ?? '')) nodes.push(node as Text)
+    }
+    for (const node of nodes) {
+      const parts = splitLinkifiedText(node.nodeValue ?? '')
+      if (!parts.some(p => p.type === 'link')) continue
+      const frag = doc.createDocumentFragment()
+      for (const part of parts) {
+        if (part.type === 'link') {
+          const a = doc.createElement('a')
+          a.href = part.href
+          a.textContent = part.href
+          frag.appendChild(a)
+        } else {
+          frag.appendChild(doc.createTextNode(part.value))
+        }
+      }
+      node.replaceWith(frag)
+    }
+    for (const a of box.querySelectorAll('a')) {
+      const href = a.getAttribute('href') ?? ''
+      if (a.textContent === href) {
+        const trailing = href.match(/[.,;:!?\)\]}]+$/)?.[0]
+        if (trailing && href.length > trailing.length) {
+          const trimmed = href.slice(0, -trailing.length)
+          a.setAttribute('href', trimmed)
+          a.textContent = trimmed
+          a.after(doc.createTextNode(trailing))
+        }
+      }
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+    }
     return box.innerHTML
   }, [text])
   return (
-    <div className={cn('leading-relaxed break-words [&_a]:text-brand [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:text-[0.9em] [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-medium [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_td]:border [&_td]:px-2 [&_th]:border [&_th]:px-2 [&_ul]:list-disc [&_ul]:pl-5 [&>*+*]:mt-2', className)}
+    <div className={cn('leading-relaxed break-words [&_a]:break-all [&_a]:text-brand [&_a]:underline [&_a]:underline-offset-2 [&_a]:hover:opacity-80 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:text-[0.9em] [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-medium [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_td]:border [&_td]:px-2 [&_th]:border [&_th]:px-2 [&_ul]:list-disc [&_ul]:pl-5 [&>*+*]:mt-2', className)}
       dangerouslySetInnerHTML={{ __html: html }} />
   )
 }

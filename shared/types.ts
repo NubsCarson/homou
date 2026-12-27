@@ -187,6 +187,14 @@ export type FileView = FileRow & { contactName: string | null }
 export type AppointmentView = Appointment & { contactName: string | null; /** Google can only write to somebody with an email address. */ hasEmail: boolean; calendarName: string; calendarColor: string }
 export type ActivityView = Activity & { contactName: string | null }
 
+export type OrgLink = {
+  id: string
+  name: string
+  subtitle?: string
+  url: string
+  localOnly?: boolean
+}
+
 export type AccountSettings = {
   businessName: string
   ownerName: string

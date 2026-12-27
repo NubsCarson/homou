@@ -4,7 +4,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import * as input from '../../shared/inputs.ts'
 import { FIRST_ID } from '../../shared/team.ts'
-import type { ActivityView } from '../../shared/types.ts'
+import type { ActivityView, OrgLink } from '../../shared/types.ts'
 import { activities, contacts, db, notifications } from '../db/index.ts'
 import { addSampleData, removeSampleData, sampleLoaded } from '../db/sample.ts'
 import { backupNow, listBackups, putBack } from '../lib/backup.ts'
@@ -311,12 +311,55 @@ crm.get('/search', c => c.json(search(c.req.query('q') ?? '')))
 crm.get('/notifications', c => c.json(db.select().from(notifications).orderBy(desc(notifications.createdAt)).limit(50).all()))
 crm.post('/notifications/read', async c => { readNotices((await body(c, z.object({ id: z.string().optional() }))).id); return c.json(ok) })
 
+const ORG_LINK_SCHEMA = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(120),
+  subtitle: z.string().trim().max(120).optional(),
+  url: z.string().trim().min(1).max(500),
+  localOnly: z.boolean().optional(),
+})
+
+function safeOrgUrl(raw: string): string | null {
+  let parsed: URL
+  try { parsed = new URL(raw) } catch { return null }
+  if (parsed.username || parsed.password) return null
+  const host = parsed.hostname.toLowerCase()
+  const allowed = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost'))
+  if (!allowed) return null
+  return parsed.pathname === '/' && !parsed.search && !parsed.hash ? parsed.origin : parsed.toString()
+}
+
+/** Parses optional `CRM_ORGS` JSON env into validated workspace links. Returns undefined unless 2+ valid orgs are configured. */
+export function parseOrgLinks(raw: string | undefined): OrgLink[] | undefined {
+  if (!raw?.trim()) return undefined
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return undefined }
+  if (!Array.isArray(parsed)) return undefined
+  const seen = new Set<string>(), orgs: OrgLink[] = []
+  for (const item of parsed) {
+    const res = ORG_LINK_SCHEMA.safeParse(item)
+    if (!res.success) continue
+    const url = safeOrgUrl(res.data.url)
+    if (!url || seen.has(res.data.id)) continue
+    seen.add(res.data.id)
+    orgs.push({
+      id: res.data.id,
+      name: res.data.name,
+      ...(res.data.subtitle ? { subtitle: res.data.subtitle } : {}),
+      url,
+      ...(res.data.localOnly ? { localOnly: true } : {}),
+    })
+  }
+  return orgs.length >= 2 ? orgs : undefined
+}
+
 // Account
 crm.get('/connections', c => c.json(connectionStatus()))
 crm.get('/account', c => {
   // Where the data lies on that computer, and the first person's own address and phone, are nobody else's business.
   const { role } = visitorOf(c).person, account = getAccount(), theirs = { ownerEmail: '', ownerPhone: '', emailSignature: '' }
-  return c.json({ ...account, ...(role === 'member' && theirs), practiceMode: getSetting('practice_mode') === true, sampleLoaded: sampleLoaded(), primaryCalendarId: getSetting<string>('primary_calendar'), dataDir: role === 'owner' ? DATA_DIR : '' })
+  const orgs = parseOrgLinks(process.env.CRM_ORGS)
+  return c.json({ ...account, ...(role === 'member' && theirs), practiceMode: getSetting('practice_mode') === true, sampleLoaded: sampleLoaded(), primaryCalendarId: getSetting<string>('primary_calendar'), dataDir: role === 'owner' ? DATA_DIR : '', ...(orgs ? { orgs } : {}) })
 })
 crm.patch('/account', async c => {
   const patch = await body(c, input.accountInput), was = getAccount(), owner = visitorOf(c).person.role === 'owner'

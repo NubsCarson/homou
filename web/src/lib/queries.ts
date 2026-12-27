@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import type { EmailProvider, MailboxView } from '@shared/campaigns'
 import type { ConnectionCard } from '@shared/connections'
 import type { Me, MemberLite, Whose } from '@shared/team'
-import type { AccountSettings, Calendar, ContactView, CustomField, CustomValue, PipelineView, ProjectView, SegmentView, Tag } from '@shared/types'
+import type { AccountSettings, Calendar, ContactView, CustomField, CustomValue, OrgLink, PipelineView, ProjectView, SegmentView, Tag } from '@shared/types'
 import type { FieldSources } from '@shared/fields'
 import type { NeedStates } from '@shared/needs'
 import type { PhoneChoice, SetupView } from '@shared/views'
@@ -85,7 +85,7 @@ const NOBODY: MemberLite[] = []
 export const useTeam = () => useMe()?.team ?? NOBODY
 export { TEAM_DOOR }
 
-export type Account = AccountSettings & { practiceMode: boolean; sampleLoaded: boolean; primaryCalendarId: string | null; dataDir: string }
+export type Account = AccountSettings & { practiceMode: boolean; sampleLoaded: boolean; primaryCalendarId: string | null; dataDir: string; orgs?: OrgLink[] }
 const ACCOUNT = queryOptions({ ...ONCE, queryKey: ['settings', 'account'], queryFn: () => api.get<Account>('/account').then(a => { own.currency = a.currency; return a }) })
 export const useAccount = () => useQuery(ACCOUNT)
 export const useTags = () => useQuery({ queryKey: ['tags'], queryFn: () => api.get<(Tag & { contactCount: number })[]>('/tags') })

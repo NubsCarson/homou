@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { TaskView } from '@shared/types'
 import { ContactLink } from '@/components/app/contact'
+import { LinkifiedText } from '@/components/app/linkified-text'
 import { EmptyState } from '@/components/app/page'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -87,7 +88,7 @@ export function WorkThrough({ tasks, onExit }: { tasks: TaskView[]; onExit: () =
               <h2 className="mt-2 text-2xl font-semibold tracking-tight text-balance">{task.title}</h2>
               {task.contactId && <p className="mt-1 lg:hidden"><ContactLink id={task.contactId} name={task.contactName} className="text-brand" /></p>}
               {task.opportunityId && <Link to={`/opportunities?deal=${task.opportunityId}`} className="mt-2 inline-flex items-center gap-1.5 text-[13px] text-muted-foreground underline-offset-4 hover:underline"><KanbanSquare className="size-3.5" />{task.opportunityName}</Link>}
-              {task.description && <p className="mt-4 whitespace-pre-wrap">{task.description}</p>}
+              {task.description && <p className="mt-4 whitespace-pre-wrap break-words"><LinkifiedText text={task.description} /></p>}
               {task.type !== 'todo' && task.contactId && <Button variant="outline" className="mt-5" onClick={() => void act(task)}><type.icon />{{ call: 'Call', sms: 'Text', email: 'Email' }[task.type]} {task.contactName}</Button>}
               {(task.contactId || task.companyId || task.opportunityId) && <Textarea aria-label="Note" value={note} onChange={e => setNote(e.target.value)} placeholder="Anything to remember? Saved as a note when you mark this done." className="mt-6 min-h-20" />}
               <div className="mt-4 flex flex-wrap items-center gap-2">

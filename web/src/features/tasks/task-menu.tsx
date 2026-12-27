@@ -52,7 +52,7 @@ export function TaskMenu({ task: t, within, sheet, className }: Props) {
         <PopoverAnchor asChild><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-xs" aria-label={`More for ${t.title}`} title="More" className={cn('text-muted-foreground', className)}><Ellipsis /></Button></DropdownMenuTrigger></PopoverAnchor>
         <DropdownMenuContent align="end" className="min-w-52" onCloseAutoFocus={e => { if (shown) e.preventDefault() }}><Items task={t} within={within} sheet={sheet} show={show} /></DropdownMenuContent>
       </DropdownMenu>
-      <PopoverContent className={cn('w-72 p-0', last === 'notes' && 'w-80 max-w-[calc(100vw-1rem)] p-1')} align="end">{last === 'contact' ? <ContactSearch value={t.contactId} onPick={give} onClear={() => give(null)} /> : <NotesBox value={t.description} onSave={description => void patchTask(t.id, { description })} onDone={close} />}</PopoverContent>
+      <PopoverContent className={cn('w-72 p-0', last === 'notes' && 'w-96 max-w-[calc(100vw-1rem)] p-1')} align="end">{last === 'contact' ? <ContactSearch value={t.contactId} onPick={give} onClear={() => give(null)} /> : <NotesBox value={t.description} onSave={description => void patchTask(t.id, { description })} onDone={close} />}</PopoverContent>
     </Popover>
   )
 }

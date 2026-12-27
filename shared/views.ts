@@ -123,9 +123,9 @@ export type SignInView = { state: 'waiting' | 'connected' | 'failed'; account: s
 export type TodayView = {
   appointments: AppointmentView[]
   tasks: TaskView[]
-  /** Next open tasks coming up (due in the next 14 days, or undated open tasks when none have due dates). */
+  /** Next open tasks coming up (nearest-due future tasks first, then undated open tasks by priority). */
   upcomingTasks: TaskView[]
-  /** Total open tasks matching the upcoming pool. */
+  /** Total open tasks not due today or overdue. */
   upcomingTasksTotal: number
   /** Pending items waiting in For review. */
   pendingApprovals: number
