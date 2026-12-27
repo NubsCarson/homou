@@ -1,6 +1,6 @@
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format, isBefore, set, startOfDay, startOfToday, startOfTomorrow } from 'date-fns'
-import { ArrowUpRight, Building2, CalendarClock, Check, CheckCheck, ChevronRight, Circle, CircleCheck, FlaskConical, Mail, MessageSquare, MoreHorizontal, Phone, Sparkles, Users, Video, X, type LucideIcon } from 'lucide-react'
+import { ArrowUpRight, Building2, CalendarClock, Check, CheckCheck, ChevronRight, Circle, CircleCheck, ClipboardCheck, FlaskConical, Mail, MessageSquare, MoreHorizontal, Phone, Sparkles, Users, Video, X, type LucideIcon } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -14,6 +14,7 @@ import { BrandLogo, CONNECTION_BRAND } from '@/components/app/brand-logo'
 import { ContactAvatar, ContactLink } from '@/components/app/contact'
 import { Page } from '@/components/app/page'
 import { PersonAvatar, PersonFilter, usePeople } from '@/components/app/person'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Kbd } from '@/components/ui/kbd'
@@ -73,13 +74,24 @@ export default function HomePage() {
 }
 
 function Today({ data, whose, onEverybody }: { data: HomeView; whose: Whose; onEverybody: () => void }) {
-  const { waiting, tasks, appointments, stalled } = data, me = useMe()
+  const { waiting, tasks, upcomingTasks = [], upcomingTasksTotal = 0, pendingApprovals = 0, appointments, stalled } = data, me = useMe()
   // With only made-up people in it, setting up is what there is to do.
   const exploring = useAccount().data?.sampleLoaded === true
-  const none = [!waiting.length && 'nobody waiting for a reply', !appointments.length && 'no appointments today', !tasks.length && 'no tasks due', !stalled.length && 'no opportunities sitting still'].filter(Boolean) as string[]
-  const busy = none.length < 4
+  const showUpcoming = tasks.length === 0 && upcomingTasks.length > 0
+  const none = [
+    !waiting.length && 'nobody waiting for a reply',
+    !appointments.length && 'no appointments today',
+    !tasks.length && !showUpcoming && 'no tasks due',
+    !stalled.length && 'no opportunities sitting still',
+  ].filter(Boolean) as string[]
+  const busy = waiting.length > 0 || tasks.length > 0 || showUpcoming || pendingApprovals > 0 || appointments.length > 0 || stalled.length > 0
   // One column on a phone, in order of urgency. On a wide screen people and tasks sit on the left.
-  const left = [waiting.length > 0 && <WaitingList key="w" rows={waiting} total={data.waitingTotal} whose={whose} />, tasks.length > 0 && <TaskRows key="t" rows={tasks} whose={whose} />].filter(Boolean)
+  const left = [
+    pendingApprovals > 0 && <ReviewCard key="r" count={pendingApprovals} />,
+    waiting.length > 0 && <WaitingList key="w" rows={waiting} total={data.waitingTotal} whose={whose} />,
+    tasks.length > 0 && <TaskRows key="t" rows={tasks} whose={whose} />,
+    showUpcoming && <UpcomingTaskRows key="ut" rows={upcomingTasks} total={upcomingTasksTotal} whose={whose} />,
+  ].filter(Boolean)
   const setup = me && me.role !== 'owner' ? <OwnSetup key="u" steps={data.setup} /> : data.setup.length > 0 && <Setup key="u" steps={data.setup} first={exploring} />
   const right = [exploring && setup, appointments.length > 0 && <AppointmentRows key="a" rows={appointments} whose={whose} />, stalled.length > 0 && <StalledRows key="s" rows={stalled} whose={whose} />, !exploring && setup].filter(Boolean)
   return (
@@ -107,7 +119,7 @@ const WIDE = '@4xl:grid-cols-[3fr_2fr] @7xl:grid-cols-[repeat(auto-fit,minmax(20
 // ---- Greeting ----
 
 /** The same facts in plain words, used whenever AI wording is missing or out of date. */
-function plainBrief({ waiting, waitingTotal, tasks, appointments, stalled }: HomeView, whose: Whose, name: string) {
+function plainBrief({ waiting, waitingTotal, tasks, upcomingTasks = [], upcomingTasksTotal = 0, pendingApprovals = 0, appointments, stalled, counts }: HomeView, whose: Whose, name: string) {
   const now = Date.now(), mine = whose === 'me' || whose === 'both', has = (what: string, n: number) => (mine ? `you have ${what}` : name ? `${name} has ${what}` : `there ${n === 1 ? 'is' : 'are'} ${what}`)
   const next = appointments.find(a => a.endAt > now && a.status !== 'showed' && a.status !== 'no_show')
   const late = tasks.filter(t => isBefore(t.dueAt!, startOfToday())).length
@@ -115,14 +127,22 @@ function plainBrief({ waiting, waitingTotal, tasks, appointments, stalled }: Hom
   const people = longest && (waiting.length === 1 ? `${longest.contact.name} is waiting for a reply.` : `${waitingTotal.toLocaleString()} people are waiting for a reply, ${longest.contact.name} the longest.`)
   const appointment = next && (next.startAt <= now ? `${next.title} is on now` : `Next up is ${next.title} at ${timeLabel(next.startAt)}`)
   const todo = tasks.length > 0 && `${plural(tasks.length, 'task')} to do${late ? ` (${late} late)` : ''}`
+  const review = pendingApprovals > 0 ? `${plural(pendingApprovals, 'item')} waiting for review.` : ''
   const rest = appointment ? `${appointment}${todo ? `, and ${has(todo, tasks.length)}` : ''}.` : todo ? `${has(todo, tasks.length).replace(/^./, c => c.toUpperCase())}.` : !waiting.length && stalled.length ? `${plural(stalled.length, 'opportunity', 'opportunities')} could use a nudge.` : ''
-  return [people, rest].filter(Boolean).join(' ') || 'Nothing needs you right now.'
+  const todayLine = [people, rest].filter(Boolean).join(' ')
+  if (todayLine) return [todayLine, review].filter(Boolean).join(' ')
+  const upcomingCount = upcomingTasksTotal || upcomingTasks.length
+  const firstDue = upcomingTasks[0]?.dueAt
+  const upcoming = upcomingCount > 0
+    ? `${firstDue ? `${plural(upcomingCount, 'upcoming task')} (next due ${dayLabel(firstDue).toLowerCase()})` : `${plural(upcomingCount, 'open task')}`}${counts.openDeals > 0 ? `, ${plural(counts.openDeals, 'open opportunity', 'open opportunities')}` : ''}.`
+    : counts.openDeals > 0 ? `${plural(counts.openDeals, 'open opportunity', 'open opportunities')}.` : ''
+  return [review, upcoming].filter(Boolean).join(' ') || 'Nothing needs you right now.'
 }
 /** AI wording is kept with the facts it was written from, and only shown while those are still true. */
 function Brief({ today, whose }: { today: HomeView; whose: Whose }) {
   const alone = useMe()?.alone !== false, { by, callIt } = usePeople()
   const { data: connections } = useConnections()
-  const facts = [format(new Date(), 'yyyy-MM-dd'), ...today.waiting.map(w => w.id), ...today.appointments.map(a => a.id + a.startAt), ...today.tasks.map(t => t.id)].join()
+  const facts = [format(new Date(), 'yyyy-MM-dd'), String(today.pendingApprovals ?? 0), ...today.waiting.map(w => w.id), ...today.appointments.map(a => a.id + a.startAt), ...today.tasks.map(t => t.id), ...(today.upcomingTasks ?? []).map(t => t.id)].join()
   const [saved, save, loading] = usePref<{ facts: string; text: string; at: number } | null>('home_brief', null)
   const tried = useRef('')
   // It is written about one's own day.
@@ -140,7 +160,7 @@ function PracticeNotice() {
   const { data: account } = useAccount()
   const { data: connections } = useConnections()
   if (!account?.practiceMode || !connections) return null
-  const off = [!connections.phone.connected && 'texts', !connections.google.connected && 'emails'].filter(Boolean)
+  const off = [!connections.phone.connected && 'texts', !(connections.email?.connected || connections.google.connected) && 'emails'].filter(Boolean)
   if (!off.length) return null
   return (
     <p className="mt-3 w-fit rounded-md bg-muted px-2 py-1 text-xs leading-relaxed text-muted-foreground">
@@ -156,18 +176,25 @@ const TODO: Record<string, string> = { about: 'Write it', contacts: 'Add contact
 const STEP_ICONS: Record<string, LucideIcon> = { about: Building2, contacts: Users, ai: Sparkles }
 const toolsFor = (step: string) => TOPICS.find(t => t.key === step)?.cards.filter(c => !c.more) ?? []
 const logosFor = (step: string) => toolsFor(step).map(c => <BrandLogo key={c.key} brand={CONNECTION_BRAND[c.key]} name={c.name} className="size-4" />)
-function StepIcon({ step }: { step: string }) {
+function StepIcon({ step, detail }: { step: string; detail?: string }) {
+  if (step === 'email' && detail && !detail.includes('Google')) return <Mail className="size-4 shrink-0 text-muted-foreground" />
+  if (step === 'texts' && detail === 'Bluebox') return <Phone className="size-4 shrink-0 text-muted-foreground" />
   const Icon = STEP_ICONS[step]
   return Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" /> : logosFor(step)
 }
 /** What it can be done with. Where there are several, their logos are here and not in front, so that all rows begin at the same place. */
-function StepTools({ step }: { step: string }) {
+function StepTools({ step, detail }: { step: string; detail?: string }) {
+  if (step === 'ai' && detail === 'MCP / API token') return <span className="ml-2 text-[13px] text-muted-foreground">{detail}</span>
   const names = toolsFor(step).map(c => c.name).join(', ')
+  if (detail && !STEP_ICONS[step]) return <span className="ml-2 text-[13px] text-muted-foreground">{detail}</span>
   if (!names) return null
-  return STEP_ICONS[step] ? <span role="img" aria-label={names} title={names} className="ml-2.5 inline-flex translate-y-[3px] gap-1.5">{logosFor(step)}</span> : <span className="ml-2 text-[13px] text-muted-foreground">{names}</span>
+  return STEP_ICONS[step]
+    ? <><span role="img" aria-label={names} title={names} className="ml-2.5 inline-flex translate-y-[3px] gap-1.5">{logosFor(step)}</span>{detail && <span className="ml-2 text-[13px] text-muted-foreground">{detail}</span>}</>
+    : <span className="ml-2 text-[13px] text-muted-foreground">{names}</span>
 }
 function Setup({ steps, first }: { steps: TodayView['setup']; first: boolean }) {
   const { data: account } = useAccount()
+  const { data: connections } = useConnections()
   const [, setDismissed] = usePref('setup_dismissed', false)
   const [loading, setLoading] = useState(false), go = useGo(), { data: states } = useQuery(NEED_STATES)
   const loadSample = () => { setLoading(true); api.post('/account/sample').catch(showError).finally(() => setLoading(false)) }
@@ -184,10 +211,10 @@ function Setup({ steps, first }: { steps: TodayView['setup']; first: boolean }) 
           {toolsFor(s.key).length > 0 && !toolsFor(steps[i - 1]?.key).length && <li className="col-span-full mt-1 border-t px-3 pt-2.5 pb-1 text-[13px] text-muted-foreground">Connect what you want. All of it is optional.</li>}
           <li className="flex min-h-9 flex-wrap items-center gap-2.5 rounded-md px-3 py-1">
             {s.done ? <CircleCheck className="size-4 shrink-0 text-success" aria-label="Done" /> : <Circle className="size-4 shrink-0 text-muted-foreground/60" aria-label="To do" />}
-            <StepIcon step={s.key} />
-            <span className={cn('min-w-40 flex-1', s.done && 'text-muted-foreground')}>{s.label}<StepTools step={s.key} /></span>
-            {/* Calls work with a number alone, so it counts as done. Texts to US phones do not, and nothing else here would say so. */}
-            {s.key === 'texts' && s.done && states?.us_texts === 'off' && <Button variant="outline" size="xs" asChild><Link to={NEEDS.us_texts.to}>Register to text US phones</Link></Button>}
+            <StepIcon step={s.key} detail={s.detail} />
+            <span className={cn('min-w-40 flex-1', s.done && 'text-muted-foreground')}>{s.label}<StepTools step={s.key} detail={s.detail} /></span>
+            {/* Calls work with a Twilio number alone, so it counts as done. Texts to US phones need registration only when Twilio is connected. */}
+            {s.key === 'texts' && s.done && connections?.phone.connected && states?.us_texts === 'off' && <Button variant="outline" size="xs" asChild><Link to={NEEDS.us_texts.to}>Register to text US phones</Link></Button>}
             {!s.done && (
               <div className="ml-auto flex gap-2.5">
                 {s.key === 'contacts' && account?.sampleLoaded === false && <Button variant="ghost" size="xs" disabled={loading} onClick={loadSample}>{loading && <Spinner />}Load sample data</Button>}
@@ -422,6 +449,83 @@ function TaskRows({ rows: known, whose }: { rows: TaskView[]; whose: Whose }) {
         )
       })}
       {button}
+    </Section>
+  )
+}
+
+const PRIORITY_LABELS: Record<TaskView['priority'], string> = { high: 'High', medium: 'Medium', low: 'Low', none: '' }
+
+function ReviewCard({ count }: { count: number }) {
+  return (
+    <section className="order-1 min-w-0 rounded-lg border" aria-label="For review">
+      <Link to="/review" className="flex items-center gap-3 rounded-lg px-4 py-3 outline-none hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        <ClipboardCheck className="size-4 shrink-0 text-brand" />
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">For review</span>
+          <span className="block text-[13px] text-muted-foreground">{plural(count, 'item')} waiting for your OK before anything goes out.</span>
+        </span>
+        <span className="shrink-0 text-[13px] font-medium text-muted-foreground tabular-nums">{count.toLocaleString()}</span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+      </Link>
+    </section>
+  )
+}
+
+function UpcomingTaskRows({ rows: known, total, whose }: { rows: TaskView[]; total: number; whose: Whose }) {
+  const rows = useTaskRows(known)!
+  const [ticked, setTicked] = useState<TaskView[]>([])
+  const visible = [...rows.filter(t => !ticked.some(x => x.id === t.id)), ...ticked]
+  const update = useTodayCache()
+  const finish = (t: TaskView) => {
+    setTicked(all => [...all, t])
+    const back = () => setTicked(all => all.filter(x => x.id !== t.id))
+    api.patch(`/tasks/${t.id}`, { completedAt: Date.now() }).then(() => {
+      setTimeout(back, 900)
+      toast('Task done', {
+        description: t.title,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            back()
+            update(old => (old.upcomingTasks.some(x => x.id === t.id) ? old : { ...old, upcomingTasks: [...old.upcomingTasks, t], upcomingTasksTotal: old.upcomingTasksTotal + 1 }))
+            api.patch(`/tasks/${t.id}`, { completedAt: null }).catch(showError)
+          },
+        },
+      })
+    }, err => { back(); showError(err) })
+  }
+  const faced = useMe()?.alone === false, count = total || visible.length
+  return (
+    <Section order="order-3" title="Coming up" count={count} link="/tasks" linkLabel="All tasks">
+      {visible.map(t => {
+        const done = ticked.some(x => x.id === t.id)
+        const priority = PRIORITY_LABELS[t.priority]
+        return (
+          <li key={t.id} className="flex items-center gap-3 px-4 py-2.5">
+            <TaskCheck task={t} ticked={done} onTick={() => { if (!done) finish(t) }} />
+            <span className="min-w-0 flex-1">
+              <Link to={`/tasks?open=${t.id}`} className={cn('block truncate underline-offset-4 hover:underline', done && 'text-muted-foreground line-through')}>{t.title}</Link>
+              {t.contactName && <ContactLink id={t.contactId} name={t.contactName} className="block text-[13px] text-muted-foreground" />}
+            </span>
+            <Face id={t.assignedId} whose={whose} />
+            {t.dueAt != null ? (
+              <span className={cn('shrink-0 text-[13px] text-muted-foreground tabular-nums', faced && 'min-w-20 text-right')}>
+                {hasTime(t.dueAt) ? `${dayLabel(t.dueAt)}, ${timeLabel(t.dueAt)}` : dayLabel(t.dueAt)}
+              </span>
+            ) : priority ? (
+              <Badge variant={t.priority === 'high' ? 'destructive' : 'secondary'} className="shrink-0 font-normal">{priority}</Badge>
+            ) : null}
+            <TaskMenu task={t} className="-mr-1.5 -ml-1" />
+          </li>
+        )
+      })}
+      {count > visible.length && (
+        <li>
+          <Link to="/tasks" className="block rounded-b-lg px-4 py-2 text-[13px] text-muted-foreground hover:bg-accent/50 hover:text-foreground">
+            Show all {count.toLocaleString()} tasks
+          </Link>
+        </li>
+      )}
     </Section>
   )
 }

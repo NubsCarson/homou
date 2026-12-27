@@ -1,11 +1,15 @@
+import { isNull } from 'drizzle-orm'
+import type { EmailProvider } from '../../shared/campaigns.ts'
 import { COMPANIES, type CompanyKey } from '../../shared/models.ts'
 import { isConnected } from '../ai/companies.ts'
-import { contacts, db } from '../db/index.ts'
+import { apiTokens, contacts, db, mailboxes } from '../db/index.ts'
 import { githubStatus } from '../providers/github.ts'
 import { accountOf } from '../host/accounts.ts'
+import { isBlueboxEnabled } from '../providers/bluebox-calls.ts'
 import { cloudReady } from '../providers/cloud.ts'
+import { isProviderConnected } from '../providers/email-adapter.ts'
 import { connectionStatus } from '../providers/index.ts'
-import { changed } from '../lib/bus.ts'
+import { asCrm, changed } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
 import { getSetting, removeSetting, setSetting } from '../lib/settings.ts'
 import { link } from '../sync/state.ts'
@@ -31,10 +35,49 @@ export const startFirstRun = () => setSetting('first_run', { pipeline: STARTERS[
 /** Someone who already has people in here found their own way, and a CRM that came from another computer is set up already. */
 const pending = () => { const run = getSetting<FirstRun>('first_run'); return run && link()?.alone !== false && !db.select({ id: contacts.id }).from(contacts).limit(1).get() ? run : null }
 
+/** Whether any non-revoked personal API / MCP token is active. */
+export function hasActiveApiTokens(): boolean {
+  return asCrm(() => !!db.select({ id: apiTokens.id }).from(apiTokens).where(isNull(apiTokens.revokedAt)).limit(1).get())
+}
+
+/** Connected email providers across Google, Resend, and SMTP/IMAP mailboxes. */
+export function connectedEmailProviders(): EmailProvider[] {
+  const { google, email } = connectionStatus()
+  const found = new Set<EmailProvider>()
+  if (email.connected && email.provider) found.add(email.provider)
+  for (const box of asCrm(() => db.select({ id: mailboxes.id, provider: mailboxes.provider, config: mailboxes.config }).from(mailboxes).all())) {
+    if (isProviderConnected(box)) found.add(box.provider)
+  }
+  if (!found.size && google.connected) found.add('google')
+  return [...found]
+}
+
+/** Unified readiness for Email (Google/Resend/SMTP), Calling/Texts (Twilio/Bluebox), and AI/MCP (models/API tokens). */
+export function setupReadiness() {
+  const { phone } = connectionStatus()
+  const emailProviders = connectedEmailProviders()
+  const bluebox = isBlueboxEnabled()
+  const aiModels = COMPANIES.some(isConnected)
+  const mcpTokens = hasActiveApiTokens()
+  return {
+    email: { connected: emailProviders.length > 0, providers: emailProviders },
+    texts: { connected: phone.connected || bluebox, twilio: phone.connected, bluebox },
+    ai: { connected: aiModels || mcpTokens, models: aiModels, mcpTokens },
+  }
+}
+
 /** Which of the connections are there, for everything that lists them. */
 export function connected(): Record<ConnectionKey, boolean> {
-  const { google, phone } = connectionStatus()
-  return { ...Object.fromEntries(COMPANIES.map(c => [c, isConnected(c)])) as Record<CompanyKey, boolean>, google: google.connected, phone: phone.connected, cloud: cloudReady(), vercel: !!accountOf('vercel') || process.env.CRM_HOST === 'vercel', supabase: !!link(), github: githubStatus().connected }
+  const ready = setupReadiness()
+  return {
+    ...Object.fromEntries(COMPANIES.map(c => [c, isConnected(c)])) as Record<CompanyKey, boolean>,
+    google: ready.email.connected,
+    phone: ready.texts.connected,
+    cloud: cloudReady(),
+    vercel: !!accountOf('vercel') || process.env.CRM_HOST === 'vercel',
+    supabase: !!link(),
+    github: githubStatus().connected,
+  }
 }
 export function setupView(): SetupView {
   const run = pending()

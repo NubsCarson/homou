@@ -6,6 +6,7 @@ import { cardLink, MY_ACCOUNT, TOPICS } from '../../shared/connections.ts'
 import type { HomeView } from '../../shared/metrics.ts'
 import { FIRST_ID, type Todo, type Whose } from '../../shared/team.ts'
 import type { OverviewReport, TodayView } from '../../shared/views.ts'
+import { pendingCount } from '../ai/approvals.ts'
 import { contacts, conversations, db } from '../db/index.ts'
 import { asCrm, currentActor } from '../lib/bus.ts'
 import { startOf } from '../lib/day.ts'
@@ -16,7 +17,7 @@ import { contactsById } from './contacts.ts'
 import { acting, memberOf, type Person } from './members.ts'
 import { answers, asked, CALLED, DID, HAND, HOST, readyMessages, REAL_RUN, WENT } from './metric-sources.ts'
 import { listOpportunities, listPipelines } from './opportunities.ts'
-import { connected } from './setup.ts'
+import { connected, setupReadiness } from './setup.ts'
 import { listTasks } from './tasks.ts'
 import { viewOf } from './team.ts'
 
@@ -74,16 +75,35 @@ const TODO: Partial<Record<Todo, [label: string, link: string]>> = {
   sign_in: ['Sign in to your mailbox again', MY_ACCOUNT], mailbox: ['Connect your mailbox', MY_ACCOUNT], hours: ['Set your hours', '/settings/profile#hours'], photo: ['Add a picture', '/settings/profile'],
 }
 const teammateSteps = (p: Person): TodayView['setup'] => (getPref('own_setup_dismissed') ? [] : viewOf(p).todo.flatMap(key => { const t = TODO[key]; return t ? [{ key, label: t[0], done: false, link: t[1] }] : [] }))
+const EMAIL_PROVIDER_LABELS = { google: 'Google', resend: 'Resend', smtp: 'SMTP / IMAP' } as const
+const PRIORITY_RANK = { high: 0, medium: 1, low: 2, none: 3 } as const
+
 function setupSteps(): TodayView['setup'] {
   const me = acting()
   if (me && me.role !== 'owner') return teammateSteps(me)
   if (getPref('setup_dismissed')) return []
-  const has = connected()
-  const steps = [
+  const has = connected(), ready = setupReadiness()
+  const steps: TodayView['setup'] = [
     { key: 'about', label: 'Tell AI what your business does', done: !!getAccount().aboutBusiness.trim(), link: '/settings/business#about' },
     { key: 'contacts', label: 'Add your first contacts', done: !!db.select({ id: contacts.id }).from(contacts).where(eq(contacts.sample, false)).limit(1).get(), link: '/contacts' },
     // One of a topic is enough. Code is for the few who sell software, so nobody is asked about it here.
-    ...TOPICS.filter(t => t.key !== 'knowledge').map(t => ({ key: t.key, label: t.name, done: t.cards.some(c => has[c.key]), link: t.cards.length > 1 ? `/settings/connections#${t.key}` : cardLink(t.cards[0].key) })),
+    ...TOPICS.filter(t => t.key !== 'knowledge').map(t => {
+      if (t.key === 'email') {
+        const detail = ready.email.connected
+          ? ready.email.providers.map(p => EMAIL_PROVIDER_LABELS[p]).join(', ')
+          : 'Google, Resend, SMTP'
+        return { key: t.key, label: t.name, done: ready.email.connected, link: '/settings/connections#email', detail }
+      }
+      if (t.key === 'texts') {
+        const via = [ready.texts.twilio && 'Twilio', ready.texts.bluebox && 'Bluebox'].filter(Boolean).join(', ')
+        return { key: t.key, label: t.name, done: ready.texts.connected, link: '/settings/connections#texts', detail: via || 'Twilio, Bluebox' }
+      }
+      if (t.key === 'ai') {
+        const detail = !ready.ai.models && ready.ai.mcpTokens ? 'MCP / API token' : ready.ai.models && ready.ai.mcpTokens ? 'MCP connected' : undefined
+        return { key: t.key, label: t.name, done: ready.ai.connected, link: '/settings/connections#ai', ...(detail ? { detail } : {}) }
+      }
+      return { key: t.key, label: t.name, done: t.cards.some(c => has[c.key]), link: t.cards.length > 1 ? `/settings/connections#${t.key}` : cardLink(t.cards[0].key) }
+    }),
   ]
   return steps.every(s => s.done) ? [] : steps
 }
@@ -94,7 +114,7 @@ function setupSteps(): TodayView['setup'] {
  */
 export function todayView(now = Date.now(), timezone = getAccount().timezone, who?: Whose): HomeView {
   const day = today(timezone, now)
-  const start = startOf(day, timezone), end = startOf(nextDay(day), timezone)
+  const start = startOf(day, timezone), end = startOf(nextDay(day), timezone), horizon = startOf(nextDay(day, 15), timezone)
   const week = now - 7 * DAY, month = now - 30 * DAY, mine = countsFor(who), me = currentActor().by ?? FIRST_ID
   /** Everybody a meeting is with has it on their day. One without a person is the first one's. */
   const isWith = (a: { assignedId: string | null; withIds: string[] }) => !who || (who !== 'none' && [a.assignedId ?? FIRST_ID, ...a.withIds].includes(who === 'me' || who === 'both' ? me : who))
@@ -104,9 +124,23 @@ export function todayView(now = Date.now(), timezone = getAccount().timezone, wh
     select count(*) filter (where status = 'open') openDeals, coalesce(sum(value_cents) filter (where status = 'open'), 0) openValueCents,
       count(*) filter (where status = 'won' and closed_at >= ${month}) wonDeals30d, coalesce(sum(value_cents) filter (where status = 'won' and closed_at >= ${month}), 0) wonValueCents30d
     from opportunities where ${mine('assigned_id')}`)[0]
+  const openTasks = listTasks({ done: false, who })
+  const dueTasks = openTasks.filter(t => t.dueAt != null && t.dueAt < end)
+  const datedUpcoming = openTasks
+    .filter(t => t.dueAt != null && t.dueAt >= end && t.dueAt < horizon)
+    .sort((a, b) => a.dueAt! - b.dueAt! || PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || b.createdAt - a.createdAt)
+  const undatedOpen = datedUpcoming.length
+    ? []
+    : openTasks
+        .filter(t => t.dueAt == null)
+        .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || b.createdAt - a.createdAt)
+  const upcomingPool = datedUpcoming.length ? datedUpcoming : undatedOpen
   return {
     appointments: listAppointments({ from: start, to: end }).filter(isWith).filter(a => a.status !== 'cancelled' && a.status !== 'invalid'),
-    tasks: listTasks({ done: false, who }).filter(t => t.dueAt != null && t.dueAt < end),
+    tasks: dueTasks,
+    upcomingTasks: upcomingPool.slice(0, 5),
+    upcomingTasksTotal: upcomingPool.length,
+    pendingApprovals: pendingCount(),
     ...waiting(now, who === 'me' ? 'both' : who),
     stalled: listOpportunities({ status: 'open', who }).map(o => ({ ...o, daysInStage: Math.floor((now - o.stageChangedAt) / DAY) })).filter(o => o.daysInStage >= (patience.get(o.stageId) || Infinity))
       .sort((a, b) => b.valueCents - a.valueCents || b.daysInStage - a.daysInStage).slice(0, 100),

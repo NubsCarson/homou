@@ -123,13 +123,19 @@ export type SignInView = { state: 'waiting' | 'connected' | 'failed'; account: s
 export type TodayView = {
   appointments: AppointmentView[]
   tasks: TaskView[]
+  /** Next open tasks coming up (due in the next 14 days, or undated open tasks when none have due dates). */
+  upcomingTasks: TaskView[]
+  /** Total open tasks matching the upcoming pool. */
+  upcomingTasksTotal: number
+  /** Pending items waiting in For review. */
+  pendingApprovals: number
   /** People waiting on an answer, longest wait first. */
   waiting: (ConversationView & { waitingSince: number })[]
   /** Open deals that have sat in one stage for a week or more. */
   stalled: (OpportunityView & { daysInStage: number })[]
   counts: { newContacts7d: number; openDeals: number; openValueCents: number; wonValueCents30d: number; wonDeals30d: number }
   /** First-run checklist, empty once everything is done or dismissed. */
-  setup: { key: string; label: string; done: boolean; link: string }[]
+  setup: { key: string; label: string; done: boolean; link: string; detail?: string }[]
   /** Something was written in practice. Whoever never writes to anybody has no use for hearing about it. */
   practiced: boolean
 }

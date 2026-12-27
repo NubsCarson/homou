@@ -55,7 +55,7 @@ export function createToken(userId: string, input: { name: string; scopes?: stri
   const scopes = input.scopes?.length ? [...new Set(input.scopes)] : ['*']
   const outboundMode: OutboundMode = input.outboundMode ?? 'always_ask'
   const row = asCrm(() => db.insert(apiTokens).values({ name, userId, tokenHash, prefix, scopes, outboundMode }).returning().get())
-  changed('tokens')
+  changed('tokens', 'settings')
   return { ...toView(row), token: raw }
 }
 
@@ -63,7 +63,7 @@ export function revokeToken(userId: string, id: string): void {
   const now = Date.now()
   const { changes } = asCrm(() => db.update(apiTokens).set({ revokedAt: now }).where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt))).run())
   if (!changes) throw notFound('API token')
-  changed('tokens')
+  changed('tokens', 'settings')
 }
 
 export function verifyToken(raw: string): VerifiedApiToken | null {
