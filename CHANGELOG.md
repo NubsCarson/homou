@@ -4,6 +4,18 @@
 
 - **Free calls through your iPhone, with [Bluebox](https://blueboxphone.com):** connect it under Settings, Connections, next to Twilio. Every call waits for your yes in Bluebox. Afterwards it is in the call log and in the conversation, with what was said and the recording if you made one. It only works at your own computer, and nothing changes for calls through Twilio.
 
+## 1.1.3
+
+- Looking at an email you sent in Gmail no longer counts as them opening it. Right after a tracked email goes out, Homou replaces your copy in Sent with the same email without the tracking, and Gmail deletes the first one after 30 days in the trash. Emails sent before this update still count.
+
+## 1.1.2
+
+- Screens open again after an update when your CRM runs online. Some stayed on "This screen could not be opened", also after a reload. If you see that, update and press Reload once.
+
+## 1.1.1
+
+- The faces of agents no longer disappear in the dark glass look.
+
 ## 1.1.0
 
 **Setup**
