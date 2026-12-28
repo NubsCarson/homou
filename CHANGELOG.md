@@ -4,6 +4,18 @@
 
 - **Email without Google:** connect Proton, Fastmail, Zoho or any other mail server with your password, or Resend with a key. Both are under Settings, Connections, below Google. Replies, bounces, automations and the daily limits work the same as with a Google mailbox, and only people in your contacts come in until you say otherwise.
 
+## 1.1.3
+
+- Looking at an email you sent in Gmail no longer counts as them opening it. Right after a tracked email goes out, Homou replaces your copy in Sent with the same email without the tracking, and Gmail deletes the first one after 30 days in the trash. Emails sent before this update still count.
+
+## 1.1.2
+
+- Screens open again after an update when your CRM runs online. Some stayed on "This screen could not be opened", also after a reload. If you see that, update and press Reload once.
+
+## 1.1.1
+
+- The faces of agents no longer disappear in the dark glass look.
+
 ## 1.1.0
 
 **Setup**
