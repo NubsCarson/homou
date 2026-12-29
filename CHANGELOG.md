@@ -2,6 +2,10 @@
 
 ## Next
 
+**Conversations**
+- **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
+
+**Email**
 - **Email without Google:** connect Proton, Fastmail, Zoho or any other mail server with your password, or Resend with a key. Both are under Settings, Connections, below Google. Replies, bounces, automations and the daily limits work the same as with a Google mailbox, and only people in your contacts come in until you say otherwise.
 
 ## 1.3.0
