@@ -7,11 +7,11 @@ import { AppError, notFound } from '../lib/errors.ts'
 import { getSetting, removeSetting, setQuietly } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
 import { saveCall } from '../services/messages.ts'
-import { blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot } from './bluebox.ts'
+import { blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot, type Turn } from './bluebox.ts'
 import { logCall } from './twilio-calls.ts'
 import { isTeammate } from './twilio-sync.ts'
 
-type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; unlisted?: boolean; before?: string[]; as?: string; live?: number; call?: Pick<Call, 'id' | 'contactId'> }
+type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; unlisted?: boolean; before?: string[]; as?: string; live?: number; turns?: Turn[]; call?: Pick<Call, 'id' | 'contactId'> }
 const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000, LONGEST_TASK = 300
 const NOT_YET = ['CallPrepared', 'CallArming', 'CallArmed']
 const open = () => getSetting<Record<string, Open>>(OPEN) ?? {}
@@ -42,7 +42,7 @@ export async function takeBackFromBluebox(sid: string) {
   if (!o || o.by !== currentActor().by) throw notFound('Call')
   const all = (await lookIn()).call.calls, there = all.find(c => c.callId === (o.as ?? carrierCall(o, all) ?? sid))
   if (there?.status === 'CallLive') throw new AppError('This call is going on already. Hang up in Bluebox.', { status: 409, code: 'over' })
-  if (there && !NOT_YET.includes(there.status)) return
+  if (there ? !NOT_YET.includes(there.status) : o.live) return
   if (there) await tellBluebox('killCall', { callId: sid })
   keep(sid, null)
 }
@@ -60,13 +60,17 @@ function carrierCall(o: Open, all: Snapshot['call']['calls']) {
 }
 async function follow(sid: string, was: Open, { call, metadata }: Snapshot, justLooked: boolean) {
   const as = was.as ?? carrierCall(was, call.calls), o = as ? { ...was, as } : was, there = call.calls.find(c => c.callId === (as ?? sid)), now = Date.now()
-  if (!there || NOT_YET.includes(there.status)) return
-  const over = there.status !== 'CallLive', failed = there.status === 'CallFailed', turns = (metadata.transcripts[there.callId] ?? []).map(t => ({ ...t, at: Date.parse(t.timestamp) || now }))
-  if (!over) return o.live || keep(sid, { ...o, live: now, ...(!o.unlisted && { call: logged(sid, o) }) })
-  const began = Math.min(o.live ?? now, turns[0]?.at ?? now), nobodyWasCalled = !o.live && !there.turnCount && !failed && there.status !== 'CallCompleted'
+  if (there ? NOT_YET.includes(there.status) : !o.live) return
+  const heard = metadata.transcripts[as ?? sid] ?? o.turns ?? []
+  if (there?.status === 'CallLive') {
+    if (!o.live || (!o.unlisted && heard.length > (o.turns?.length ?? 0))) keep(sid, { ...o, live: o.live ?? now, ...(!o.unlisted && { turns: heard, call: logged(sid, o) }) })
+    return
+  }
+  const failed = there?.status === 'CallFailed', turns = heard.map(t => ({ ...t, at: Date.parse(t.timestamp) || now }))
+  const began = Math.min(o.live ?? now, turns[0]?.at ?? now), nobodyWasCalled = !o.live && !there?.turnCount && !failed && there?.status !== 'CallCompleted'
   if (o.unlisted || nobodyWasCalled) return keep(sid, null)
   const said = turns.filter(t => t.speaker !== 'TurnSystem' && t.text.trim()).map((t): Said => ({ at: Math.max(0, Math.round((t.at - began) / 1000)), who: t.speaker === 'TurnAgent' ? 'us' : 'them', text: t.text }))
-  const status = failed ? 'failed' : said.length && !said.some(t => t.who === 'them') ? 'no_answer' : 'completed', ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)
+  const answered = said.some(t => t.who === 'them') || (there && !said.length), status = failed ? 'failed' : answered ? 'completed' : 'no_answer', ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)
   const row = logged(sid, o)
   asCaller(o, () => saveCall({
     ...row, direction: 'out', status, startedAt: began, durationSec: status === 'completed' ? Math.round((ended - began) / 1000) : 0,

@@ -28,7 +28,7 @@ export async function startFakeBluebox(port = 0) {
         if (killSwitch || posture === 'LocalSafe' || !allowlist.includes(call.destination)) throw new Error(`Live dial blocked under ${posture}`)
         if (call.mode !== 'Carrier') { call.status = 'CallLive'; return sid }
         call.status = 'CallEnded'
-        const callId = `call-live-${Date.now()}${++count}`
+        const callId = `bluebox-${Date.now()}${++count}@127.0.0.1`
         fake.calls.push({ ...call, callId, status: 'CallLive' })
         return callId
       },
@@ -40,16 +40,16 @@ export async function startFakeBluebox(port = 0) {
         fake.person.turn(sid, 'TurnSystem', `${call.mode} audio session live.`)
       },
       turn(sid: string, speaker: FakeTurn['speaker'], text: string, at = Date.now()) {
-        fake.of(sid).turnCount++
+        if (fake.of(sid).mode === 'Rehearsal') fake.of(sid).turnCount++
         ;(fake.transcripts[sid] ??= []).push({ turnId: `turn-${++count}`, callId: sid, speaker, text, timestamp: new Date(at).toISOString() })
       },
-      end(sid: string, status: Status = 'CallCompleted') { fake.of(sid).status = status },
+      end(sid: string, status: Status = 'CallCompleted') { fake.of(sid).status = status; fake.calls = fake.calls.filter(c => !(c.callId === sid && c.callId.startsWith('bluebox-'))) },
     },
     stop: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => { fs.rmSync(dataDir, { recursive: true, force: true }); if (process.env.BLUEBOX_DATA_DIR === dataDir) { if (was === undefined) delete process.env.BLUEBOX_DATA_DIR; else process.env.BLUEBOX_DATA_DIR = was } resolve() }) }),
   }
   const snapshot = () => ({
     mode: 'live', version: '0.1.0', dataDir, baseUrl: fake.url, policy: fake.policy, voice: { daemonStatus: 'DaemonReady', voices: fake.voices }, call: { audioLeaseOwner: '', callIds: fake.calls.map(c => c.callId), calls: fake.calls },
-    metadata: { transcripts: Object.fromEntries(fake.calls.filter(c => c.turnCount > 0 || !OVER.includes(c.status)).slice(-25).flatMap(c => (fake.transcripts[c.callId] ? [[c.callId, fake.transcripts[c.callId]]] : []))), preparedCalls: Object.fromEntries(fake.calls.filter(c => c.status === 'CallPrepared' && c.mode !== 'Rehearsal').map(c => [c.callId, { task: 'A call', command: `pnpm bluebox call live --id ${c.callId}` }])), lastNotice: '', counter: count },
+    metadata: { transcripts: Object.fromEntries(fake.calls.filter(c => c.turnCount > 0 || !OVER.includes(c.status)).slice(-25).flatMap(c => (fake.transcripts[c.callId] ? [[c.callId, fake.transcripts[c.callId]]] : []))), preparedCalls: Object.fromEntries(fake.calls.filter(c => c.status === 'CallPrepared' && c.mode !== 'Rehearsal').map(c => [c.callId, { task: 'A call', command: `pnpm bluebox call live --id ${c.callId}${c.mode === 'MacContinuity' ? ' --auto-ui' : ''}` }])), lastNotice: '', counter: count },
   })
   function act(action: string, payload: Record<string, unknown>): [number, unknown] {
     fake.asked.push({ action, payload })

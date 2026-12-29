@@ -92,11 +92,13 @@ Read on 2026-12-24. One driver for each way of talking, in `server/ai/providers/
 - T-Mobile takes only so many texts a day from one registered business. What is over that fails with 30023, and the count starts again at midnight Pacific time. How many it is depends on the registration.
 
 ## Bluebox
+Read in its source on 2026-12-28, at commit 1663346.
 - It answers on this computer only, at `http://127.0.0.1:4290`. `GET /health` says whether it is Bluebox, `GET /api/console/snapshot` has everything, and `POST /api/console/action` takes what its own page does, with the key from `~/.bluebox/console-key` in the header `X-Bluebox-Console`. Bluebox writes that file when it first starts, and only the same user of the computer can read it. The CRM reads it for each request and keeps it nowhere. It only ever sends `prepareCall`, and `killCall` for one that has not begun.
 - `prepareCall` answers with everything there is and not with the id of the new call. It is the last one to that number that is still `CallPrepared`.
-- A real call needs a yes there, the number on its list, a posture other than `LocalSafe` and no kill switch. `inTheWay` says which one is missing.
-- It does not say when a call began or ended. The first and the last thing that was said do, and otherwise when the CRM saw it, which looks every 3 seconds while a call is open.
+- A real call needs a Mac, the number on its list, a posture other than `LocalSafe` and no kill switch. `inTheWay` says which one is missing. Its page only starts practice calls.
 - A real call is started with the command from `metadata.preparedCalls`. The CRM shows it as it is and never puts one together. A call through a phone company gets an id of its own then: the first one to that number that was not there when the CRM made its call ready. The others keep the id.
+- What was said in a real call is only there while it goes on, and one through a phone company is gone from the list once it is over. So the CRM looks every 3 seconds while a call is open and keeps what it heard. The last words before the end can be missing.
+- It does not say when a call began or ended. The first and the last thing that was said do, and otherwise when the CRM saw it.
 - It records nothing.
 - There is no word on whether somebody picked up. When only we spoke, it counts as no answer.
 
