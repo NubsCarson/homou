@@ -258,6 +258,7 @@ Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As l
 - **What it says** comes from a language model on this computer or from an AI app you connected to Bluebox. Without one it does not call, and says so.
 - **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.
 - **Does it say it is locked?** Run `~/.local/bin/bluebox console` once in a terminal, or `pnpm bluebox console` in its folder if you run it from the source. It opens Bluebox in your browser, and from then on the links here work too.
+- **Does the CRM say it cannot read the key?** Get the newest Bluebox. If yours keeps its data in a folder of your own, start the CRM with `BLUEBOX_DATA_DIR` set to that folder.
 - **Twilio as well?** Calls you make at this computer go through Bluebox then. In the dialer **Use your number** calls through Twilio again.
 - **Only here:** it works at the computer it runs on, not for teammates who sign in from their own and not while your CRM runs online. Its settings stay on this computer, also when you move your CRM or connect Supabase.
 
