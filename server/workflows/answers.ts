@@ -44,7 +44,7 @@ export function asksToStop(text: string) {
   const all = ownLines(text), lines = all.slice(0, 4), head = lines.join(' ')
   if ([' ', '\n'].map(by => all.join(by).slice(0, 5000)).some(own => asksInASentence(own, 'email'))) return true
   if (!head || head.split(/\s+/).length > 45) return false
-  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head) || onlyAsksToStop(lines.join('\n'))
+  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head) || onlyAsksToStop(all.join('\n'), 'email')
 }
 engine.asksToStop = asksToStop
 engine.stopFor = (contactId, reason) => {

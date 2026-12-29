@@ -81,7 +81,7 @@ export const STOP = /^[\s.!]*(stop|stopall|unsubscribe|cancel|end|quit|revoke|op
 const START = /^[\s.!]*(start|unstop|yes)[\s.!]*$/i
 /** The same in their own words, which counts just as much. Only what can mean nothing else: "Don't text me before nine" is no such thing. */
 const NO_TEXTS = /\b(stop|quit) (texting|txting|messaging|contacting|spamming|bothering) (me|us|this number)\b|\bstop sending (me |us )?(any |more |these |your )*(texts?|sms|messages)\b|\b(do not|don'?t|never) (text|txt|message|contact) (me|us|this number)( again| any ?more| ever| please)*\s*([.!,;]|$)|\bno more (texts?|text messages|sms)\b|\b(take|remove) (me|us|my number|this number) (off|from) (your|the|this) (?!wait|guest)(\w+ )?list( please| now)?\s*([.!,;]|$)/i
-export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && (NO_TEXTS.test(text.replace(/[’‘]/g, "'")) || onlyAsksToStop(text) || asksInASentence(text, 'sms')))
+export const saysNoTexts = (text: string) => STOP.test(text) || (text.length < 300 && (NO_TEXTS.test(text.replace(/[’‘]/g, "'")) || onlyAsksToStop(text, 'sms') || asksInASentence(text, 'sms')))
 /** `history` is old mail being filed: it never reopens or wakes a conversation. Nobody waits for an answer to an automatic one. `written`: when you wrote it, which can be long before it goes out. */
 function bumpConversation(m: Message, history = false, automatic = false, written = m.createdAt) {
   const inbound = m.direction === 'in'

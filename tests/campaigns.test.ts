@@ -397,6 +397,15 @@ describe('answers', () => {
     noteEvent(world.sent.at(-1)!.id, { type: 'unsubscribe' }); await eventsSettled()
     expect([status(c3, q)[0], getContact(q.id).dnd.email]).toEqual(['unsubscribed', true])
   })
+  it('goes on with somebody who wants emails and no calls, whatever stands below their name', async () => {
+    box('a', { gapMin: 1 })
+    const [maya, ann] = [person(), person()], c = await make([step('one', 0)], [maya, ann])
+    await run(at(2027, 6, 7, 10), MIN)
+    await reply(world.sent.find(s => s.contactId === maya.id)!, "Please remove my number, email only. Let's go ahead with the order, let's talk Tuesday.")
+    await reply(world.sent.find(s => s.contactId === ann.id)!, "Yes, sounds great, let's talk Tuesday.\nAnn Test\nAcme Inc.\nDon't want to receive these emails? Unsubscribe here.")
+    for (const p of [maya, ann]) expect([getContact(p.id).dnd, leadOf(c.id, p.id).interest]).toEqual([{}, 'meeting'])
+    expect(db.select().from(blocklist).all()).toEqual([])
+  })
   it('leaves a minor who answers in peace, and the switches on the contact take that back', async () => {
     box('a', { gapMin: 1 })
     const p = person(), c = await make([step('one', 0), step('two', 1)], [p]), c2 = await make([step('x', 0)], [person()], { includeBusy: true })
