@@ -348,23 +348,30 @@ describe('calling through Bluebox', () => {
     await lookAfterBluebox()
     expect(row().call).toMatchObject({ id: saved(sid)!.id })
   })
-  it('says how it ended when nobody spoke, when it failed, and when nobody can know', async () => {
+  it('says how it ended when they never spoke, and when it failed', async () => {
     await connect()
     const ends = async (how: (sid: string) => void) => { const { sid } = (await dial({ phone: sample().phone })).approve!; bluebox.person.approve(sid); how(sid); await lookAfterBluebox(); return saved(sid)!.status }
     expect(await ends(sid => { bluebox.person.turn(sid, 'TurnAgent', 'Hello?'); bluebox.person.end(sid) })).toBe('no_answer')
     expect(await ends(sid => bluebox.person.end(sid, 'CallFailed'))).toBe('failed')
-    expect(await ends(sid => bluebox.person.end(sid, 'CallEnded'))).toBe('completed')
+    expect(await ends(sid => bluebox.person.end(sid, 'CallEnded'))).toBe('no_answer')
+    expect(await ends(sid => { bluebox.person.turn(sid, 'TurnCaller', 'Hello?'); bluebox.person.end(sid) })).toBe('completed')
   })
-  it('takes a real call for no answer when nobody said a word in it', async () => {
+  it('takes a real call for no answer when it heard nobody, also one that was over before it looked', async () => {
     await connect({ mode: 'MacContinuity' })
-    const maya = person()
-    bluebox.policy.allowlist.push(maya.phone!)
-    const { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
-    bluebox.person.startInTerminal(sid)
-    await lookAfterBluebox()
-    bluebox.person.end(sid)
-    await lookAfterBluebox()
-    expect(saved(sid)).toMatchObject({ status: 'no_answer', durationSec: 0 })
+    for (const seen of [true, false]) {
+      const maya = person()
+      bluebox.policy.allowlist.push(maya.phone!)
+      const { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
+      events.length = 0
+      bluebox.person.startInTerminal(sid)
+      if (seen) await lookAfterBluebox()
+      else bluebox.person.turn(sid, 'TurnCaller', 'Nobody was looking when I said this.')
+      bluebox.person.end(sid)
+      await lookAfterBluebox()
+      await eventsSettled()
+      expect(saved(sid), `seen: ${seen}`).toMatchObject({ status: 'no_answer', durationSec: 0, transcript: null })
+      expect(events.filter(e => e.type === 'call.completed').map(e => e.data.status), `seen: ${seen}`).toEqual(['no_answer'])
+    }
   })
   it('writes a call down that ended while the CRM or Bluebox was closed', async () => {
     await connect()
@@ -404,7 +411,7 @@ describe('calling through Bluebox', () => {
     await connect()
     duty.mine = () => false
     const { sid } = (await dial({ phone: sample().phone })).approve!
-    bluebox.person.approve(sid); bluebox.person.end(sid)
+    bluebox.person.approve(sid); bluebox.person.turn(sid, 'TurnCaller', 'Hello?'); bluebox.person.end(sid)
     await lookAfterBluebox()
     expect(saved(sid)).toMatchObject({ status: 'completed' })
   })
@@ -416,14 +423,35 @@ describe('calling through Bluebox', () => {
     expect((await req<BlueboxStatus>('GET', '/phone/bluebox')).body).toMatchObject({ on: true, running: false, problem: expect.stringMatching(/not running/) })
     bluebox = await startFakeBluebox()
   })
-  it('ends what was going on when it is disconnected', async () => {
+  it('ends what was going on when it is disconnected, with what was said', async () => {
+    const going = async (...said: ['TurnAgent' | 'TurnCaller', string][]) => {
+      await connect({ mode: 'MacContinuity' })
+      const maya = person()
+      bluebox.policy.allowlist.push(maya.phone!)
+      const { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
+      bluebox.person.startInTerminal(sid)
+      for (const [who, text] of said) bluebox.person.turn(sid, who, text)
+      await lookAfterBluebox()
+      return sid
+    }
+    const onlyUs = await going(['TurnAgent', 'Hello, this is an AI.'])
+    await req('POST', '/phone/bluebox/disconnect')
+    expect(saved(onlyUs)).toMatchObject({ status: 'no_answer', transcript: '[0:00] Us: Hello, this is an AI.' })
+    const both = await going(['TurnAgent', 'Hello, this is an AI.'], ['TurnCaller', 'Thursday is good.'])
+    await req('POST', '/phone/bluebox/disconnect')
+    expect(saved(both)).toMatchObject({ status: 'completed', transcript: expect.stringContaining('Them: Thursday is good.') })
+    expect([getSetting('bluebox'), getSetting('bluebox_calls')]).toEqual([null, null])
+  })
+  it('stays disconnected when it was looking at that very moment', async () => {
     await connect()
     const { sid } = (await dial({ phone: sample().phone })).approve!
     bluebox.person.approve(sid)
     await lookAfterBluebox()
+    bluebox.person.turn(sid, 'TurnCaller', 'Hello?')
+    const looking = lookAfterBluebox()
     await req('POST', '/phone/bluebox/disconnect')
-    expect(saved(sid)!.status).toBe('completed')
-    expect([getSetting('bluebox'), getSetting('bluebox_calls')]).toEqual([null, null])
+    await looking
+    expect([(await follow(sid)).state, getSetting('bluebox_calls')]).toEqual(['over', null])
   })
 })
 

@@ -253,7 +253,8 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 
 Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As long as it is, the CRM gets no real calls ready. Choose `Supervised` in Bluebox, and it asks before every call.
 
-- **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. Calls that never began are not kept.
+- **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. It counts as answered only when the CRM heard them say something. Calls that never began are not kept.
+- **Keep the CRM open during a real call.** It only hears what is said while the call goes on. When it was closed, the call stands here as not answered or is missing, so write down yourself how it went.
 - **Practice** with a sample person is kept too, marked as practice, so you can try out everything that comes after a call. Practice with somebody real leaves nothing here, and starts no automation.
 - **What it says** comes from a language model on this computer or from an AI app you connected to Bluebox. Without one it does not call, and says so.
 - **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.

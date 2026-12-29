@@ -52,49 +52,48 @@ export async function takeBackFromBluebox(sid: string) {
 
 const asCaller = <T>(o: Open, fn: () => T) => runAs({ actor: 'me', depth: 0, by: o.by, eyes: null, looks: false }, fn)
 const logged = (sid: string, o: Open) => o.call ?? asCaller(o, () => { const { id, contactId } = logCall({ phone: o.phone, contactId: o.contactId, direction: 'out', sid, line: null, answered: true, practice: o.practice }); return { id, contactId } })
-function giveUp(sid: string, o: Open) {
-  if (o.call) asCaller(o, () => saveCall({ ...o.call!, direction: 'out', status: 'completed' }))
-  keep(sid, null)
-}
-
-function carrierCall(o: Open, all: Snapshot['call']['calls']) {
-  const taken = new Set(Object.values(open()).flatMap(other => other.as ?? []))
-  return o.before && all.find(c => c.destination === o.phone && !NOT_YET.includes(c.status) && !o.before!.includes(c.callId) && !taken.has(c.callId))?.callId
-}
-async function follow(sid: string, was: Open, { call, metadata }: Snapshot, justLooked: boolean) {
-  const as = was.as ?? carrierCall(was, call.calls), o = as ? { ...was, as } : was, there = call.calls.find(c => c.callId === (as ?? sid)), now = Date.now()
-  if (there ? NOT_YET.includes(there.status) : !o.live) return
-  const heard = metadata.transcripts[as ?? sid] ?? o.turns ?? []
-  if (there?.status === 'CallLive') {
-    if (!o.live || (!o.unlisted && heard.length > (o.turns?.length ?? 0))) keep(sid, { ...o, live: o.live ?? now, ...(!o.unlisted && { turns: heard, call: logged(sid, o) }) })
-    return
-  }
-  const failed = there?.status === 'CallFailed', turns = heard.map(t => ({ ...t, at: Date.parse(t.timestamp) || now }))
-  const began = Math.min(o.live ?? now, turns[0]?.at ?? now), nobodyWasCalled = !o.live && !there?.turnCount && !failed && there?.status !== 'CallCompleted'
-  if (o.unlisted || nobodyWasCalled) return keep(sid, null)
+function finish(sid: string, o: Open, justLooked: boolean, heard = o.turns ?? [], failed = false) {
+  const now = Date.now(), turns = heard.map(t => ({ ...t, at: Date.parse(t.timestamp) || now })), began = Math.min(o.live ?? now, turns[0]?.at ?? now), ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)
   const said = turns.filter(t => t.speaker !== 'TurnSystem' && t.text.trim()).map((t): Said => ({ at: Math.max(0, Math.round((t.at - began) / 1000)), who: t.speaker === 'TurnAgent' ? 'us' : 'them', text: t.text }))
-  const answered = said.some(t => t.who === 'them') || (!said.length && !o.live), status = failed ? 'failed' : answered ? 'completed' : 'no_answer', ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)
-  const row = logged(sid, o)
+  const row = logged(sid, o), status = failed ? 'failed' : said.some(t => t.who === 'them') ? 'completed' : 'no_answer'
   asCaller(o, () => saveCall({
     ...row, direction: 'out', status, startedAt: began, durationSec: status === 'completed' ? Math.round((ended - began) / 1000) : 0,
     ...(said.length && { transcript: writeSaid(said) }),
   }))
   keep(sid, null)
 }
+const giveUp = (sid: string, o: Open, justLooked: boolean) => (o.call ? finish(sid, o, justLooked) : keep(sid, null))
+
+function carrierCall(o: Open, all: Snapshot['call']['calls']) {
+  const taken = new Set(Object.values(open()).flatMap(other => other.as ?? []))
+  return o.before && all.find(c => c.destination === o.phone && !NOT_YET.includes(c.status) && !o.before!.includes(c.callId) && !taken.has(c.callId))?.callId
+}
+async function follow(sid: string, was: Open, { call, metadata }: Snapshot, justLooked: boolean) {
+  const as = was.as ?? carrierCall(was, call.calls), o = as ? { ...was, as } : was, there = call.calls.find(c => c.callId === (as ?? sid))
+  if (there ? NOT_YET.includes(there.status) : !o.live) return
+  const heard = metadata.transcripts[as ?? sid] ?? o.turns ?? []
+  if (there?.status === 'CallLive') {
+    if (!o.live || (!o.unlisted && heard.length > (o.turns?.length ?? 0))) keep(sid, { ...o, live: o.live ?? Date.now(), ...(!o.unlisted && { turns: heard, call: logged(sid, o) }) })
+    return
+  }
+  const failed = there?.status === 'CallFailed', nobodyWasCalled = !o.live && !there?.turnCount && !failed && there?.status !== 'CallCompleted'
+  if (o.unlisted || nobodyWasCalled) return keep(sid, null)
+  finish(sid, o, justLooked, heard, failed)
+}
 
 let looked = 0
+const lookedJustNow = () => Date.now() - looked < 5 * LOOK
 export async function lookAfterBluebox() {
-  const all = Object.entries(open())
-  if (!all.length || !blueboxOn()) return
-  const found = await lookIn().catch(() => null), justLooked = Date.now() - looked < 5 * LOOK
+  if (!Object.keys(open()).length || !blueboxOn()) return
+  const found = await lookIn().catch(() => null), justLooked = lookedJustNow()
   if (found) looked = Date.now()
-  for (const [sid, o] of all) {
+  for (const [sid, o] of Object.entries(open())) {
     if (found) await follow(sid, o, found, justLooked).catch(err => console.error('[calls in Bluebox]', err))
-    if (open()[sid] && Date.now() - o.at > DAY) giveUp(sid, o)
+    if (open()[sid] && Date.now() - o.at > DAY) giveUp(sid, open()[sid], false)
   }
 }
 export function disconnectBluebox() {
-  for (const [sid, o] of Object.entries(open())) giveUp(sid, o)
+  for (const [sid, o] of Object.entries(open())) giveUp(sid, o, lookedJustNow())
   removeSetting(OPEN)
   removeSetting('bluebox')
 }
