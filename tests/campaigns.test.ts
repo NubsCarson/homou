@@ -397,6 +397,20 @@ describe('answers', () => {
     noteEvent(world.sent.at(-1)!.id, { type: 'unsubscribe' }); await eventsSettled()
     expect([status(c3, q)[0], getContact(q.id).dnd.email]).toEqual(['unsubscribed', true])
   })
+  it('leaves a minor who answers in peace, and the switches on the contact take that back', async () => {
+    box('a', { gapMin: 1 })
+    const p = person(), c = await make([step('one', 0), step('two', 1)], [p]), c2 = await make([step('x', 0)], [person()], { includeBusy: true })
+    await run(at(2027, 6, 7, 10), MIN)
+    await reply(world.sent.find(s => s.contactId === p.id)!, "Sounds good! I'm 15, is that ok?")
+    expect(getContact(p.id)).toMatchObject({ type: 'cold', dnd: { all: true } })
+    expect(leadOf(c.id, p.id).interest).toBeNull()
+    expect((await store.addPeople(c2.id, { contactIds: [p.id] })).skipped).toEqual([{ reason: 'Asked not to get emails', count: 1 }])
+    await runDays(2, 5 * MIN)
+    expect(world.sent.filter(s => s.contactId === p.id)).toHaveLength(1)
+    setDnd(p.id, { all: false })
+    expect(db.select().from(blocklist).all()).toEqual([])
+    expect((await store.addPeople(c2.id, { contactIds: [p.id] })).skipped).toEqual([{ reason: 'Still waiting for your answer', count: 1 }])
+  })
   it('does nothing about an automatic reply, unless told to', async () => {
     box('a', { gapMin: 1 })
     for (const stopOnAutoReply of [false, true]) {

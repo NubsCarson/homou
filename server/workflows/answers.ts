@@ -42,7 +42,7 @@ const STOP_ALONE = /^\W*(?:please |pls )?(?:stop|unsubscribe|remove|opt[ -]?out|
 const STOP_ASKED = /\b(?:(?:please|kindly) unsubscribe|unsubscribe (?:me|us)|remove (?:me|us|my (?:e-?mail|name|address|info))|take (?:me|us|my (?:e-?mail|name)) off|opt(?:ing)? (?:me |us )?out|stop (?:e-?mailing|mailing|sending|contacting|messaging|writing|spamming|bothering)|(?:do not|don't|dont|never) (?:e-?mail|contact|write|message|send|bother)(?: to)? (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|no more e-?mails|leave (?:me|us) alone)\b/i
 export function asksToStop(text: string) {
   const all = ownLines(text), lines = all.slice(0, 4), head = lines.join(' ')
-  if ([' ', '\n'].map(by => all.join(by).slice(0, 5000)).some(own => asksInASentence(own, 'email') || saysMinor(own))) return true
+  if ([' ', '\n'].map(by => all.join(by).slice(0, 5000)).some(own => asksInASentence(own, 'email'))) return true
   if (!head || head.split(/\s+/).length > 45) return false
   return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head) || onlyAsksToStop(lines.join('\n'))
 }
@@ -173,6 +173,7 @@ async function replied(e: CrmEvent) {
     if (sending?.stopForCompany) stopColleagues(contact, w.practice)
   }
   if (asksToStop(reply.body)) return leave()
+  if (saysMinor(reply.body)) return
   if (contact.type === 'cold') updateContact(contact.id, { type: 'lead' })
   if (!p || !w) return
   copyLabel(p)
