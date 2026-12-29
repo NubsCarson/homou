@@ -34,7 +34,8 @@ export class FakeMailServer {
   smtpSays: ((command: string) => string | undefined) | null = null
   imapSays: ((command: string) => string | undefined) | null = null
   sent: FakeEmail[] = []
-  inbox: { uid: number; raw: string; flags: string; at: Date }[] = []
+  inbox: { uid: number; raw: string; flags: string; at: Date; claims?: number }[] = []
+  between: (() => Promise<void>) | null = null
   uidValidity = 700
   nextUid = 41
   heard: string[] = []
@@ -76,7 +77,7 @@ export class FakeMailServer {
       const [tag] = line.split(' '), said = line.slice(tag.length + 1), done = (text = 'Done') => talk.say(`${tag} OK ${text}\r\n`)
       this.heard.push(said)
       const no = this.imapSays?.(said)
-      if (no) return talk.say(`${tag} ${no}\r\n`)
+      if (no) return no === 'HANG UP' ? talk.end() : talk.say(`${tag} ${no}\r\n`)
       if (/^CAPABILITY/i.test(said)) { talk.say(`* CAPABILITY IMAP4rev1${this.startTls && !safe ? ' STARTTLS LOGINDISABLED' : ''}\r\n`); return done() }
       if (/^STARTTLS/i.test(said)) { safe = true; done(); return talk.toTls() }
       if (/^LOGIN/i.test(said)) { inside = said === `LOGIN "${this.user}" "${this.password.replace(/[\\"]/g, '\\$&')}"`; return inside ? done() : talk.say(`${tag} NO [AUTHENTICATIONFAILED] ${this.echo ? said : 'Invalid credentials'}\r\n`) }
@@ -90,9 +91,11 @@ export class FakeMailServer {
         return done()
       }
       if (/^UID FETCH/i.test(said)) {
-        const m = this.inbox.find(x => x.uid === Number(said.split(' ')[2]))
-        if (m) { const at = m.at.toUTCString().replace(/^\w+, (\d+) (\w+) (\d+) (\S+) GMT$/, '$1-$2-$3 $4 +0000'); talk.say(`* 1 FETCH (FLAGS (${m.flags}) INTERNALDATE "${at}" BODY[] {${Buffer.byteLength(m.raw)}}\r\n`); talk.say(Buffer.from(m.raw)); talk.say(` UID ${m.uid})\r\n`) }
-        return done()
+        const m = this.inbox.find(x => x.uid === Number(said.split(' ')[2])), start = /BODY\.PEEK\[\]<0\.(\d+)>/i.exec(said)?.[1]
+        if (!m) return done()
+        const at = m.at.toUTCString().replace(/^\w+, (\d+) (\w+) (\d+) (\S+) GMT$/, '$1-$2-$3 $4 +0000'), raw = Buffer.from(m.raw).subarray(0, start ? Number(start) : undefined), pieces = this.between ? [0, 1, 2, 3].map(i => raw.subarray(i * raw.length / 4, (i + 1) * raw.length / 4)) : [raw]
+        talk.say(`* 1 FETCH (FLAGS (${m.flags}) INTERNALDATE "${at}" BODY[]${start ? '<0>' : ''} {${start ? raw.length : m.claims ?? raw.length}}\r\n`)
+        return void (async () => { for (const [i, piece] of pieces.entries()) { if (i) await this.between?.(); talk.say(piece) } talk.say(` UID ${m.uid})\r\n`); done() })()
       }
       talk.say(`${tag} BAD Unknown\r\n`)
     }

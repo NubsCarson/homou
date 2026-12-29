@@ -75,6 +75,8 @@ Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has
 - **Proton Mail Bridge** listens on this computer with a certificate it made itself. That one is taken here and nowhere else.
 - **A server elsewhere has to encrypt** before the password goes out, also when it says that it cannot.
 - Reading asks for the folder with `EXAMINE`, so nothing is marked as read over there. How far it got is the number of the last email (`UID`). When a server counts anew (`UIDVALIDITY`), the last week is read again, and the Message-ID keeps out what is here.
+- **One bad email must not hold up the others.** Each one is marked before it is asked for, so whatever happens to it, the next look goes on behind it. It is tried again after 1, 2, 4 and more minutes, seven times in all. When the whole of it does not come, only the first 500 KB are asked for: who wrote and a "stop" are in there, and files are left out. After about two hours the bell says that one could not be read.
+- A list writes its own lines below an email that is encoded as base64. Only what is above them is decoded, or a "stop" up there turns into nonsense.
 - Gmail reads the Bcc line of an email and takes it out. Other servers pass it on to everybody, so it is not written at all.
 - When the connection breaks right after the email was handed over, nobody knows whether it went out, and there is no Sent folder to look in. An automation does not send that one again, only a person does.
 - A login that was refused is not tried again by itself, because some providers lock the account.

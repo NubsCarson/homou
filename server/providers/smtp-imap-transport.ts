@@ -6,13 +6,15 @@ import type { ImapConfig, SmtpConfig } from '../../shared/campaigns.ts'
 
 export const SMTP_SUPPORTED = true
 
-export type ImapCursor = { uidValidity?: number; lastUid?: number }
+export type ImapCursor = { uidValidity?: number; lastUid?: number; again: number[] }
 export type ImapFetched = { uid: number; date: number; flags: string[]; raw: Buffer }
 export type SmtpSendInput = { from: string; to: string[]; raw: Buffer }
 
 const CONNECT_TIMEOUT = 15_000
 const IDLE_TIMEOUT = 30_000
 const FIRST_LOOK = 50
+const START = 500_000
+const MOST_BYTES = 100 * 1024 * 1024
 const WEEK = 7 * 86_400_000
 
 const isThisComputer = (host: string) => /^(localhost|127(\.\d{1,3}){3}|::1)$/i.test(host)
@@ -111,6 +113,7 @@ class ImapClient {
       w.lines.push(line)
       w.literal = done ? 0 : Number(/\{(\d+)\}$/.exec(line)?.[1] ?? 0)
       if (!done && /\{0\}$/.test(line)) w.literals.push(Buffer.alloc(0))
+      if (w.literal > MOST_BYTES) { this.end(failed('ETOOBIG', 'The email is too big')); this.socket.destroy(); return }
       if (!done) continue
       this.waiting = null
       clearTimeout(w.timer)
@@ -127,8 +130,9 @@ class ImapClient {
 function emailsIn({ lines, literals }: Answer): ImapFetched[] {
   let next = 0
   return lines.flatMap((line, i) => {
-    if (!/\{\d+\}$/.test(line)) return []
-    const raw = literals[next++], about = `${line} ${lines[i + 1]?.startsWith('* ') ? '' : lines[i + 1] ?? ''}`, uid = Number(/\bUID (\d+)/i.exec(about)?.[1] ?? 0)
+    const given = /\{\d+\}$/.test(line)
+    if (!given && !/\bBODY\[\]\S* (NIL|"")/i.test(line)) return []
+    const raw = given ? literals[next++] : Buffer.alloc(0), about = `${line} ${lines[i + 1]?.startsWith('* ') ? '' : lines[i + 1] ?? ''}`, uid = Number(/\bUID (\d+)/i.exec(about)?.[1] ?? 0)
     if (!uid || !/^\* \d+ FETCH\b/i.test(line)) return []
     return [{ uid, raw, date: Date.parse(/\bINTERNALDATE "([^"]+)"/i.exec(about)?.[1] ?? '') || Date.now(), flags: /\bFLAGS \(([^)]*)\)/i.exec(about)?.[1].split(' ').filter(Boolean) ?? [] }]
   })
@@ -140,12 +144,13 @@ async function withImap<T>(cfg: ImapConfig, pass: string, job: (client: ImapClie
 }
 export const verifyImap = (cfg: ImapConfig, pass: string) => withImap(cfg, pass, async (_, box) => box)
 
-export const pollImap = (cfg: ImapConfig, pass: string, cursor: ImapCursor, take: (email: ImapFetched, uidValidity: number) => void): Promise<{ uidValidity: number }> => withImap(cfg, pass, async (client, { uidValidity }) => {
-  const since = cursor.uidValidity === uidValidity ? cursor.lastUid : undefined
+export type ImapFetch = (only?: 'start') => Promise<ImapFetched | undefined>
+export const pollImap = (cfg: ImapConfig, pass: string, cursor: ImapCursor, each: (uid: number, uidValidity: number, fetch: ImapFetch) => Promise<void>): Promise<{ uidValidity: number }> => withImap(cfg, pass, async (client, { uidValidity }) => {
+  const known = cursor.uidValidity === uidValidity, since = known ? cursor.lastUid : undefined
   const { lines } = await client.command(since ? `UID SEARCH UID ${since + 1}:*` : `UID SEARCH SINCE ${imapDate(Date.now() - WEEK)}`)
   const found = lines.flatMap(l => /^\* SEARCH\b(.*)/i.exec(l)?.[1].trim().split(/\s+/).map(Number) ?? []).filter(uid => uid > (since ?? 0)).sort((a, b) => a - b)
-  for (const uid of since ? found : found.slice(-FIRST_LOOK)) {
-    for (const email of emailsIn(await client.command(`UID FETCH ${uid} (UID INTERNALDATE FLAGS BODY.PEEK[])`))) take(email, uidValidity)
+  for (const uid of new Set([...(since ? found : found.slice(-FIRST_LOOK)), ...(known ? cursor.again : [])])) {
+    await each(uid, uidValidity, async only => emailsIn(await client.command(`UID FETCH ${uid} (UID INTERNALDATE FLAGS BODY.PEEK[]${only ? `<0.${START}>` : ''})`))[0])
   }
   return { uidValidity }
 })

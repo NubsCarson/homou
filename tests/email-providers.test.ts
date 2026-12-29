@@ -1,10 +1,11 @@
 import { createHmac } from 'node:crypto'
 import dnsModule from 'node:dns'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCard } from '../shared/connections.ts'
 import { app } from '../server/app.ts'
-import { db, emailSends, mailboxes, messages, settings } from '../server/db/index.ts'
+import { db, emailSends, mailboxes, messages, notifications, settings } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { eventsSettled, onEvent, runAs } from '../server/lib/bus.ts'
 import { removeSetting, setAccount, setSetting } from '../server/lib/settings.ts'
@@ -59,7 +60,7 @@ beforeAll(async () => {
   await server.start()
 })
 afterAll(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); await server.stop() })
-beforeEach(async () => { await eventsSettled(); Object.assign(server, { smtpSays: null, imapSays: null, echo: false, startTls: true }) })
+beforeEach(async () => { await eventsSettled(); Object.assign(server, { smtpSays: null, imapSays: null, between: null, echo: false, startTls: true }) })
 
 describe('reading a raw email', () => {
   const texts = (p: MimePart) => (pieces(p) as MimePart[]).map(x => [x.mimeType, x.filename, x.bytes.toString()])
@@ -72,6 +73,18 @@ describe('reading a raw email', () => {
     expect(people(email, 'To')).toEqual([{ name: 'Kim, Sam', address: 'sam@mail.example.com' }])
     expect(header(email, 'Subject')).toBe('Café and more')
     expect(texts(email)).toEqual([['text/plain', undefined, 'Café is open'], ['text/html', undefined, '<p>Hi</p>'], ['application/pdf', 'Präsentation.pdf', 'PDF']])
+  })
+  it('reads what an email says when a list wrote below it, and one that is not encoded although it says so', () => {
+    const base64 = (body: string) => texts(parseMime(`Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${body}`))[0][2]!, below = '\r\n______________\r\nTeam mailing list\r\nhttps://lists.example.com/team\r\n'
+    for (const said of ['Please stop', 'Please stop.', 'Caf\u00e9 is open']) expect(base64(Buffer.from(said).toString('base64') + below).split('\r\n')).toEqual([said, ...below.trim().split('\r\n'), ''])
+    expect(base64('Please stop\r\n').trim()).toBe('Please stop')
+    const long = 'One line after the other. '.repeat(20), folded = Buffer.from(long).toString('base64').replace(/.{76}/g, '$&\r\n')
+    for (const body of [folded, `${folded}\r\n`, folded.replace(/\r\n/g, ' \r\n'), folded.replace(/\r\n/g, '\n'), `\r\n${folded}\r\n\r\n`]) expect(base64(body)).toBe(long)
+  })
+  it('finds the parts when the line that parts them is not the one it names', () => {
+    const body = ['--right', 'Content-Type: text/plain', '', 'Please stop', '--right', 'Content-Type: text/html', '', '<p>Please stop</p>', '--right--', ''].join('\r\n')
+    for (const type of ['multipart/alternative', 'multipart/alternative; boundary="wrong"', 'multipart/alternative; boundary=right']) expect(texts(parseMime(`Content-Type: ${type}\r\n\r\n${body}`))).toEqual([['text/plain', undefined, 'Please stop'], ['text/html', undefined, '<p>Please stop</p>']])
+    expect(texts(parseMime('Content-Type: multipart/mixed; boundary=x\r\n\r\nSee you\r\n--Maya\r\nPhone'))).toEqual([['text/plain', undefined, 'See you\r\n--Maya\r\nPhone']])
   })
   it('survives what is cut off or not an email at all', () => {
     expect(texts(parseMime(Buffer.from('')))).toEqual([['text/plain', undefined, '']])
@@ -175,7 +188,120 @@ describe('any mail server', () => {
     await read()
     expect(mailOf(maya.id)).toHaveLength(before + 1)
     expect(mailOf(maya.id).filter(m => m.body === 'One more thing')).toHaveLength(1)
-    expect(mailboxState(id)).toMatchObject({ uidValidity: server.uidValidity, lastUid: server.nextUid - 1 })
+    expect(mailboxState(id)).toMatchObject({ uidValidity: server.uidValidity, lastUid: server.nextUid - 1, aside: {} })
+  })
+  describe('an email that makes trouble', () => {
+    const FILE = ['--b', 'Content-Type: text/csv; name=plan.csv', 'Content-Disposition: attachment', '', 'a,b', '--b--'], mixed = { 'Content-Type': 'multipart/mixed; boundary=b' }, stop = ['--b', '', 'Please stop', ...FILE].join('\r\n')
+    const wrote = async (email: string) => { const who = person(email); return { who, sent: await campaign(who.id, id) } }
+    const next = () => server.nextUid, fetched = (uid: number) => server.heard.filter(c => c.startsWith(`UID FETCH ${uid} `)).length
+    const refuse = (uid: number, how: string, start = false) => { server.imapSays = c => (c.startsWith(`UID FETCH ${uid} `) && (start || c.includes('BODY.PEEK[])')) ? how : undefined) }
+    const later = () => patchMailbox(id, { aside: Object.fromEntries(Object.entries(mailboxState(id).aside!).map(([uid, a]) => [uid, { ...a, next: 0 }])) })
+    const good = (body: string) => server.arrive(emailText({ from: 'maya@client.test', body })), got = (body: string) => mailOf(findByAddress({ email: 'maya@client.test' })!.id).find(m => m.body.startsWith(body)), has = (body: string) => got(body)?.body === body
+    const notes = () => db.select().from(notifications).all().filter(x => x.title.includes('could not be read')), nothingLeft = () => { expect(mailboxState(id).aside).toEqual({}); expect(box(id).problem).toBeNull() }
+
+    it('counts the stop in one that a list wrote below', async () => {
+      const { who, sent } = await wrote('list@client.test')
+      server.arrive(emailText({ from: 'list@client.test', body: `${Buffer.from('Please stop.').toString('base64')}\n\n______________\nTeam mailing list\nhttps://lists.example.com/team`, headers: { 'Content-Transfer-Encoding': 'base64', 'In-Reply-To': sent.rfcMessageId! } }))
+      await read()
+      expect(sendOf(sent.id).unsubscribedAt).toBeGreaterThan(0)
+      expect(findContact(who.id)!.dnd.email).toBe(true)
+    })
+    it('takes the start of one that the server does not hand over whole, and goes on', async () => {
+      const { who, sent } = await wrote('refused@client.test')
+      refuse(next(), 'NO [SERVERBUG] Internal error')
+      server.arrive(emailText({ from: 'refused@client.test', body: stop, headers: { ...mixed, 'In-Reply-To': sent.rfcMessageId! } }))
+      good('After the refused one')
+      await read()
+      expect(mailOf(who.id).at(-1)).toMatchObject({ body: expect.stringMatching(/^Please stop\n\n\[The CRM could not read all of this email/), files: [] })
+      expect(sendOf(sent.id).unsubscribedAt).toBeGreaterThan(0)
+      expect(has('After the refused one')).toBe(true)
+      nothingLeft()
+    })
+    it('goes on behind one that ends the connection every time, and still counts the stop in it', async () => {
+      const { sent } = await wrote('cut@client.test'), bad = next()
+      refuse(bad, 'HANG UP')
+      server.arrive(emailText({ from: 'cut@client.test', body: stop, headers: { ...mixed, 'In-Reply-To': sent.rfcMessageId! } }))
+      good('After the one that hangs up')
+      await expect(readMailbox(id)).rejects.toThrow('Could not reach')
+      later()
+      await expect(readMailbox(id)).rejects.toThrow('Could not reach')
+      expect(has('After the one that hangs up')).toBe(true)
+      later()
+      await read()
+      expect(sendOf(sent.id).unsubscribedAt).toBeGreaterThan(0)
+      nothingLeft()
+    })
+    it('says so when one cannot be read at all, and stops asking for it', async () => {
+      const bad = next(), before = notes().length
+      refuse(bad, 'NO [SERVERBUG] Internal error', true)
+      server.arrive(emailText({ from: 'nobody@client.test' }))
+      for (let i = 1; i <= 7; i++) {
+        good(`Meanwhile ${i}`)
+        await expect(readMailbox(id)).rejects.toThrow('An email could not be read yet')
+        expect(has(`Meanwhile ${i}`)).toBe(true)
+        expect(box(id)).toMatchObject({ fix: null, connected: true })
+        const asked = fetched(bad)
+        await read()
+        expect(fetched(bad)).toBe(asked)
+        later()
+      }
+      expect(notes()).toHaveLength(before)
+      await read()
+      expect(notes()).toHaveLength(before + 1)
+      expect(notes().at(-1)!.title).toBe('An email to sam@mail.example.com could not be read')
+      nothingLeft()
+      const asked = fetched(bad)
+      await read()
+      expect(fetched(bad)).toBe(asked)
+    })
+    it('brings everything in whole once a server that had trouble works again', async () => {
+      server.imapSays = c => (c.startsWith('UID FETCH') ? 'NO [SERVERBUG] Internal error' : undefined)
+      for (const name of ['one', 'two']) server.arrive(emailText({ from: 'maya@client.test', subject: name, body: stop.replace('Please stop', name), headers: mixed }))
+      for (let i = 0; i < 4; i++) { await readMailbox(id).catch(() => {}); later() }
+      server.imapSays = null
+      await read()
+      for (const body of ['one', 'two']) expect(got(body)).toMatchObject({ body, files: [{ name: 'plan.csv' }] })
+      nothingLeft()
+    })
+    it('takes only the start of one that is far too big', async () => {
+      server.arrive(emailText({ from: 'maya@client.test', body: 'A whole film' }))
+      server.inbox.at(-1)!.claims = 2_000_000_000
+      await expect(readMailbox(id)).rejects.toThrow()
+      later()
+      await read()
+      expect(got('A whole film')!.body).toMatch(/^A whole film\n\n\[The CRM could not read all/)
+      nothingLeft()
+    })
+    it('waits for a slow one as long as something comes', async () => {
+      const inTime = vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      server.between = async () => { await new Promise(resolve => setImmediate(resolve)); await sleep(20); inTime.advanceTimersByTime(20_000) }
+      good('Slow but whole')
+      try { await readMailbox(id) } finally { vi.useRealTimers() }
+      await eventsSettled()
+      expect(has('Slow but whole')).toBe(true)
+    })
+    it('finds the sender where a broken one still names them, and says so when nobody is named', async () => {
+      const { sent } = await wrote('broken@client.test'), before = notes().length, headers = [`In-Reply-To: ${sent.rfcMessageId}`, 'Subject: Re: Hello', '', 'Please stop'].join('\r\n')
+      server.arrive(`Return-Path: <broken@client.test>\r\nFrom: Undisclosed\r\n${headers}`)
+      await read()
+      expect(sendOf(sent.id).unsubscribedAt).toBeGreaterThan(0)
+      expect(notes()).toHaveLength(before)
+      const other = await wrote('bracket@client.test')
+      server.arrive(`From: "Kim <bracket@client.test>\r\n${headers.replace(sent.rfcMessageId!, other.sent.rfcMessageId!)}`)
+      await read()
+      expect(sendOf(other.sent.id).unsubscribedAt).toBeGreaterThan(0)
+      server.arrive('Subject: Who is this\r\n\r\nHello')
+      await read()
+      expect(notes()).toHaveLength(before + 1)
+    })
+    it('forgets where it was when the login changes while it reads', async () => {
+      server.between = async () => { server.between = null; server.uidValidity++; expect((await req('PATCH', `/mailboxes/${id}/credentials`, { imap: { ...imap(), host: 'localhost' }, smtpPass: server.password })).status).toBe(200) }
+      good('In between')
+      await read()
+      expect(mailboxState(id)).toMatchObject({ uidValidity: server.uidValidity, lastUid: server.nextUid - 1, aside: {} })
+      expect((await req('PATCH', `/mailboxes/${id}/credentials`, { imap: imap(), smtpPass: server.password })).status).toBe(200)
+      await read()
+    })
   })
   it('shows a login that stopped working in the bar, with the button that solves it', async () => {
     server.password = 'another-app-password'

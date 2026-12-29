@@ -5,23 +5,24 @@ import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
 import { every } from '../lib/ticker.ts'
 import type { Outgoing } from '../services/email-dress.ts'
-import { takeInEmail } from '../services/mail-inbound.ts'
+import { noteUnread, takeInEmail } from '../services/mail-inbound.ts'
 import { composeMime, mailboxRow, readyToSend, splitAddresses } from './email-compose.ts'
 import type { SendResult } from './index.ts'
 import { endTrouble, keysOf, noteTrouble, patchMailbox, mailboxState } from './mailbox-keys.ts'
 import { parseMime } from './mime.ts'
-import { pollImap, sendSmtp, SMTP_SUPPORTED, verifyImap, verifySmtp, type ImapFetched } from './smtp-imap-transport.ts'
+import { pollImap, sendSmtp, SMTP_SUPPORTED, verifyImap, verifySmtp, type ImapFetch } from './smtp-imap-transport.ts'
 
 export { SMTP_SUPPORTED }
 export const ONLY_AT_HOME = 'Cloudflare opens no connection to a mail server, so this mailbox only works while your CRM runs on your own computer. Resend works there too.'
 
-type Kind = 'login' | 'unsafe' | 'folder' | 'offline' | 'busy' | 'address' | 'refused'
+type Kind = 'login' | 'unsafe' | 'folder' | 'offline' | 'busy' | 'address' | 'email' | 'refused'
 type MailError = Partial<{ code: string; originalCode: string; responseCode: number; command: string; response: string; message: string; timeoutType: string }>
 const OFFLINE = ['ECONNREFUSED', 'ECONNRESET', 'ECONNECTION', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EDNS', 'EHOSTUNREACH', 'ENETUNREACH', 'ESOCKET', 'EPIPE', 'ABORT_ERR']
 function kindOf({ code = '', originalCode = '', responseCode = 0, command, message = '' }: MailError): Kind {
   if (code === 'EAUTH' || [530, 534, 535].includes(responseCode)) return 'login'
   if (code === 'ETLS' || /cert|self.signed|altname|unable to verify|ssl routines|wrong version number/i.test(`${code} ${originalCode} ${message}`)) return 'unsafe'
   if (code === 'EFOLDER') return 'folder'
+  if (code === 'EEMAIL') return 'email'
   if (code === 'EBUSY' || responseCode === 421 || /too many|throttl|rate.?limit|(sending|daily|hourly) (limit|quota)/i.test(message)) return 'busy'
   if (command === 'RCPT TO' && responseCode >= 500 && !/\b5\.7\./.test(message)) return 'address'
   return !responseCode && [code, originalCode].some(c => OFFLINE.includes(c)) ? 'offline' : 'refused'
@@ -39,6 +40,7 @@ function say(kind: Kind, err: MailError, server: SmtpConfig | ImapConfig, pass: 
     case 'offline': return `Could not reach ${host} on port ${port}. ${/^(localhost|127\.|::1)/i.test(host) ? 'Is Proton Mail Bridge open, or whatever runs there?' : 'Check the server, the port and your internet connection.'}`
     case 'busy': return folder ? `Your mail server is busy right now. The CRM tries again by itself.` : `Your mail server says too many emails were sent for now. Try again later.`
     case 'address': return `Your mail server did not accept one of the email addresses. Check them and try again.`
+    case 'email': return `An email could not be read yet. The CRM tries it again by itself.`
     case 'refused': return `Your mail server said no: ${withoutPassword(err.response ?? err.message ?? '', pass, user).replace(/\s+/g, ' ').slice(0, 200)}`
   }
 }
@@ -77,25 +79,40 @@ export async function sendViaSmtp(mailboxId: string, m: Outgoing): Promise<SendR
 const reading = new Map<string, Promise<void>>(), readAt = new Map<string, number>()
 const readsImap = (id: string) => { const box = mailboxRow(id); return box?.provider === 'smtp' && !!box.config?.imap }
 
-function takeIn(mailboxId: string, { uid, raw, flags, date }: ImapFetched, uidValidity: number) {
-  try {
-    if (!flags.some(f => /^\\(Deleted|Draft)$/i.test(f))) takeInEmail(mailboxId, 'imap', { id: `${uidValidity}:${uid}`, at: Math.min(date, Date.now()), payload: parseMime(raw) })
-  } catch (err) { console.error('[imap] skipped a message:', err instanceof Error ? err.message : 'It could not be read') }
-  patchMailbox(mailboxId, { uidValidity, lastUid: uid })
+const MOST_TRIES = 7
+const asideOf = (id: string, uidValidity: number) => { const now = mailboxState(id); return now.uidValidity === uidValidity ? now.aside ?? {} : {} }
+const dueAgain = (id: string) => Object.entries(mailboxState(id).aside ?? {}).filter(([, { next }]) => Date.now() >= next).map(([uid]) => Number(uid))
+async function takeIn(id: string, uid: number, uidValidity: number, fetch: ImapFetch, sameLogin: () => boolean): Promise<'done' | 'given up'> {
+  const { [uid]: before, ...others } = asideOf(id, uidValidity), tries = (before?.tries ?? 0) + 1, done = () => patchMailbox(id, { aside: others })
+  if (tries > MOST_TRIES) { done(); return 'given up' }
+  patchMailbox(id, { uidValidity, ...(tries === 1 && { lastUid: uid }), aside: { ...others, [uid]: { tries, next: Date.now() + 60_000 * 2 ** (tries - 1) } } })
+  const start = before && await fetch('start'), whole = await fetch().catch(err => { if (kindOf(err) === 'offline' && (!start || tries < 3)) throw err; return undefined }), email = whole ?? start ?? await fetch('start')
+  if (!sameLogin()) return 'done'
+  if (email && !email.flags.some(f => /^\\(Deleted|Draft)$/i.test(f))) takeInEmail(id, 'imap', { id: `${uidValidity}:${uid}`, at: Math.min(email.date, Date.now()), payload: parseMime(email.raw), rough: !whole })
+  done()
+  return 'done'
 }
 async function read(id: string) {
-  const { imap } = mailboxRow(id)!.config!, { imapPass = '' } = keysOf(id), startedAt = Date.now()
+  const { imap } = mailboxRow(id)!.config!, { imapPass = '' } = keysOf(id), startedAt = Date.now(), login = () => JSON.stringify([mailboxRow(id)?.config?.imap, keysOf(id).imapPass]), at = login(), sameLogin = () => login() === at
+  let left = 0, givenUp = 0
   try {
-    const { uidValidity } = await pollImap(imap!, imapPass, mailboxState(id), (email, box) => { if (readsImap(id)) takeIn(id, email, box) })
-    if (!readsImap(id)) return
-    patchMailbox(id, { uidValidity, lastSyncAt: Date.now() })
+    const { uidValidity } = await pollImap(imap!, imapPass, { ...mailboxState(id), again: dueAgain(id) }, async (uid, box, fetch) => {
+      try { if (sameLogin() && await takeIn(id, uid, box, fetch, sameLogin) === 'given up') givenUp++ } catch (err) {
+        if (['offline', 'busy'].includes(kindOf(err as MailError))) throw err
+        console.error('[imap] could not read an email yet:', withoutPassword((err as Error).message, imapPass, imap!.user))
+        left++
+      }
+    })
+    if (!sameLogin()) return
+    patchMailbox(id, { uidValidity, lastSyncAt: Date.now(), aside: asideOf(id, uidValidity) })
+    if (left) throw Object.assign(new Error('An email is left'), { code: 'EEMAIL' })
     readAt.set(id, startedAt)
     endTrouble(id, 'in')
   } catch (err) {
     const kind = kindOf(err as MailError), message = say(kind, err as MailError, imap!, imapPass)
-    noteTrouble(id, 'in', trouble(kind, message))
+    if (sameLogin()) noteTrouble(id, 'in', trouble(kind, message))
     throw new AppError(message, { status: 502, code: 'imap' })
-  }
+  } finally { if (givenUp) noteUnread(id, givenUp) }
 }
 export async function readMailbox(id: string): Promise<void> {
   if (!SMTP_SUPPORTED || !duty.mine() || !readsImap(id)) return
