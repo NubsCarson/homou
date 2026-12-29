@@ -61,7 +61,7 @@ export function CallThrough({ tasks, stamp, onExit }: { tasks: TaskView[]; stamp
   const dial = (more: { again?: boolean } = {}) => {
     if (!row?.phone || live) return
     setProblem(null)
-    phone.call({ phone: row.phone, contactId: row.contactId, name: row.name, taskId: row.taskId, list: true, ...more, onRefused: err => {
+    phone.call({ phone: row.phone, contactId: row.contactId, name: row.name, taskId: row.taskId, list: true, provider: bluebox ? 'bluebox' : undefined, ...more, onRefused: err => {
       setNow(Date.now()); void refetch()
       if (!(err instanceof ApiError && GOES_ON.includes(err.code))) { setGoing(false); setProblem({ taskId: row.taskId, text: err.message }) } else if (err.code !== 'called') toast(err.message)
     } })
@@ -91,6 +91,8 @@ export function CallThrough({ tasks, stamp, onExit }: { tasks: TaskView[]; stamp
     else if (was.current) { was.current = null; if (pinned) { setGoing(false); setPinned(null) } }
   }, [live])
   useEffect(() => { if (elsewhere) setGoing(false) }, [elsewhere])
+  const way = useRef(bluebox)
+  useEffect(() => { if (way.current !== undefined && way.current !== bluebox) { pause(); void refetch() } way.current = bluebox }, [bluebox])
   useEffect(() => { if (mine) setPinned(mine.taskId!) }, [mine?.taskId])
 
   const wrote = (r: CallRow, result: CallResult, saved: Promise<Resulted | null>) => {

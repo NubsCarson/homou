@@ -100,7 +100,7 @@ phoneRoutes.get('/bluebox/calls/:sid', c => c.json(callInBluebox(c.req.param('si
 phoneRoutes.delete('/bluebox/calls/:sid', async c => { await takeBackFromBluebox(c.req.param('sid')); return c.json({ ok: true }) })
 phoneRoutes.get('/from', c => c.json(usualNumber(c.req.query('contactId') || null, c.req.query('for') === 'call' ? 'voice' : 'sms', byHand())))
 phoneRoutes.post('/dial', async c => {
-  const b = await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional() })), to = prepareCall(b), start = to.provider && callProvider(to.provider)?.start
+  const b = await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), provider: z.enum(['twilio', 'bluebox']).nullish(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional() })), to = prepareCall(b), start = to.provider && callProvider(to.provider)?.start
   if (!start) return c.json(to)
   try { return c.json({ ...to, approve: await start(to, b.taskId && getTask(b.taskId).title) }) } catch (err) { if (b.tab) holdLine(b.tab, false); throw err }
 })

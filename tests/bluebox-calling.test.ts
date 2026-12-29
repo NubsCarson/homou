@@ -464,17 +464,40 @@ describe('Twilio next to it', () => {
     expect(await dial({ phone: person({ sample: true }).phone })).toMatchObject({ code: 'sample' })
     expect(bluebox.requests).toEqual([])
   })
+  it('goes on making every call while Bluebox is only there to practice', async () => {
+    await withTwilio()
+    const maya = person(), task = createTask({ title: 'Call', type: 'call', contactId: maya.id, dueAt: null }).id, to = { phone: maya.phone, contactId: maya.id }
+    const way = async () => [await dial(to), await dial({ ...to, taskId: task }), (await req('GET', '/connections')).body.phone.bluebox, listCalls().find(r => r.taskId === task)!.practice]
+    const before = await way()
+    expect(before).toMatchObject([{ provider: 'twilio', practice: false, from: LINE }, { provider: 'twilio', practice: false, from: LINE }, false, false])
+    await connect()
+    expect(await way()).toEqual(before)
+    expect(await dial({ phone: sample().phone })).toMatchObject({ code: 'sample' })
+    expect(bluebox.asked).toEqual([])
+    await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
+    expect(await way()).toMatchObject([{ provider: 'bluebox', practice: false }, { provider: 'bluebox', practice: false }, true, false])
+  })
+  it('gets no call that was meant for Bluebox, and Bluebox none that was meant for it', async () => {
+    await connect()
+    expect(await dial({ phone: person().phone, provider: 'twilio' })).toMatchObject({ provider: null, connected: false, practice: false })
+    expect(bluebox.asked).toEqual([])
+    await withTwilio()
+    const to = { phone: person().phone, provider: 'bluebox' }
+    expect(await dial(to)).toMatchObject({ provider: 'bluebox', practice: true, from: null, approve: { unlisted: true } })
+    await req('POST', '/phone/bluebox/disconnect')
+    expect(await dial(to)).toMatchObject({ provider: null, connected: false })
+  })
   it('is used when one of your numbers is picked', async () => {
     await withTwilio()
     await connect({ mode: 'MacContinuity' })
     const { phone } = person()
     expect(await dial({ phone })).toMatchObject({ provider: 'bluebox', from: null })
-    expect(await dial({ phone, from: LINE })).toMatchObject({ provider: 'twilio', from: LINE })
+    for (const mine of [{ from: LINE }, { provider: 'twilio' }]) expect(await dial({ phone, ...mine })).toMatchObject({ provider: 'twilio', from: LINE })
   })
   it('does not touch the calls in Bluebox when it looks for new ones', async () => {
     await withTwilio()
     await connect()
-    const { sid } = (await dial({ phone: sample().phone })).approve!
+    const { sid } = (await dial({ phone: sample().phone, provider: 'bluebox' })).approve!
     bluebox.person.approve(sid)
     await lookAfterBluebox()
     twilio.call(number(), LINE, 35)

@@ -21,7 +21,7 @@ const FEW = 6
 /** Whom to call, and every call there was. `refused` says why the last number could not be called. `onLeave`: something else needs the room, which this would lie on top of. */
 export function Dialer({ online, refused, onType, onLeave }: { online: boolean; refused: string | null; onType: () => void; onLeave: () => void }) {
   const { call } = usePhone()
-  const line = useConnections().data?.phone, { data: bluebox } = useQuery(BLUEBOX), hasBluebox = !!bluebox?.on && bluebox.here, [ownNumber, setOwnNumber] = useState(false), throughBluebox = hasBluebox && !(ownNumber && line?.connected)
+  const line = useConnections().data?.phone, { data: bluebox } = useQuery(BLUEBOX), hasBluebox = !!bluebox?.on && bluebox.here, both = hasBluebox && !!line?.connected, [chosen, setChosen] = useState<boolean>(), throughBluebox = hasBluebox && (!line?.connected || (chosen ?? !!line.bluebox))
   const [text, setRaw] = useState('')
   const setText = (next: string) => { setRaw(next); onType() }
   const [keypad, setKeypad] = useState(false)
@@ -38,7 +38,7 @@ export function Dialer({ online, refused, onType, onLeave }: { online: boolean; 
   const input = useRef<HTMLInputElement>(null)
   // The number the highlighted person would see, until another one is picked.
   const [picked, setPicked] = useState<string>()
-  const { number: from, choices } = useFromNumber(options.find(o => o.id === active)?.target.contactId ?? null, 'voice', picked), dial = (target: DialTarget) => call({ ...target, from: throughBluebox ? undefined : picked ?? (hasBluebox ? from?.number : undefined) })
+  const { number: from, choices } = useFromNumber(options.find(o => o.id === active)?.target.contactId ?? null, 'voice', picked), dial = (target: DialTarget) => call({ ...target, from: throughBluebox ? undefined : picked, provider: both ? throughBluebox ? 'bluebox' : 'twilio' : undefined })
   return (
     <Command shouldFilter={false} value={active} onValueChange={setActive} className="h-auto bg-transparent">
       <CommandInput ref={input} autoFocus placeholder="Name or number" value={text} onValueChange={setText} />
@@ -65,7 +65,7 @@ export function Dialer({ online, refused, onType, onLeave }: { online: boolean; 
         <div className="flex min-w-0 flex-1 items-center text-[13px] text-muted-foreground">
           {throughBluebox ? <span className="py-1">{bluebox.problem ? <>{bluebox.problem} <Link to={cardLink('bluebox')} onClick={onLeave} className="text-foreground underline underline-offset-4">See what to do</Link></> : bluebox.mode === 'Rehearsal' ? 'Bluebox is ready to practice. Nobody is really called.' : 'Bluebox is ready. Its AI voice calls once you say yes.'}</span> : !line ? null : !line.connected ? <span className="flex flex-wrap items-center gap-x-1.5">No phone line yet. <span className="flex" onClick={onLeave}><NeedsLine name="calls" /></span></span> : !online ? 'Reconnecting. Calls do not ring here right now.' : choices.length ? <><span className="shrink-0 pr-0.5">Calling from</span><FromMenu prefix="Calling from" side="top" number={from} choices={choices} onChange={setPicked} onClosed={() => input.current?.focus()} className="px-1.5 text-[13px] text-foreground" /></> : !me ? `Calling from ${phoneText(line.number)}` : from ? `Calling from ${name(from).replace(/^Your/, 'your')}` : 'You have no number to call from. Ask an admin.'}
         </div>
-        {hasBluebox && line?.connected && <Button variant="ghost" size="xs" onClick={() => { setOwnNumber(!ownNumber); input.current?.focus() }}>{throughBluebox ? 'Use your number' : 'Use Bluebox'}</Button>}
+        {both && <Button variant="ghost" size="xs" onClick={() => { setChosen(!throughBluebox); input.current?.focus() }}>{throughBluebox ? 'Use your number' : 'Use Bluebox'}</Button>}
         <Button variant={keypad ? 'secondary' : 'ghost'} size="icon-sm" aria-label="Keypad" aria-expanded={keypad} onClick={() => setKeypad(!keypad)}><Grid3x3 /></Button>
       </div>
     </Command>

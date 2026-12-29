@@ -243,7 +243,7 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 
 ## Bluebox
 
-[Bluebox](https://blueboxphone.com) is a free, open source app on your own computer. **Its AI voice makes the call, not you:** it says that it is an AI and then talks with them. It calls through your iPhone, or through a phone company of your own. Real calls need a Mac. It is optional, and Twilio goes on the way it is. Texts, calls to you and calls you talk in yourself still need Twilio.
+[Bluebox](https://blueboxphone.com) is a free, open source app on your own computer. **Its AI voice makes the call, not you:** it says that it is an AI and then talks with them. It calls through your iPhone, or through a phone company of your own. Real calls need a Mac. It is optional. If you have Twilio, your calls go on through it until you choose real calls here. Texts, calls to you and calls you talk in yourself still need Twilio.
 
 1. Get Bluebox and start it on this computer.
 2. Go to **Settings > Connections > Bluebox**. It stands under **1 more**, next to Twilio. Click **Connect**.
@@ -260,7 +260,7 @@ Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As l
 - **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.
 - **Does it say it is locked?** Run `~/.local/bin/bluebox console` once in a terminal, or `pnpm bluebox console` in its folder if you run it from the source. It opens Bluebox in your browser, and from then on the links here work too.
 - **Does the CRM say it cannot read the key?** Get the newest Bluebox. If yours keeps its data in a folder of your own, start the CRM with `BLUEBOX_DATA_DIR` set to that folder.
-- **Twilio as well?** Calls you make at this computer go through Bluebox then. In the dialer **Use your number** calls through Twilio again.
+- **Twilio as well?** While Bluebox is set to practice, every call goes through Twilio as before, and **Use Bluebox** in the dialer practices. Once you choose a real way under **How it calls**, every call you make at this computer goes through Bluebox, also from your list of calls. Then **Use your number** in the dialer calls through Twilio. A list that is going stops when you change this, until you click **Go on by itself**.
 - **Only here:** it works at the computer it runs on, not for teammates who sign in from their own and not while your CRM runs online. Its settings stay on this computer, also when you move your CRM or connect Supabase.
 
 ## Who gets texts

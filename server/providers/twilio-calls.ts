@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm'
 import { FIRST_ID } from '../../shared/team.ts'
-import type { Dialed, Resulted } from '../../shared/calls.ts'
+import type { CallProviderName, Dialed, Resulted } from '../../shared/calls.ts'
 import type { Call, ContactView } from '../../shared/types.ts'
 import type { RecentCall } from '../../shared/views.ts'
 import { calls, contacts, db, numbers, seesAll, withDeleted } from '../db/index.ts'
@@ -32,7 +32,7 @@ const nameFor = (c: ContactView) => (seesAll([c.id]) ? c.name : whoseContact(c.a
 /** The call itself is theirs, so they can write down how it went. Whom it was with stays out of the answer. */
 const told = <T extends Call>(call: T): T => (seesAll([call.contactId]) ? call : { ...call, contactId: null, messageId: null, recordingFileId: null, transcript: null, summary: null })
 
-type Dial = { phone: string; contactId?: string | null; from?: string; /** The call task this is for, when a list is gone through. */ taskId?: string; /** They were called today already, and you want to again. */ again?: boolean; /** The window that calls. */ tab?: string }
+type Dial = { phone: string; contactId?: string | null; from?: string; provider?: CallProviderName | null; /** The call task this is for, when a list is gone through. */ taskId?: string; /** They were called today already, and you want to again. */ again?: boolean; /** The window that calls. */ tab?: string }
 /** Everything that has to be right before a phone rings. `connected` false means the CRM has no line of its own yet, `practice` that nobody is called. `from`: the number it goes out from. */
 export function prepareCall({ taskId, again, tab, ...input }: Dial): Dialed {
   if (taskId) input = { ...input, ...mayCall(taskId, again) }
@@ -40,7 +40,7 @@ export function prepareCall({ taskId, again, tab, ...input }: Dial): Dialed {
   const phone = normalizePhone(input.phone)
   if (!phone) throw new AppError(input.phone.trim() ? `"${input.phone.trim()}" is not a full phone number` : 'Enter a phone number')
   const contact = input.contactId ? getContact(input.contactId) : findByAddress({ phone })
-  const provider = callProvider(input.from ? 'twilio' : null), connected = !!provider, practice = practiceCall(contact, provider)
+  const provider = callProvider(input.from ? 'twilio' : input.provider), connected = !!provider, practice = practiceCall(contact, provider)
   if (contact?.sample && !practice) throw new AppError(`${nameFor(contact)} is a sample person with a made-up number, so there is nobody to call`, { code: 'sample' })
   // Somebody who was deleted and asked for no calls still gets none. Without that they are back as soon as you call them.
   for (const person of [contact, ...everybodyAt({ phone })]) if (person) assertCanContact({ ...person, name: nameFor(person) }, 'call')

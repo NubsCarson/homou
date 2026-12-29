@@ -15,7 +15,7 @@ import { useRingtone } from './ringtone'
 import { checkMicrophone, explain, useLine } from './use-line'
 
 /** `from`: one of your numbers. Left out, it is the one they know, or else the default. */
-export type DialTarget = { phone: string; contactId?: string | null; name?: string | null; from?: string; /** The call task this is for. */ taskId?: string; /** Part of going through a list, which has stricter rules: not at night, and nobody twice. */ list?: true; /** They were called today already. */ again?: boolean; /** Says it where the call was started, instead of in a message. */ onRefused?: (err: Error) => void }
+export type DialTarget = { phone: string; contactId?: string | null; name?: string | null; from?: string; provider?: Dialed['provider']; /** The call task this is for. */ taskId?: string; /** Part of going through a list, which has stricter rules: not at night, and nobody twice. */ list?: true; /** They were called today already. */ again?: boolean; /** Says it where the call was started, instead of in a message. */ onRefused?: (err: Error) => void }
 /** One call from start to finish, including the card after it. `log` is a call made on another phone that is not saved yet. */
 export type Live = {
   id: string
@@ -46,6 +46,7 @@ export type Live = {
   manual?: boolean
   /** Nobody is called. */
   practice?: boolean
+  provider?: Dialed['provider']
   approve?: Dialed['approve']
   taskId?: string
 }
@@ -258,7 +259,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (dialing.current) return
     dialing.current = true
     let to: Dialed
-    try { to = await api.post<Dialed>('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, taskId: target.list && target.taskId, again: target.again, tab: TAB }) } catch (err) {
+    try { to = await api.post<Dialed>('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, provider: target.provider, taskId: target.list && target.taskId, again: target.again, tab: TAB }) } catch (err) {
       // Next to the number that was typed, or as a message when the call was started from somewhere else.
       if (target.onRefused) target.onRefused(err as Error)
       else if (dialer) setRefused((err as Error).message)
@@ -269,7 +270,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (!to.connected && !to.practice) { set(null); setDialer(false); return setNoLine({ phone: to.phone, contactId: to.contactId, name, taskId: target.taskId }) }
     // Somebody called in that very moment.
     if (busy()) return holdLine(false)
-    const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined, ...(to.approve && { sid: to.approve.sid, unlisted: to.approve.unlisted, approve: to.approve }) }
+    const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined, provider: to.provider, ...(to.approve && { sid: to.approve.sid, unlisted: to.approve.unlisted, approve: to.approve }) }
     show(next)
     if (to.approve) return
     if (to.practice) {

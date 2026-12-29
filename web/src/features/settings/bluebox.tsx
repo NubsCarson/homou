@@ -13,7 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { useOnline } from '@/features/needs/sleep'
 import { api, showError } from '@/lib/api'
-import { BLUEBOX } from '@/lib/queries'
+import { BLUEBOX, useConnections } from '@/lib/queries'
 import { Notice, Out, Row, Steps } from './phone'
 
 const USUAL_VOICE = 'usual'
@@ -22,6 +22,7 @@ const HOW: Record<BlueboxMode, { name: string; note: string }> = {
   MacContinuity: { name: 'Your iPhone', note: 'The AI voice of Bluebox calls. For a Mac with your iPhone close by. It costs what your phone plan says.' },
   Carrier: { name: 'Your phone company', note: 'The AI voice of Bluebox calls. You set up the account there and pay that company. Needs a Mac too.' },
 }
+const NEXT_TO_TWILIO = { practice: 'To practice, click "Use Bluebox" in the dialer. Every other call goes on through Twilio and really rings.', real: 'Every call you make at this computer goes this way now, also from your list of calls. To call through Twilio, click "Use your number" in the dialer.' }
 
 export function BlueboxSettings() {
   const { data: s, error, refetch } = useQuery(BLUEBOX), online = useOnline()
@@ -52,13 +53,13 @@ function Connect({ usual }: { usual: string }) {
 }
 
 function Connected({ status: s }: { status: BlueboxStatus }) {
-  const qc = useQueryClient(), confirm = useConfirm(), show = (next: BlueboxStatus) => { qc.setQueryData(BLUEBOX.queryKey, next) }
+  const qc = useQueryClient(), confirm = useConfirm(), twilio = useConnections().data?.phone.connected, show = (next: BlueboxStatus) => { qc.setQueryData(BLUEBOX.queryKey, next) }
   const change = useMutation({ mutationFn: (patch: Partial<Pick<BlueboxStatus, 'mode' | 'voice'>>) => api.patch<BlueboxStatus>('/phone/bluebox', patch), onMutate: patch => show({ ...s, ...patch }), onSuccess: show, onError: err => { showError(err); show(s) } })
   const leave = useMutation({ mutationFn: () => api.post<BlueboxStatus>('/phone/bluebox/disconnect'), onSuccess: show })
   const disconnect = async () => { if (await confirm({ title: 'Disconnect Bluebox?', description: 'Calls go out the way they did before. The ones you made stay here, with what was said.', action: 'Disconnect' })) leave.mutate() }
   return (
     <div className="divide-y">
-      <Row title="How it calls" note={HOW[s.mode].note}>
+      <Row title="How it calls" note={`${HOW[s.mode].note}${twilio ? ` ${NEXT_TO_TWILIO[s.mode === 'Rehearsal' ? 'practice' : 'real']}` : ''}`}>
         <Select value={s.mode} onValueChange={mode => change.mutate({ mode: mode as BlueboxMode })}>
           <SelectTrigger aria-label="How it calls" className="w-44 shrink-0 sm:w-56"><SelectValue /></SelectTrigger>
           <SelectContent align="end">{BLUEBOX_MODES.map(m => <SelectItem key={m} value={m}>{HOW[m].name}</SelectItem>)}</SelectContent>

@@ -9,4 +9,7 @@ const PROVIDERS: CallProvider[] = [
   { name: 'bluebox', connected: () => blueboxHere(), reaches: () => true, practice: () => blueboxSettings().mode === 'Rehearsal', start: prepareInBluebox },
   { name: 'twilio', connected: () => readyState() != null, reaches: phone => US_AND_CANADA.test(phone) },
 ]
-export const callProvider = (name?: CallProviderName | null) => PROVIDERS.find(p => (!name || p.name === name) && p.connected())
+export function callProvider(name?: CallProviderName | null) {
+  const there = PROVIDERS.filter(p => (!name || p.name === name) && p.connected())
+  return there.find(p => !p.practice?.()) ?? there[0] ?? null
+}

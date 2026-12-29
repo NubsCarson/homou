@@ -158,3 +158,23 @@ it('takes a call back that nobody said yes to yet, and hangs up none that goes o
   bluebox = { state: 'live', since: Date.now(), call: null }; await fresh(); await key('h')
   expect([to('DELETE', '/phone/bluebox/calls/').length, box.textContent]).toEqual([1, expect.stringContaining('Hang up there.')])
 })
+it('tries a call again the way it went before', async () => {
+  const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'failed' as const, startedAt: Date.now(), durationSec: 0 }
+  bluebox = { state: 'over', since: null, call }
+  await open([person('Ann')])
+  await key('Enter'); await pass(SEC)
+  expect(box.textContent).toContain('Bluebox could not put the call through')
+  await act(async () => { button('Try again')!.click(); await vi.advanceTimersByTimeAsync(50) })
+  expect(to('POST', '/phone/dial').map(a => a.body.provider)).toEqual(['bluebox', 'bluebox'])
+})
+it('stops the list when calls go another way from now on, also in the middle of one, and goes on after a click', async () => {
+  const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'completed' as const, startedAt: Date.now(), durationSec: 5 }
+  line = { connected: true, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
+  await open([person('Ann', { practice: false }), person('Ben', { practice: false }), person('Cat', { practice: false })])
+  await pass(9 * SEC); expect(dialed()).toEqual(['t_Ann'])
+  bluebox = { state: 'over', since: null, call }; await fresh()
+  bluebox = null; await fresh(); await key('1'); await pass(60 * SEC)
+  expect([dialed(), who(), timer()]).toEqual([['t_Ann'], 'Ben Test', 'Paused'])
+  await key('p'); await pass(9 * SEC)
+  expect(to('POST', '/phone/dial').map(a => [a.body.taskId, a.body.provider])).toEqual([['t_Ann', 'bluebox'], ['t_Ben', undefined]])
+})
