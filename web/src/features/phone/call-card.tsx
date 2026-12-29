@@ -108,7 +108,7 @@ function InBluebox({ live, approve: { url, note, start }, docked, onCancel }: { 
       {waits && note && <p className="text-[13px] text-pretty text-warning">{note}</p>}
       <div className={docked ? 'flex flex-wrap gap-2' : 'grid grid-cols-2 gap-2'}>
         {waits && <Button variant="outline" onClick={onCancel}>Cancel</Button>}
-        <Button asChild variant={waits ? 'default' : 'outline'} className={waits ? undefined : 'col-span-2'}><a href={url} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
+        <Button asChild variant={waits && live.practice ? 'default' : 'outline'} className={waits ? undefined : 'col-span-2'}><a href={url} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
       </div>
     </div>
   )

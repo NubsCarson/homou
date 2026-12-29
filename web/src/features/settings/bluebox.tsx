@@ -70,10 +70,12 @@ function Connected({ status: s }: { status: BlueboxStatus }) {
           <SelectContent align="end"><SelectItem value={USUAL_VOICE}>The usual one</SelectItem>{s.voices.map(v => <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>)}</SelectContent>
         </Select>
       </Row>}
-      <p className="pt-4 text-[13px] text-pretty text-muted-foreground">Does Bluebox say it is locked? Run <code>~/.local/bin/bluebox console</code> once in a terminal. After that this browser can open it.</p>
-      <div className="flex flex-wrap gap-2 pt-3">
-        <Button asChild variant="outline" size="sm"><a href={`${s.url}/console`} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
-        <Button variant="ghost" size="sm" disabled={leave.isPending} onClick={() => void disconnect()}>{leave.isPending && <Spinner />}Disconnect</Button>
+      <div className="space-y-3 pt-4">
+        <p className="text-[13px] text-pretty text-muted-foreground">Does Bluebox say it is locked? Run <code>~/.local/bin/bluebox console</code> once in a terminal. After that this browser can open it.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm"><a href={`${s.url}/console`} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
+          <Button variant="ghost" size="sm" disabled={leave.isPending} onClick={() => void disconnect()}>{leave.isPending && <Spinner />}Disconnect</Button>
+        </div>
       </div>
     </div>
   )
