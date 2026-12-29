@@ -21,6 +21,7 @@ import { dns, listMailboxes } from '../server/services/mailboxes.ts'
 import { retryMessage, sendMessage } from '../server/services/messages.ts'
 import { neverEmail } from '../server/services/never-email.ts'
 import { onAnswer } from '../server/workflows/answers.ts'
+import { emailWorker } from '../web/src/features/mailboxes/email-worker.ts'
 import { bounceText, emailText, FakeMailServer } from './mail-fake.ts'
 
 const KEY = 're_example_key_1234567890', NEW_KEY = 're_example_key_0987654321', SIGNING = `whsec_${Buffer.from('example-signing-secret-32-bytes!').toString('base64')}`, AT = 'https://crm.example.com'
@@ -475,6 +476,14 @@ describe('Resend', () => {
     expect(JSON.parse((await hook(raw, { authorization: `Bearer ${SIGNING}` })).text).status).toBe('duplicate')
     expect(mailOf(maya.id).at(-1)).toMatchObject({ body: 'Here it is', files: [{ name: 'plan.csv' }] })
     expect((await hook({ hello: 1 }, { 'x-homou-webhook-secret': SIGNING })).status).toBe(400)
+  })
+  it('has code for Cloudflare that sends nothing back, and forwards what cannot come in here', async () => {
+    const { default: worker } = await import(`data:text/javascript,${encodeURIComponent(emailWorker(`${AT}/api/in/email/${id}`))}`), env = { HOMOU_WEBHOOK_SECRET: SIGNING, YOUR_INBOX: 'inbox@example.com' }, before = globalThis.fetch
+    const raw = emailText({ from: 'maya2@client.test', to: 'alex@sales.example.com', body: 'Through the Worker' }), run = async (answer: () => Promise<Response>) => { const forwarded: string[] = [], asked: RequestInit[] = []; vi.stubGlobal('fetch', (_: string, init: RequestInit) => { asked.push(init); return answer() }); try { await worker.email({ raw: new Response(raw).body, forward: async (to: string) => { forwarded.push(to) } }, env) } finally { vi.stubGlobal('fetch', before) } return { forwarded, asked } }
+    const { forwarded, asked } = await run(async () => Response.json({ ok: true }))
+    expect(forwarded).toEqual([])
+    expect(JSON.parse((await hook(Buffer.from(asked[0].body as ArrayBuffer).toString(), asked[0].headers as Record<string, string>)).text).status).toBe('stored')
+    for (const answer of [async () => new Response('', { status: 503 }), async () => new Response('', { status: 413 }), async () => { throw new Error('No connection') }]) expect((await run(answer)).forwarded).toEqual(['inbox@example.com'])
   })
   it('hears of delivered, bounced and marked as spam', async () => {
     taking()

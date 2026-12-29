@@ -15,6 +15,7 @@ import { api } from '@/lib/api'
 import { queryClient as qc, useMailboxes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { LIST } from './data'
+import { emailWorker } from './email-worker'
 import { Field, Toggle } from './mailbox-parts'
 
 type Server = Omit<SmtpConfig, 'port'> & { port: string }
@@ -110,17 +111,6 @@ export function UpdateLogin({ id, label = 'Update the login', size = 'sm', varia
   )
 }
 
-const worker = (address: string) => `export default {
-  async email(message, env) {
-    const res = await fetch('${address}', {
-      method: 'POST',
-      headers: { 'Content-Type': 'message/rfc822', 'X-Homou-Webhook-Secret': env.HOMOU_WEBHOOK_SECRET },
-      body: await new Response(message.raw).arrayBuffer(),
-    })
-    if (res.status === 413) return message.setReject('This email is too big')
-    if (!res.ok) throw new Error('Homou answered ' + res.status)
-  },
-}`
 export function ResendReplies({ mailbox: m }: { mailbox: MailboxView }) {
   const [typed, setTyped] = useState(''), save = useMutation({ mutationFn: (webhookSecret: string) => api.patch<MailboxView>(`/mailboxes/${m.id}/credentials`, { webhookSecret }), onError: () => {}, onSuccess: now => { saved(now); setTyped(''); toast.success(now.readsMail ? 'Replies and bounces come in' : 'Replies and bounces do not come in any more') } })
   if (!m.webhookUrl) return <p className="text-[13px] text-pretty text-muted-foreground">Resend can only bring them to a CRM that runs online, because nobody reaches this computer from outside. Until then, choose another mailbox of yours under Replies go to. <Link to="/settings/connections#online" className="text-foreground underline underline-offset-4">Run it online</Link></p>
@@ -135,8 +125,8 @@ export function ResendReplies({ mailbox: m }: { mailbox: MailboxView }) {
       <div className="flex max-w-lg gap-2"><Input {...secret} aria-label="Signing secret" placeholder="whsec_" className="min-w-0 flex-1" value={typed} onChange={e => setTyped(e.target.value)} /><Button type="submit" size="sm" variant="outline" className="h-9" disabled={!typed.trim() || save.isPending}>{save.isPending && <Spinner />}Save</Button></div>
       <Wrong error={save.error} />
       <More>
-        <p>Does the email of your domain come in at Cloudflare? Then make an Email Worker there with this code, and give it the same signing secret under the name HOMOU_WEBHOOK_SECRET.</p>
-        <CopyLine text={worker(m.webhookUrl)} label="Copy the code" />
+        <p>Does the email of your domain come in at Cloudflare? Then make an Email Worker there with this code. Give it the same signing secret under the name HOMOU_WEBHOOK_SECRET, and under YOUR_INBOX an address of yours that Cloudflare has verified. Whatever cannot come in here goes there, so no email is lost.</p>
+        <CopyLine text={emailWorker(m.webhookUrl)} label="Copy the code" />
       </More>
     </form>
   )
