@@ -11,7 +11,7 @@ import { eventsSettled, onEvent, runAs } from '../server/lib/bus.ts'
 import { removeSetting, setAccount, setSetting } from '../server/lib/settings.ts'
 import { stopAll } from '../server/lib/ticker.ts'
 import { header, people, pieces } from '../server/providers/mail-kind.ts'
-import { mailboxState, noteTrouble, patchMailbox } from '../server/providers/mailbox-keys.ts'
+import { mailboxState, noteTrouble, patchMailbox, saveKeys } from '../server/providers/mailbox-keys.ts'
 import { parseMime, type MimePart } from '../server/providers/mime.ts'
 import { resendUrls } from '../server/providers/resend.ts'
 import { readMailbox } from '../server/providers/smtp-imap.ts'
@@ -169,6 +169,7 @@ describe('any mail server', () => {
     const gone = person('gone@client.test'), out = await campaign(gone.id, id)
     server.arrive(bounceText('gone@client.test', out.rfcMessageId!))
     const stops = person('stop@client.test'), wrote = await campaign(stops.id, id)
+    expect(server.sent.at(-1)!.raw).toMatch(/^List-Unsubscribe:\s+<mailto:sam@mail\.example\.com\?subject=unsubscribe/m)
     server.arrive(emailText({ from: 'stop@client.test', body: 'Please stop', headers: { 'In-Reply-To': wrote.rfcMessageId! } }))
     await read()
     expect(row(out.id)).toMatchObject({ status: 'failed', error: 'This email bounced. That email address does not exist.' })
@@ -419,6 +420,21 @@ describe('Resend', () => {
     const out = await write(maya.id, id)
     expect(out.status).toBe('sent')
     expect(keys).toEqual([out.id, out.id, out.id])
+  })
+  it('names no address for unsubscribing where nobody reads', async () => {
+    const sent = taking(), header = async () => { await campaign(person().id, id); return sent.at(-1).headers['List-Unsubscribe'] }
+    expect(await header()).toContain('<mailto:alex@sales.example.com?subject=unsubscribe')
+    expect(await req('PATCH', `/mailboxes/${id}/credentials`, { webhookSecret: '' })).toMatchObject({ status: 200, body: { readsMail: false } })
+    expect(await header()).toBeUndefined()
+    db.insert(mailboxes).values({ id: 'reads', email: 'robin@mail.example.com', provider: 'smtp', config: { smtp: { host: 'localhost', port: 1, secure: true, user: 'a' }, imap: { host: 'localhost', port: 1, secure: true, user: 'a', mailbox: 'INBOX' } } }).run()
+    saveKeys('reads', { smtpPass: 'a', imapPass: 'a' })
+    await req('PATCH', `/mailboxes/${id}`, { replyTo: 'robin@mail.example.com' })
+    expect(await header()).toContain('<mailto:robin@mail.example.com?subject=unsubscribe')
+    await req('PATCH', `/mailboxes/${id}`, { replyTo: 'elsewhere@example.com' })
+    expect(await header()).toBeUndefined()
+    await req('PATCH', `/mailboxes/${id}`, { replyTo: null })
+    expect((await req('DELETE', '/mailboxes/reads')).status).toBe(200)
+    expect(await req('PATCH', `/mailboxes/${id}/credentials`, { webhookSecret: SIGNING })).toMatchObject({ status: 200, body: { readsMail: true } })
   })
   it('shows a key that stopped working in the bar, and tells a full day from a wrong address', async () => {
     const failing = async (status: number, name: string, message: string) => { resend = () => [status, { name, message }]; return (await write(person().id, id)).error }
