@@ -11,7 +11,7 @@ export function useSample() {
   const run = async (change: () => Promise<unknown>, done: string) => { setBusy(true); try { await change(); toast.success(done) } catch (err) { showError(err) } setBusy(false) }
   const load = () => run(() => api.post('/account/sample'), 'Sample data loaded')
   const remove = async () => {
-    if (await confirm({ title: 'Remove the sample data?', description: 'The sample contacts, companies and automations go, along with their messages, opportunities, tasks and appointments. Your own contacts stay.', action: 'Remove', destructive: true })) await run(() => api.del('/account/sample'), 'Sample data removed')
+    if (await confirm({ title: 'Remove the sample data?', description: 'The sample contacts, companies and automations go, along with their messages, opportunities, tasks and appointments, also those you added to them. Your own contacts stay.', action: 'Remove', destructive: true })) await run(() => api.del('/account/sample'), 'Sample data removed')
   }
   return { busy, load, remove }
 }

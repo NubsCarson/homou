@@ -7,7 +7,7 @@
 - Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
 - GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
 - Have an answer of Ask AI read aloud: the speaker below it.
-- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay.
+- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay. What you added to a made-up contact goes with it.
 
 ## 1.1.3
 

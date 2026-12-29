@@ -35,6 +35,7 @@ it('takes everything that was made up with it in one go, and nothing of your own
     notify('Something about a real person', { link: `/contacts/${c.id}` })
   }
   createTask({ title: 'Just for me' })
+  createTask({ title: 'Call somebody made up', contactId: made.id })
   await eventsSettled()
 
   expect((await clear()).status).toBe(200)
