@@ -12,7 +12,7 @@ const LIST = [
   ] },
   { key: 'texts', name: 'Texts and calls', about: 'A phone number of your own.', cards: [
     { key: 'phone', name: 'Twilio', gives: 'Texts, calls and voicemail, on one number or many.', costs: 'About $1.15 a month, plus use', words: 'phone sms texts calls voicemail numbers' },
-    { key: 'bluebox', name: 'Bluebox', gives: 'Free calls from this computer, through your iPhone.', costs: 'Free', words: 'calls phone iphone mac local free recording transcript', more: true },
+    { key: 'bluebox', name: 'Bluebox', gives: 'An AI voice that calls people through your iPhone.', costs: 'Free', words: 'calls phone iphone mac local free ai voice transcript', more: true },
   ] },
   { key: 'website', name: 'Hosting', about: 'Booking links, and your whole CRM online if you like.', cards: [
     { key: 'cloud', name: 'Cloudflare', gives: 'Booking links and website chat, or your whole CRM.', costs: 'Free to start', mark: 'Recommended', words: 'hosting host online server public page website booking links website chat domain opens clicks tracking unsubscribe' },

@@ -123,7 +123,7 @@ it('waits for the yes in Bluebox, and goes on to the next one only after that ca
   line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
   await open([person('Ann', { practice: false }), person('Ben', { practice: false })])
   await key('Enter'); await pass(60 * SEC)
-  expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('Nobody is called before you say yes on this computer.')])
+  expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('The AI voice of Bluebox makes this call, and only after your yes. Copy this line into a terminal in the Bluebox folder.')])
   expect(box.querySelector('a[href="http://127.0.0.1:4290/console"]')?.textContent).toBe('Open Bluebox')
   expect(box.querySelector('code')?.textContent).toBe('pnpm bluebox call live --id call-1234-1 --auto-ui')
   bluebox = { state: 'live', since: Date.now(), call }; await fresh()

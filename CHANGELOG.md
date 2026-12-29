@@ -2,7 +2,7 @@
 
 ## Next version
 
-- **Free calls through your iPhone, with [Bluebox](https://blueboxphone.com):** connect it under Settings, Connections, next to Twilio. Every call waits for your yes in Bluebox. Afterwards it is in the call log and in the conversation, with what was said and the recording if you made one. It only works at your own computer, and nothing changes for calls through Twilio.
+- **Calls through your iPhone with an AI voice, with [Bluebox](https://blueboxphone.com):** a free app on your Mac whose voice makes the call and says that it is an AI. Connect it under Settings, Connections, next to Twilio. It begins with practice. A real call only starts at your Mac, after your fingerprint or password. Afterwards it is in the call log and in the conversation, with what was said. It only works at your own computer, and nothing changes for calls through Twilio.
 
 ## 1.1.3
 

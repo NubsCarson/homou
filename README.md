@@ -95,7 +95,7 @@ Nothing has to be connected to start. Each one adds something, and the CRM shows
 | **Ollama** | AI models that run on your own computer | A strong computer | Free |
 | **Google** | Email and calendar, any number of inboxes | A Google account and 15 minutes for the setup, or an AI agent that does the clicking | Free |
 | **Twilio** | Texts, calls, voicemail | A Twilio account that is not on trial | About $1.15 a month for a number, 1 cent a text, 1 to 2 cents a minute. US texting needs a registration: $19.50 once and $1.50 a month for most businesses, $2 a month without a tax ID |
-| **Bluebox** | Calls from this computer, through your iPhone or your own phone company, and what was said | [Bluebox](https://blueboxphone.com) running on this computer. For the iPhone a Mac | Free, and what your phone plan or phone company charges |
+| **Bluebox** | An AI voice on this computer that makes calls, through your iPhone or your own phone company, and writes down what was said | [Bluebox](https://blueboxphone.com) running on this computer. A Mac for real calls | Free, and what your phone plan or phone company charges |
 | **Cloudflare** | Puts your booking links, website chat and email open tracking online, with one-click unsubscribe. Can run your whole CRM | A Cloudflare account | Free to start |
 | **Vercel** | Can run your whole CRM, with your data in your Supabase | A Vercel account on the Pro plan, and Supabase | From $32 a month |
 | **Supabase** | Your data in your own database, on every computer you use | A Supabase account | The free plan is enough to start |

@@ -109,14 +109,15 @@ describe('connecting Bluebox', () => {
   it('ticks off texts and calls on Home, and has a card that says how it is doing', async () => {
     const texts = () => todayView().setup.find(s => s.key === 'texts')
     const card = async () => (await req<ConnectionCard[]>('GET', '/connections/cards')).body.find(c => c.key === 'bluebox')!
-    expect(texts()).toMatchObject({ done: false, link: '/settings/connections#phone' })
+    expect(texts()).toMatchObject({ done: false, label: 'Texts and calls', link: '/settings/connections#phone' })
     expect(await card()).toMatchObject({ state: 'off', problem: null })
     await connect()
-    expect(texts()).toMatchObject({ done: true })
+    expect(texts()).toMatchObject({ done: true, label: 'Practice calls' })
     expect(await card()).toMatchObject({ state: 'on', detail: 'Practice calls, nobody is really called', problem: null })
     bluebox.policy.posture = 'LocalSafe'
     await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
     expect(await card()).toMatchObject({ state: 'on', detail: 'Calls from this computer, through your iPhone', problem: { text: 'Bluebox only does practice calls right now. Allow real calls there first.', quiet: true, fix: { url: `${bluebox.url}/console` } } })
+    expect(texts()).toMatchObject({ done: true, label: 'Calls' })
     await req('POST', '/phone/bluebox/disconnect')
     expect([texts()!.done, (await card()).state]).toEqual([false, 'off'])
   })

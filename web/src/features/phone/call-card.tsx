@@ -103,7 +103,7 @@ function InBluebox({ live, approve: { url, note, start }, docked, onCancel }: { 
   const waits = live.phase === 'connecting'
   return (
     <div className="space-y-3">
-      <p className="text-[13px] text-pretty text-muted-foreground">{!waits ? 'The call goes on in Bluebox. Hang up there.' : live.practice ? `Start it in Bluebox. Nobody is really called${live.unlisted ? ', and nothing is kept of it here' : ''}.` : 'Nobody is called before you say yes on this computer. Copy this line into a terminal in the Bluebox folder. Then your Mac asks for your fingerprint or password.'}</p>
+      <p className="text-[13px] text-pretty text-muted-foreground">{!waits ? 'The call goes on in Bluebox. Hang up there.' : live.practice ? `Start it in Bluebox. Nobody is really called${live.unlisted ? ', and nothing is kept of it here' : ''}.` : `The AI voice of Bluebox makes this call, and only after your yes. Copy this line into a terminal${start?.startsWith('pnpm') ? ' in the Bluebox folder' : ''}. Then your Mac asks for your fingerprint or password.`}</p>
       {waits && start && <CopyLine text={start} label="Copy the line that starts the call" />}
       {waits && note && <p className="text-[13px] text-pretty text-warning">{note}</p>}
       <div className={docked ? 'flex flex-wrap gap-2' : 'grid grid-cols-2 gap-2'}>

@@ -32,7 +32,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 | Automations and planned messages | right here as [practice](#practice-mode). For real once what they send with is connected, and while this computer is on |
 | Email, Google Calendar, Meet links, invitations | with [Google](#google-with-one-or-many-inboxes) |
 | Texts, calls in the CRM, voicemail | with [Twilio](#twilio) and a phone number. Texts to US phones also need a registration, which takes a few days |
-| Calls from this computer for free, through your iPhone | with [Bluebox](#bluebox), only at this computer |
+| Calls that an AI voice makes for you, through your iPhone | with [Bluebox](#bluebox), only at this computer |
 | Booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts one small page online, and the CRM stays on your computer |
 | Suggested replies, Ask AI, agents, everything AI writes | with an [AI](#claude) |
 | Dictating in Ask AI | in Chrome, Edge, Safari and the Mac app by itself, everywhere with an API key of [OpenAI or Groq](#claude) |
@@ -243,18 +243,21 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 
 ## Bluebox
 
-[Bluebox](https://blueboxphone.com) is a free, open source app that calls from your own computer: through your iPhone on a Mac, or through a phone company of your own. It is optional, and Twilio goes on the way it is. Texts and calls to you still need Twilio.
+[Bluebox](https://blueboxphone.com) is a free, open source app on your own computer. **Its AI voice makes the call, not you:** it says that it is an AI and then talks with them. It calls through your iPhone, or through a phone company of your own. Real calls need a Mac. It is optional, and Twilio goes on the way it is. Texts, calls to you and calls you talk in yourself still need Twilio.
 
 1. Get Bluebox and start it on this computer.
 2. Go to **Settings > Connections > Bluebox**. It stands under **1 more**, next to Twilio. Click **Connect**.
 3. It begins with practice, where nobody is really called. For real calls choose **Your iPhone** or **Your phone company** under **How it calls**.
 
-**Every call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal in the Bluebox folder. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. For a real call, Bluebox also has to know the number and allow real calls. The call window says so when something is in the way.
+**Every real call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. From your list of calls, the voice also hears what the task is, and from anywhere else only the number. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. Bluebox also has to know the number and allow real calls. The call window says so when something is in the way.
+
+Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As long as it is, the CRM gets no real calls ready. Choose `Supervised` in Bluebox, and it asks before every call.
 
 - **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. Calls that never began are not kept.
 - **Practice** with a sample person is kept too, marked as practice, so you can try out everything that comes after a call. Practice with somebody real leaves nothing here, and starts no automation.
+- **What it says** comes from a language model on this computer or from an AI app you connected to Bluebox. Without one it does not call, and says so.
 - **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.
-- **Does it say it is locked?** Run `pnpm bluebox console` once in the Bluebox folder. It opens Bluebox in your browser, and from then on the links here work too.
+- **Does it say it is locked?** Run `~/.local/bin/bluebox console` once in a terminal, or `pnpm bluebox console` in its folder if you run it from the source. It opens Bluebox in your browser, and from then on the links here work too.
 - **Twilio as well?** Calls you make at this computer go through Bluebox then. In the dialer **Use your number** calls through Twilio again.
 - **Only here:** it works at the computer it runs on, not for teammates who sign in from their own and not while your CRM runs online. Its settings stay on this computer, also when you move your CRM or connect Supabase.
 

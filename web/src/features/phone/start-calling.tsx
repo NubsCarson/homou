@@ -36,7 +36,7 @@ function Window({ facts, open, onOpenChange, agreed, onAgreed, later, onLater, s
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{!facts ? 'Call one after another' : n ? `Call ${people(n)}, one after another` : 'Nobody to call'}</DialogTitle>
-          <DialogDescription>{n || !facts ? byHand ? 'You call each of them from your own phone and say how it went. Then the next one comes up.' : 'You say how each call went, and the next one starts by itself a few seconds later. You can pause or stop at any time.' : agreed && facts.unasked ? 'None of them ever agreed to hear from you. Turn the switch off to call them anyway.' : 'Nobody on this list can be called right now.'}</DialogDescription>
+          <DialogDescription>{n || !facts ? byHand ? 'You call each of them from your own phone and say how it went. Then the next one comes up.' : phone?.bluebox ? 'Each call is made ready in Bluebox and waits for you there. Once it is over, the next one comes up.' : 'You say how each call went, and the next one starts by itself a few seconds later. You can pause or stop at any time.' : agreed && facts.unasked ? 'None of them ever agreed to hear from you. Turn the switch off to call them anyway.' : 'Nobody on this list can be called right now.'}</DialogDescription>
         </DialogHeader>
         {!facts ? <div className="space-y-2"><Skeleton className="h-10" /><Skeleton className="h-10" /></div> : (
           <div className="space-y-3">

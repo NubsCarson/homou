@@ -310,7 +310,7 @@ function bluebox(): Check[] {
     { title: 'Real calls', run: async () => {
       const { problem, mode, ...s } = blueboxNow()
       if (problem) throw new Stuck(problem, { label: 'Open Bluebox', url: consoleOf(s) })
-      return mode === 'Rehearsal' ? { state: 'note', text: 'It is set to practice here, so nobody is really called.' } : 'Bluebox lets them through, and each one waits for your yes there'
+      return mode === 'Rehearsal' ? { state: 'note', text: 'It is set to practice here, so nobody is really called.' } : 'Bluebox lets them through, and asks you before each one'
     } },
   ]
 }

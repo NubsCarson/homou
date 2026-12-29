@@ -64,7 +64,7 @@ export const NEEDS = {
     soon: 'Twilio is connected. It only needs a phone number of yours now, and then this works.', next: { action: 'Get a number', to: '/settings/phone' },
   },
   bluebox: {
-    name: 'Bluebox', why: 'Bluebox is a free app that calls from this computer, through your iPhone or a phone company of your own. It writes down what was said without sending it anywhere.', takes: 'A few minutes, once Bluebox runs here',
+    name: 'Bluebox', why: 'Bluebox is a free app on this computer. Its AI voice makes the call, through your iPhone or a phone company of your own, and it writes down what was said.', takes: 'A few minutes, once Bluebox runs here',
     without: 'Calls go out through Twilio, or through your own phone.', ...card('bluebox'), action: 'Connect Bluebox',
   },
   us_texts: {

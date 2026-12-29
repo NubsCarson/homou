@@ -19,8 +19,8 @@ import { Notice, Out, Row, Steps } from './phone'
 const USUAL_VOICE = 'usual'
 const HOW: Record<BlueboxMode, { name: string; note: string }> = {
   Rehearsal: { name: 'Practice', note: 'Nobody is really called. Try out what you want to say.' },
-  MacContinuity: { name: 'Your iPhone', note: 'For a Mac with your iPhone close by. A call costs what your phone plan says.' },
-  Carrier: { name: 'Your phone company', note: 'You set up the account in Bluebox and pay that company.' },
+  MacContinuity: { name: 'Your iPhone', note: 'The AI voice of Bluebox calls. For a Mac with your iPhone close by. It costs what your phone plan says.' },
+  Carrier: { name: 'Your phone company', note: 'The AI voice of Bluebox calls. You set up the account there and pay that company. Needs a Mac too.' },
 }
 
 export function BlueboxSettings() {
@@ -39,7 +39,7 @@ function Connect({ usual }: { usual: string }) {
       <p className="text-pretty text-muted-foreground">{NEEDS.bluebox.why} Texts and calls to you still need Twilio.</p>
       <Steps>
         <li><Out href="https://blueboxphone.com">Get Bluebox</Out> and start it on this computer.</li>
-        <li>Connect it here. It begins with practice, so nobody is called until you change that, and every real call waits for your yes on this computer.</li>
+        <li>Connect it here. It begins with practice, so nobody is called until you change that. A real call only starts after your yes on this Mac.</li>
       </Steps>
       {connect.error && <Notice>{connect.error.message}</Notice>}
       <Button type="submit" disabled={connect.isPending}>{connect.isPending && <Spinner />}{connect.isPending ? 'Looking for it' : 'Connect'}</Button>
@@ -64,13 +64,13 @@ function Connected({ status: s }: { status: BlueboxStatus }) {
           <SelectContent align="end">{BLUEBOX_MODES.map(m => <SelectItem key={m} value={m}>{HOW[m].name}</SelectItem>)}</SelectContent>
         </Select>
       </Row>
-      {s.voices.length > 0 && <Row title="Voice" note="Who speaks when Bluebox talks for you.">
+      {s.voices.length > 0 && <Row title="Voice" note="Who speaks in the call.">
         <Select value={s.voice ?? USUAL_VOICE} onValueChange={v => change.mutate({ voice: v === USUAL_VOICE ? null : v })}>
           <SelectTrigger aria-label="Voice" className="w-44 shrink-0 sm:w-56"><SelectValue /></SelectTrigger>
           <SelectContent align="end"><SelectItem value={USUAL_VOICE}>The usual one</SelectItem>{s.voices.map(v => <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>)}</SelectContent>
         </Select>
       </Row>}
-      <p className="pt-4 text-[13px] text-pretty text-muted-foreground">Does Bluebox say it is locked? Run <code>pnpm bluebox console</code> once in its folder. After that this browser can open it.</p>
+      <p className="pt-4 text-[13px] text-pretty text-muted-foreground">Does Bluebox say it is locked? Run <code>~/.local/bin/bluebox console</code> once in a terminal. After that this browser can open it.</p>
       <div className="flex flex-wrap gap-2 pt-3">
         <Button asChild variant="outline" size="sm"><a href={`${s.url}/console`} target="_blank" rel="noreferrer">Open Bluebox<ExternalLink /></a></Button>
         <Button variant="ghost" size="sm" disabled={leave.isPending} onClick={() => void disconnect()}>{leave.isPending && <Spinner />}Disconnect</Button>
