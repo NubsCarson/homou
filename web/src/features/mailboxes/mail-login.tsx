@@ -125,7 +125,7 @@ export function ResendReplies({ mailbox: m }: { mailbox: MailboxView }) {
       <div className="flex max-w-lg gap-2"><Input {...secret} aria-label="Signing secret" placeholder="whsec_" className="min-w-0 flex-1" value={typed} onChange={e => setTyped(e.target.value)} /><Button type="submit" size="sm" variant="outline" className="h-9" disabled={!typed.trim() || save.isPending}>{save.isPending && <Spinner />}Save</Button></div>
       <Wrong error={save.error} />
       <More>
-        <p>Does the email of your domain come in at Cloudflare? Then make an Email Worker there with this code. Give it the same signing secret under the name HOMOU_WEBHOOK_SECRET, and under YOUR_INBOX an address of yours that Cloudflare has verified. Whatever cannot come in here goes there, so no email is lost.</p>
+        <p>Does the email of your domain come in at Cloudflare? Then make an Email Worker there with this code. Give it the same signing secret under the name HOMOU_WEBHOOK_SECRET, and under YOUR_INBOX an address of yours that Cloudflare has verified. Whatever does not come in here goes there, such as an email from somebody who is not in your contacts.</p>
         <CopyLine text={emailWorker(m.webhookUrl)} label="Copy the code" />
       </More>
     </form>

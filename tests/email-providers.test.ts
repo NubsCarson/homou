@@ -498,13 +498,41 @@ describe('Resend', () => {
     expect(mailOf(maya.id).at(-1)).toMatchObject({ body: 'Here it is', files: [{ name: 'plan.csv' }] })
     expect((await hook({ hello: 1 }, { 'x-homou-webhook-secret': SIGNING })).status).toBe(400)
   })
-  it('has code for Cloudflare that sends nothing back, and forwards what cannot come in here', async () => {
-    const { default: worker } = await import(`data:text/javascript,${encodeURIComponent(emailWorker(`${AT}/api/in/email/${id}`))}`), env = { HOMOU_WEBHOOK_SECRET: SIGNING, YOUR_INBOX: 'inbox@example.com' }, before = globalThis.fetch
-    const raw = emailText({ from: 'maya2@client.test', to: 'alex@sales.example.com', body: 'Through the Worker' }), run = async (answer: () => Promise<Response>) => { const forwarded: string[] = [], asked: RequestInit[] = []; vi.stubGlobal('fetch', (_: string, init: RequestInit) => { asked.push(init); return answer() }); try { await worker.email({ raw: new Response(raw).body, forward: async (to: string) => { forwarded.push(to) } }, env) } finally { vi.stubGlobal('fetch', before) } return { forwarded, asked } }
-    const { forwarded, asked } = await run(async () => Response.json({ ok: true }))
-    expect(forwarded).toEqual([])
-    expect(JSON.parse((await hook(Buffer.from(asked[0].body as ArrayBuffer).toString(), asked[0].headers as Record<string, string>)).text).status).toBe('stored')
-    for (const answer of [async () => new Response('', { status: 503 }), async () => new Response('', { status: 413 }), async () => { throw new Error('No connection') }]) expect((await run(answer)).forwarded).toEqual(['inbox@example.com'])
+  describe('the code for an Email Worker at Cloudflare', () => {
+    const inbox = 'inbox@example.com'
+    const through = async (raw: string, answer?: () => Promise<Response>) => {
+      const { default: worker } = await import(`data:text/javascript,${encodeURIComponent(emailWorker(`${AT}/api/in/email/${id}`))}`), forwarded: string[] = [], before = globalThis.fetch
+      let status: string | undefined
+      vi.stubGlobal('fetch', answer ?? (async (_: string, init: RequestInit) => { const got = await hook(Buffer.from(init.body as ArrayBuffer).toString(), init.headers as Record<string, string>); status = JSON.parse(got.text).status; return new Response(got.text, { status: got.status }) }))
+      try { await worker.email({ raw: new Response(raw).body, forward: async (to: string) => { forwarded.push(to) } }, { HOMOU_WEBHOOK_SECRET: SIGNING, YOUR_INBOX: inbox }) } finally { vi.stubGlobal('fetch', before) }
+      return { status, forwarded }
+    }
+    const from = (address: string, body: string, headers = {}) => emailText({ from: address, to: 'alex@sales.example.com', body, headers })
+
+    it('forwards an email from a stranger, who does not come in by themselves', async () => {
+      expect(await through(from('Kai <kai@buyer.test>', 'We would like to buy 40 seats.'))).toEqual({ status: 'ignored', forwarded: [inbox] })
+      expect(findByAddress({ email: 'kai@buyer.test' })).toBeNull()
+    })
+    it('forwards nothing that is in the CRM, also from a stranger once everybody may come in', async () => {
+      expect(await through(from('maya2@client.test', 'Through the Worker'))).toEqual({ status: 'stored', forwarded: [] })
+      expect(mailOf(findByAddress({ email: 'maya2@client.test' })!.id).at(-1)!.body).toBe('Through the Worker')
+      await req('PATCH', `/mailboxes/${id}`, { knownOnly: false })
+      expect(await through(from('Kai <kai@buyer.test>', 'We would like to buy 40 seats.'))).toEqual({ status: 'stored', forwarded: [] })
+      await req('PATCH', `/mailboxes/${id}`, { knownOnly: true })
+      expect(mailOf(findByAddress({ email: 'kai@buyer.test' })!.id).map(m => m.body)).toEqual(['We would like to buy 40 seats.'])
+    })
+    it('forwards what names no sender, and what came back from an email the CRM did not send', async () => {
+      expect((await through('Subject: Who is this\r\n\r\nHello')).forwarded).toEqual([inbox])
+      expect((await through(bounceText('kai@buyer.test', '<not-ours@example.com>'))).forwarded).toEqual([inbox])
+    })
+    it('forwards one whose files could not be saved, and keeps its words', async () => {
+      const disk = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => { throw Object.assign(new Error('No space left on the disk'), { code: 'ENOSPC' }) })
+      try { expect((await through(from('maya2@client.test', ['--b', '', 'The signed plan', '--b', 'Content-Type: text/csv; name=plan.csv', '', 'a,b', '--b--'].join('\r\n'), { 'Content-Type': 'multipart/mixed; boundary=b' }))).forwarded).toEqual([inbox]) } finally { disk.mockRestore() }
+      expect(mailOf(findByAddress({ email: 'maya2@client.test' })!.id).at(-1)!.body).toMatch(/^The signed plan/)
+    })
+    it('forwards when the CRM does not answer, or something else answers for it', async () => {
+      for (const answer of [async () => new Response('', { status: 503 }), async () => new Response('', { status: 413 }), async () => new Response('<h1>One moment</h1>'), async () => { throw new Error('No connection') }]) expect((await through(from('maya2@client.test', 'Hello'), answer)).forwarded).toEqual([inbox])
+    })
   })
   it('hears of delivered, bounced and marked as spam', async () => {
     taking()

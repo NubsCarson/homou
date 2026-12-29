@@ -166,7 +166,7 @@ Sends email from your own domain, for people who have an account there. Go to **
 2. Make an API key with **Full access** and paste it here, with the address you write from.
 3. **Replies and bounces** come in once your CRM [runs online](#run-it-online), because Resend has to reach it. The card shows the address and the events for a webhook at Resend. Paste the signing secret that Resend shows for it. Until then, choose another mailbox of yours under **Replies go to**.
 
-Does the email of your domain come in at Cloudflare? Under **More options** the card has the code for an Email Worker that passes it on. What cannot come in at Homou, it forwards to an inbox of yours.
+Does the email of your domain come in at Cloudflare? Under **More options** the card has the code for an Email Worker that passes it on. What does not come in at Homou, it forwards to an inbox of yours, such as an email from somebody who is not in your contacts.
 
 ## Cloudflare
 

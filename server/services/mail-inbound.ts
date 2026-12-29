@@ -18,7 +18,7 @@ import { saidPerson, staysOut } from './strangers.ts'
 const DAY = 86_400_000
 
 export type Inbound = { id: string; at: number; payload: MimePart; rough?: boolean }
-export type Taken = 'stored' | 'duplicate' | 'bounced' | 'unsubscribed' | 'ignored'
+export type Taken = 'stored' | 'partly' | 'duplicate' | 'bounced' | 'unsubscribed' | 'ignored'
 
 const textOf = (p: MimePart) => decodeText(p.bytes, /charset="?([^";]+)/i.exec(header(p, 'Content-Type') ?? '')?.[1])
 const everyPart = (p: MimePart): MimePart[] => [p, ...(p.parts ?? []).flatMap(everyPart)]
@@ -132,5 +132,5 @@ function take(mailboxId: string, provider: Provider, mail: Inbound): Taken {
       history: automatic, automatic, bulk: automatic || isBulk(payload, isOurDomain) || isMachine(from.address), answers: refs, files: saved, ...content,
     })
   } finally { if (!stored) for (const f of saved) deleteFile(f.id) }
-  return stored ? 'stored' : 'duplicate'
+  return stored ? (mail.rough ? 'partly' : 'stored') : 'duplicate'
 }
