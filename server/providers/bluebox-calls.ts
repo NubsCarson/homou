@@ -73,7 +73,7 @@ async function follow(sid: string, was: Open, { call, metadata }: Snapshot, just
   const began = Math.min(o.live ?? now, turns[0]?.at ?? now), nobodyWasCalled = !o.live && !there?.turnCount && !failed && there?.status !== 'CallCompleted'
   if (o.unlisted || nobodyWasCalled) return keep(sid, null)
   const said = turns.filter(t => t.speaker !== 'TurnSystem' && t.text.trim()).map((t): Said => ({ at: Math.max(0, Math.round((t.at - began) / 1000)), who: t.speaker === 'TurnAgent' ? 'us' : 'them', text: t.text }))
-  const answered = said.some(t => t.who === 'them') || (there && !said.length), status = failed ? 'failed' : answered ? 'completed' : 'no_answer', ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)
+  const answered = said.some(t => t.who === 'them') || (!said.length && !o.live), status = failed ? 'failed' : answered ? 'completed' : 'no_answer', ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)
   const row = logged(sid, o)
   asCaller(o, () => saveCall({
     ...row, direction: 'out', status, startedAt: began, durationSec: status === 'completed' ? Math.round((ended - began) / 1000) : 0,

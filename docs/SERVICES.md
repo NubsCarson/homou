@@ -101,7 +101,7 @@ Read in its source on 2026-12-28, at commit 1663346.
 - What was said in a real call is only there while it goes on, and one through a phone company is gone from the list once it is over. So the CRM looks every 3 seconds while a call is open and keeps what it heard. The last words before the end can be missing.
 - It does not say when a call began or ended. The first and the last thing that was said do, and otherwise when the CRM saw it.
 - It records nothing.
-- There is no word on whether somebody picked up. When only we spoke, it counts as no answer.
+- There is no word on whether somebody picked up. Its voice speaks as soon as somebody does. So when only we spoke, or nobody did while the CRM was looking, it counts as no answer.
 
 ## Supabase
 - The token is made on [their page](https://supabase.com/dashboard/account/tokens), and what each request needs is in [their list](https://supabase.com/docs/guides/platform/personal-access-tokens#permission-scopes). The names on the screen are the ones from there. Seeing the projects is "Projects (account-wide)", which is not "Project settings". Reading the Data API settings takes "Data API JWT secret" next to "Data API config". A token is made for projects that exist, so the project comes first. The list the CRM shows is `TOKEN_RIGHTS` in `shared/sync.ts`.

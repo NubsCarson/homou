@@ -355,6 +355,17 @@ describe('calling through Bluebox', () => {
     expect(await ends(sid => bluebox.person.end(sid, 'CallFailed'))).toBe('failed')
     expect(await ends(sid => bluebox.person.end(sid, 'CallEnded'))).toBe('completed')
   })
+  it('takes a real call for no answer when nobody said a word in it', async () => {
+    await connect({ mode: 'MacContinuity' })
+    const maya = person()
+    bluebox.policy.allowlist.push(maya.phone!)
+    const { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
+    bluebox.person.startInTerminal(sid)
+    await lookAfterBluebox()
+    bluebox.person.end(sid)
+    await lookAfterBluebox()
+    expect(saved(sid)).toMatchObject({ status: 'no_answer', durationSec: 0 })
+  })
   it('writes a call down that ended while the CRM or Bluebox was closed', async () => {
     await connect()
     const { sid } = (await dial({ phone: sample().phone })).approve!, port = Number(new URL(bluebox.url).port)
