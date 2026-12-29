@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto'
 import dnsModule from 'node:dns'
+import fs from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -268,6 +269,13 @@ describe('any mail server', () => {
       for (const body of ['one', 'two']) expect(got(body)).toMatchObject({ body, files: [{ name: 'plan.csv' }] })
       nothingLeft()
     })
+    it('keeps the words when the files of one cannot be saved', async () => {
+      const { sent } = await wrote('full@client.test'), disk = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => { throw Object.assign(new Error('No space left on the disk'), { code: 'ENOSPC' }) })
+      server.arrive(emailText({ from: 'full@client.test', body: stop, headers: { ...mixed, 'In-Reply-To': sent.rfcMessageId! } }))
+      try { await read() } finally { disk.mockRestore() }
+      expect(sendOf(sent.id).unsubscribedAt).toBeGreaterThan(0)
+      nothingLeft()
+    })
     it('takes only the start of one that is far too big', async () => {
       server.arrive(emailText({ from: 'maya@client.test', body: 'A whole film' }))
       server.inbox.at(-1)!.claims = 2_000_000_000
@@ -351,6 +359,12 @@ describe('any mail server', () => {
     expect(await change({})).toMatchObject({ status: 200, body: { readsMail: false } })
     expect(await change({ imap: imap(), smtpPass: server.password })).toMatchObject({ status: 200, body: { readsMail: true } })
     expect(await change({ imap: imap() })).toMatchObject({ status: 200, body: { readsMail: true } })
+  })
+  it('keeps what was changed while a login was tried', async () => {
+    server.smtpSays = c => { if (/^EHLO/.test(c)) { server.smtpSays = null; void req('PATCH', `/mailboxes/${id}`, { syncMail: false }) } return undefined }
+    expect((await req('PATCH', `/mailboxes/${id}/credentials`, { smtpPass: server.password })).status).toBe(200)
+    expect(box(id)).toMatchObject({ syncMail: false, readsMail: true, config: { smtp: smtp(), imap: imap() } })
+    await req('PATCH', `/mailboxes/${id}`, { syncMail: true })
   })
   it('tells apart what is about the address, the mailbox and the moment', async () => {
     const to = async (command: RegExp, answer: string) => { server.smtpSays = c => (command.test(c) ? answer : undefined); return (await write(person().id, id)).error }

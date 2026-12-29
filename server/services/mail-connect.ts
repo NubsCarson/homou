@@ -25,7 +25,7 @@ async function tryLogin({ email, provider }: Box, given: Login, old: MailboxProv
     const apiKey = given.apiKey || saved.apiKey, webhookSecret = given.webhookSecret ?? saved.webhookSecret
     if (!apiKey) throw new AppError('Paste your API key from Resend')
     const { verified } = await tryResend(email, apiKey, !!webhookSecret)
-    return { keys: { apiKey, ...(webhookSecret && { webhookSecret }) }, config: { ...old }, save: id => { if (verified === false) noteTrouble(id, 'out', VERIFY_DOMAIN(domainOf(email))) } }
+    return { keys: { apiKey, ...(webhookSecret && { webhookSecret }) }, config: {}, save: id => { if (verified === false) noteTrouble(id, 'out', VERIFY_DOMAIN(domainOf(email))) } }
   }
   const smtp = given.smtp ?? old.smtp, imap = given.imap === undefined ? old.imap : given.imap ?? undefined
   if (moved(old.smtp, smtp) && !given.smtpPass) throw new AppError('Type the password again. A saved one only goes to the server it was saved for.')
@@ -33,7 +33,7 @@ async function tryLogin({ email, provider }: Box, given: Login, old: MailboxProv
   const smtpPass = given.smtpPass || saved.smtpPass, imapPass = given.imapPass || given.smtpPass || saved.imapPass || smtpPass
   if (!smtp || !smtpPass || !imapPass) throw new AppError('Type the server and the password')
   const inbox = await tryServers({ smtp, smtpPass, imap, imapPass }), sameInbox = !!old.imap && old.imap.mailbox === imap?.mailbox && !moved(old.imap, imap)
-  return { keys: { smtpPass, ...(imap && { imapPass }) }, config: { ...old, smtp, imap }, save: id => { if (inbox && !sameInbox) patchMailbox(id, { uidValidity: inbox.uidValidity, lastUid: Math.max(0, inbox.uidNext - 1), aside: {} }) } }
+  return { keys: { smtpPass, ...(imap && { imapPass }) }, config: { smtp, imap }, save: id => { if (inbox && !sameInbox) patchMailbox(id, { uidValidity: inbox.uidValidity, lastUid: Math.max(0, inbox.uidNext - 1), aside: {} }) } }
 }
 function saveLogin(id: string, { keys, save }: Tried): MailboxView {
   saveKeys(id, keys)
@@ -66,7 +66,8 @@ export async function updateLogin(id: string, given: Login): Promise<MailboxView
   const row = mailboxRow(id)
   if (!row) throw notFound('Mailbox')
   if (row.provider === 'google') throw new AppError('Sign in to this mailbox again at Google')
-  const tried = await tryLogin(row, given, row.config ?? {}, keysOf(id))
-  db.update(mailboxes).set({ config: tried.config }).where(eq(mailboxes.id, id)).run()
+  const tried = await tryLogin(row, given, row.config ?? {}, keysOf(id)), now = mailboxRow(id)
+  if (!now) throw notFound('Mailbox')
+  db.update(mailboxes).set({ config: { ...now.config, ...tried.config } }).where(eq(mailboxes.id, id)).run()
   return saveLogin(id, tried)
 }
