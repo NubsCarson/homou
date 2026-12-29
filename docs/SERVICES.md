@@ -128,6 +128,7 @@ Read on 25 December 2026: [limits](https://developers.cloudflare.com/durable-obj
 - There is no room for a second database, and without one the records in a connected Supabase cannot be brought to a new version. The computer that brings the update does it (`bringAlong` in `server/sync/engine.ts`).
 - An empty Worker is there as soon as the screens were sent, also when the program is refused after that. It has no tags yet, and the first program in it still has to bring its migration.
 - A new version waits five minutes for an object that never sleeps, unless the upload says `immediate`.
+- The program of a new version answers a few seconds before all of its screens are there. A file that is still missing has to be a 404 that nobody keeps. Answered with the page, browsers saved that in its place for a year, and the screen stayed broken after every reload.
 - Under an own domain Cloudflare lets plain http through as well, unless somebody turned on "Always Use HTTPS" there. The Worker sends everybody on to https itself. Vercel does that for everybody.
 - Labels of a Worker can get lost there, its id never changes ([API](https://developers.cloudflare.com/api/resources/workers/subresources/beta/subresources/workers/methods/get/)). So both tell which one is ours, and one with neither is never written over.
 - An object with nothing going on leaves the memory after 70 to 140 seconds, a waiting timer holds it for 15 minutes at the most ([lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/)). What has to last longer is written down.
@@ -157,6 +158,7 @@ Read on 2026-12-25. The CRM runs there in one [Sandbox](https://vercel.com/docs/
 
 ## Email opens
 - An open is a tiny picture being loaded. Gmail loads it from its own servers, Apple Mail loads it for everyone, and some mail filters click every link. What looks like a machine is not counted, so opens are an estimate. Replies and bounces are exact.
+- **Gmail keeps in Sent exactly what went out, with the picture and the counted links.** It loads the picture through the same servers for the sender as for the reader, so nobody can tell the two apart afterwards. So right after a tracked email is out, the same email without them is put in Sent (`messages.insert`, which sends nothing) and the first one goes to the trash (`untrackSentCopy` in `server/providers/google.ts`). `gmail.modify` is enough for both, but not for deleting for good. An email to yourself is left alone, because Gmail keeps only one of it for Sent and the inbox. The new copy gets the label SENT by itself and stays in the same thread, also for a first email without References. Tried with a real Google Workspace account in December 2026. ([labels](https://developers.google.com/workspace/gmail/api/guides/labels), [threads](https://developers.google.com/workspace/gmail/api/guides/threads))
 - The copy in the CRM has no picture and no counted links in it, so your own look there never counts. A look at the sent copy in Gmail does.
 
 ## Browsers

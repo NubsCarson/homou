@@ -2,6 +2,27 @@
 
 ## Next version
 
+- "Please stop", "wrong number, stop", "remove my number" and other clear ways to say it turn texts off like STOP does, and end emails too. What stands below a reply is not taken for their own words, also when their email program speaks German, French, Spanish, Italian, Dutch or Portuguese.
+- Somebody who writes that they are a minor, or that the phone belongs to one, gets nothing more. Automations end for them, do not disturb is on, and you get a notice.
+- Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
+- GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
+- Have an answer of Ask AI read aloud: the speaker below it.
+- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay.
+
+## 1.1.3
+
+- Looking at an email you sent in Gmail no longer counts as them opening it. Right after a tracked email goes out, Homou replaces your copy in Sent with the same email without the tracking, and Gmail deletes the first one after 30 days in the trash. Emails sent before this update still count.
+
+## 1.1.2
+
+- Screens open again after an update when your CRM runs online. Some stayed on "This screen could not be opened", also after a reload. If you see that, update and press Reload once.
+
+## 1.1.1
+
+- The faces of agents no longer disappear in the dark glass look.
+
+## 1.1.0
+
 **Setup**
 - **The setup asks where your CRM should run:** on this computer, at Cloudflare or at Vercel, with what each one costs. The move starts right after the setup.
 - It asks for your email and does not go on without a real one. You need it to sign in once your CRM runs online.
@@ -22,34 +43,29 @@
 **Contacts, companies and opportunities**
 - Change one field on many at once: tick them, press Edit field and give the new value. Undo gives every one its own old value back. Automations only start if you tick it. Without the tick, whoever reaches the goal of one by it, or was waiting there for exactly this, is done there and gets nothing more.
 - Contacts, companies, the table of opportunities and the people of an automation show 50 to a page. The box at the top selects the page and offers all of them. Every stage on the opportunities board shows 50 and adds 50 more as you scroll.
-- Your own fields can be in folders. Settings, Fields shows fields and folders side by side, every record has a section for each folder that you can close, and menus with fields are grouped the same way.
+- Your own fields can be in folders. Settings, Fields has one tab for the fields and one for the folders, every record has a section for each folder that you can close, and menus with fields are grouped the same way.
 - Several conversations can be marked as read or closed at once, also without a team.
 - You can assign contacts, companies, opportunities, tasks, appointments and conversations to yourself, also while you work alone. Lists have an "Assigned to" column and can show everyone's, yours or what nobody has, and several can be assigned at once.
 - What you add is assigned to you by itself: contacts, companies, opportunities, tasks and appointments.
 - An import asks whom to assign the people to, or leaves them unassigned. So does a list of leads for an automation.
 - Every opportunity card shows whose it is at the top right. When only its contact is assigned, it shows that person paler, and a click on an empty face assigns it.
 - Automations, filters, smart lists and dashboards know "Assigned to" while you work alone too, and fields of the type Teammate no longer need a team.
+- "Agreed to texts" only changes when an answer is written down. Saving a contact, also through Ask AI, could set it for somebody who never agreed, and "Message many" then sent them offers.
 
 **Automations and email**
 - Automations can be in folders. They stand at the top of the list: open one, drag an automation onto it, or use "Move to" in its menu.
-- "Please stop", "wrong number, stop", "remove my number" and other clear ways to say it turn texts off like STOP does, and end emails too. What stands below a reply is not taken for their own words, also when their email program speaks German, French, Spanish, Italian, Dutch or Portuguese.
-- Somebody who writes that they are a minor, or that the phone belongs to one, gets nothing more. Automations end for them, do not disturb is on, and you get a notice.
 - An email that could not be delivered is called "Bounced" everywhere, opens and clicks are "tracked", and people who write back have "replied".
 - Everything else goes on while thousands of people are added to an automation, also when they are shared out to your team or start a few at a time.
 
 **Calendar and booking**
-- Change the color of each calendar right on the Calendar page: click its dot in the list under the month.
+- Change the color of each calendar right on the Calendar page: open the menu under the month and click the dot next to its name.
 - **The booking calendar on your own website:** "Add to your website" next to the booking link gives you one line to paste.
 
 **Calls, AI and the rest**
 - Calls can ring on your mobile or any other phone: here and there at once, there when nobody answers here, or only there. If you like, only in your hours, also with your computer off.
 - You can say whose a number is, on the page of the number and on the page of a person under Team, also while you work alone.
-- Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
-- GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
-- Dictate in Ask AI: click the microphone, talk, and read it before you send it.
-- Have an answer of Ask AI read aloud: the speaker below it.
+- Dictate in Ask AI: click the microphone, talk, and read it before you send it. The app for Windows and Linux needs an API key of OpenAI or Groq for it. In Chrome without one, Google hears what you say and writes it down.
 - Notifications on your computer come only while you are not looking at the CRM, open the right record with a click, and can be chosen under My profile, also when you work alone.
-- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay.
 - Find leads, AI Agents and Automations start in the middle of the page while there is nothing in them yet.
 - Files in messages, the previews of your booking page and website chat, and the Supabase SQL open in a small window of the app. When your CRM ran online they used to end with "Sign in to go on".
 - Newer versions of the packages Homou is built from, and three security warnings in them are closed.
