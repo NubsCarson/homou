@@ -473,6 +473,10 @@ describe('Resend', () => {
     expect((await signed({ type: 'email.received', data: {} }, Date.now(), `whsec_${Buffer.from('another').toString('base64')}`)).status).toBe(401)
     expect((await hook(mail, { 'x-homou-webhook-secret': SIGNING, origin: 'https://evil.example' })).status).toBe(403)
     expect((await hook(mail, { 'x-homou-webhook-secret': SIGNING }, 'nobody')).status).toBe(404)
+    let sent = 0
+    const endless = new ReadableStream({ pull(to) { sent++; to.enqueue(new Uint8Array(1024 * 1024)) } }), init: RequestInit & { duplex: 'half' } = { method: 'POST', headers: { host: 'crm.example.com', 'content-type': 'message/rfc822' }, body: endless, duplex: 'half' }
+    expect((await online(() => app.request(`${AT}/api/in/email/${id}`, init, { door: 'team' }))).status).toBe(413)
+    expect(sent).toBeLessThan(50)
   })
   it('fetches what the webhook leaves out, and only for its own address', async () => {
     const maya = findByAddress({ email: 'maya2@client.test' })!, [first] = mailOf(maya.id), asked: string[] = []

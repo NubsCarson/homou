@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { clientIp, isSecure } from '../lib/address.ts'
@@ -47,7 +48,5 @@ inRoutes.post('/out', c => {
   return c.json({ ok: true })
 })
 const MOST_EMAIL = (process.env.CRM_HOST === 'cloudflare' ? 12 : 35) * 1024 * 1024
-inRoutes.post('/email/:mailboxId', async c => {
-  if (Number(c.req.header('content-length') ?? 0) > MOST_EMAIL) throw new AppError('This email is too big', { status: 413, code: 'too_big' })
-  return c.json(await takeWebhook(c.req.param('mailboxId'), Buffer.from(await c.req.arrayBuffer()), c.req.header('content-type') ?? '', c.req.raw.headers))
-})
+const tooBig = () => { throw new AppError('This email is too big', { status: 413, code: 'too_big' }) }
+inRoutes.post('/email/:mailboxId', bodyLimit({ maxSize: MOST_EMAIL, onError: tooBig }), async c => c.json(await takeWebhook(c.req.param('mailboxId'), Buffer.from(await c.req.arrayBuffer()), c.req.header('content-type') ?? '', c.req.raw.headers)))
