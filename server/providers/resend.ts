@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import type { Mailbox } from '../../shared/campaigns.ts'
@@ -22,17 +23,22 @@ const TIMEOUT = 30_000, SVIX_TOLERANCE = 300
 class ResendError extends Error {
   status: number
   only: 'sends' | 'key' | 'domain' | null
+  tooFast: boolean
   constructor(status: number, name: string, message: string) {
     super(message || `status ${status}`)
     this.status = status
+    this.tooFast = name === 'rate_limit_exceeded'
     this.only = /restricted to only send/i.test(message) ? 'sends' : status === 401 || /api_key$/.test(name) || /API key/i.test(message) ? 'key' : /domain is not verified|verify a domain|testing emails/i.test(message) ? 'domain' : null
   }
 }
-async function ask<T>(key: string, path: string, init: RequestInit = {}): Promise<T> {
+async function ask<T>(key: string, path: string, init: RequestInit = {}, tries = 4): Promise<T> {
   const res = await fetch(`${resendUrls.api}${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...init.headers }, signal: AbortSignal.timeout(TIMEOUT) }).catch(() => { throw new ResendError(0, '', 'Could not reach Resend. Check your internet connection and try again.') })
   const json = await res.json().catch(() => ({})) as T & { name?: string; message?: string }
-  if (!res.ok) throw new ResendError(res.status, String(json.name ?? ''), String(json.message ?? ''))
-  return json
+  if (res.ok) return json
+  const err = new ResendError(res.status, String(json.name ?? ''), String(json.message ?? ''))
+  if (!err.tooFast || tries === 1) throw err
+  await sleep(Math.min(Number(res.headers.get('retry-after') ?? 1), 5) * 1_000)
+  return ask(key, path, init, tries - 1)
 }
 
 export const VERIFY_DOMAIN = (domain: string) => ({ message: `Your domain is not verified at Resend yet, so nothing goes out from ${domain}. Add the records that Resend shows for it.`, fix: { label: 'Open Resend', url: 'https://resend.com/domains' } })
@@ -72,8 +78,8 @@ export async function sendResend(mailboxId: string, m: Outgoing): Promise<SendRe
     if (err.status >= 400 && err.status < 500 && err.status !== 409) neverLeft()
     const lost = err.only === 'key' ? { message: 'Resend did not accept the API key any more. Paste a new one, and email goes out again.', fix: 'credentials' as const } : err.only === 'domain' ? VERIFY_DOMAIN(domainOf(box.email)) : null
     if (lost) noteTrouble(mailboxId, 'out', lost)
-    throw new Error(lost?.message ?? (!err.status ? err.message : err.status === 429 ? 'Resend says too many emails were sent for now. Try again later.'
-      : err.status >= 500 || err.status === 409 ? 'Could not reach Resend properly. Try again in a moment.'
+    throw new Error(lost?.message ?? (!err.status ? err.message : err.status === 429 && !err.tooFast ? 'Resend says too many emails were sent for now. Try again later.'
+      : err.status >= 500 || err.status === 409 || err.tooFast ? 'Could not reach Resend properly. Try again in a moment.'
         : /\b(to|cc|bcc|recipient)\b.*(invalid|format)|invalid.*\b(to|cc|bcc|recipient|email address)\b/i.test(err.message) ? 'Resend did not accept one of the email addresses. Check them and try again.' : `Resend said no: ${err.message.slice(0, 200)}`))
   }
 }

@@ -70,6 +70,7 @@ Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has
 - An answer that is not a 200 makes them send the same event again. The ID of the email keeps it from coming in twice.
 - The same `Idempotency-Key` sends an email once, for 24 hours.
 - A wrong key is a 400, 401 or 403, depending on what was asked. Only the words say which it is.
+- A 429 is two things. `rate_limit_exceeded` is over in a second, so the same request is made again. The quota of a day or a month is used up, and then the mailbox rests.
 
 ## Mail servers
 - **Proton Mail Bridge** listens on this computer with a certificate it made itself. That one is taken here and nowhere else.

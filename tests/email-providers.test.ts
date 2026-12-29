@@ -54,7 +54,7 @@ beforeAll(async () => {
     const url = String(input)
     if (!url.startsWith(resendUrls.api)) throw new Error(`No test may reach ${url}`)
     const [status, body] = resend(url.slice(resendUrls.api.length), init?.body && JSON.parse(String(init.body)), new Headers(init?.headers))
-    return typeof body === 'string' ? new Response(body, { status }) : Response.json(body, { status })
+    return typeof body === 'string' ? new Response(body, { status }) : Response.json(body, { status, headers: { 'retry-after': '0' } })
   })
   for (const way of ['log', 'warn', 'error'] as const) vi.spyOn(console, way).mockImplementation((...all) => { said.push(all.map(a => (a instanceof Error ? a.stack : JSON.stringify(a))).join(' ')) })
   await server.start()
@@ -413,9 +413,17 @@ describe('Resend', () => {
     expect(sent[1]).toMatchObject({ bcc: ['kim@client.test'], headers: { 'In-Reply-To': first.rfcMessageId, References: `${first.rfcMessageId} ${next.rfcMessageId}` } })
     expect(next.threadId).toBe(first.threadId)
   })
+  it('waits a moment when it was too fast, and sends the same email then', async () => {
+    const keys: (string | null)[] = [], maya = findByAddress({ email: 'maya2@client.test' })!
+    resend = (path, _, headers) => { if (path !== '/emails') return [200, DOMAINS]; return keys.push(headers.get('idempotency-key')) < 3 ? [429, { name: 'rate_limit_exceeded', message: 'Too many requests.' }] : [200, { id: `re_${++n}` }] }
+    const out = await write(maya.id, id)
+    expect(out.status).toBe('sent')
+    expect(keys).toEqual([out.id, out.id, out.id])
+  })
   it('shows a key that stopped working in the bar, and tells a full day from a wrong address', async () => {
     const failing = async (status: number, name: string, message: string) => { resend = () => [status, { name, message }]; return (await write(person().id, id)).error }
     expect(await failing(429, 'daily_quota_exceeded', 'You have exceeded your daily email sending quota.')).toContain('too many emails')
+    expect(await failing(429, 'rate_limit_exceeded', 'Too many requests. You can only make 2 requests per second.')).toBe('Could not reach Resend properly. Try again in a moment.')
     expect(await failing(422, 'validation_error', 'Invalid `to` field. The email address needs to follow the format')).toContain('did not accept one of the email addresses')
     expect(box(id).problem).toBeNull()
     expect(await failing(403, 'validation_error', 'The sales.example.com domain is not verified. Please, add and verify your domain.')).toContain('domain is not verified')
