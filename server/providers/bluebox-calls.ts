@@ -7,7 +7,7 @@ import { AppError, notFound } from '../lib/errors.ts'
 import { getSetting, removeSetting, setQuietly } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
 import { saveCall } from '../services/messages.ts'
-import { blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot, type Turn } from './bluebox.ts'
+import { assertAsksFirst, blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot, type Turn } from './bluebox.ts'
 import { logCall } from './twilio-calls.ts'
 import { isTeammate } from './twilio-sync.ts'
 
@@ -22,6 +22,7 @@ function keep(sid: string, call: Open | null) {
 }
 
 export async function prepareInBluebox({ phone, contactId, practice }: Dialed, task?: string): Promise<Dialed['approve']> {
+  await assertAsksFirst()
   const s = blueboxSettings(), { call, policy, metadata } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, ...(task && { objective: task.slice(0, LONGEST_TASK) }), ...(s.voice && { voiceId: s.voice }) })
   const known = open(), sid = call.calls.findLast(c => c.destination === phone && c.status === 'CallPrepared' && !known[c.callId])?.callId
   if (!sid || !SID.test(sid)) throw new AppError('Bluebox took the call, but did not say which one it is. Look for it there.', { status: 502, code: 'bluebox' })

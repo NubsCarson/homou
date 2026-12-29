@@ -296,6 +296,23 @@ describe('calling through Bluebox', () => {
     expect(bluebox.asked).toEqual([])
     expect(await dial({ phone: '+442079460750' })).toMatchObject({ provider: 'bluebox', approve: { note: 'Bluebox does not know this number yet. Allow it there first.' } })
   })
+  it('gets no real call ready while Bluebox would start it without a yes, and practices all the same', async () => {
+    await connect({ mode: 'MacContinuity' })
+    const { phone } = person()
+    bluebox.policy.allowlist.push(phone!)
+    for (const [posture, killSwitch] of [['LiveAutonomous', false], ['LiveAutonomous', true], ['SomethingNew', false]] as const) {
+      Object.assign(bluebox.policy, { posture, killSwitch })
+      expect(await dial({ phone, tab: 'a' }), posture).toMatchObject({ code: 'asks_nobody', error: expect.stringMatching(/without asking/) })
+      expect((await req<BlueboxStatus>('GET', '/phone/bluebox')).body.problem).toMatch(/without asking/)
+    }
+    expect([bluebox.asked, bluebox.calls]).toEqual([[], []])
+    expect(() => holdLine('b')).not.toThrow()
+    await req('PATCH', '/phone/bluebox', { mode: 'Rehearsal' })
+    expect(await dial({ phone })).toMatchObject({ practice: true, approve: { note: null } })
+    await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
+    Object.assign(bluebox.policy, { posture: 'Supervised', killSwitch: false })
+    expect(await dial({ phone })).toMatchObject({ practice: false, approve: { note: null, start: expect.stringContaining('call live') } })
+  })
   it('counts for the list of calls once it was really made', async () => {
     await connect()
     const maya = person(), task = createTask({ title: 'Call', type: 'call', contactId: maya.id, dueAt: null }).id, row = () => listCalls().find(r => r.taskId === task)!

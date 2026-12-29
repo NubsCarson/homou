@@ -42,8 +42,15 @@ async function ask<T>(url: string, to: string, body?: object, wait = 5_000): Pro
 export const lookIn = (url = blueboxSettings().url) => ask<Snapshot>(url, '/api/console/snapshot')
 export const tellBluebox = (action: 'prepareCall' | 'killCall', payload: object) => ask<Snapshot>(blueboxSettings().url, '/api/console/action', { action, payload }, action === 'killCall' ? HANGING_UP : undefined)
 
-export function inTheWay({ killSwitch, posture, allowlist }: Policy, mode: BlueboxMode, phone?: string): string | null {
+const ASKS_NOBODY = 'Bluebox calls saved numbers without asking right now. Choose "Supervised" there first, so that it asks before every call.'
+const asksFirst = ({ posture }: Policy) => posture === 'Supervised' || posture === 'LocalSafe'
+export async function assertAsksFirst() {
+  if (blueboxSettings().mode !== 'Rehearsal' && !asksFirst((await lookIn()).policy)) throw new AppError(ASKS_NOBODY, { status: 409, code: 'asks_nobody' })
+}
+export function inTheWay(policy: Policy, mode: BlueboxMode, phone?: string): string | null {
+  const { killSwitch, posture, allowlist } = policy
   if (mode === 'Rehearsal') return null
+  if (!asksFirst(policy)) return ASKS_NOBODY
   if (killSwitch) return 'Bluebox has stopped every call. Let them through again there first.'
   if (posture === 'LocalSafe') return 'Bluebox only does practice calls right now. Allow real calls there first.'
   return phone && !allowlist.includes(phone) ? 'Bluebox does not know this number yet. Allow it there first.' : null
