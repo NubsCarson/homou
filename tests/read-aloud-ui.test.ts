@@ -42,6 +42,12 @@ it('reads one answer at a time, stops with a click, and is ready again at the en
   await click(first); await click(first)
   expect([Said.all, first.getAttribute('aria-label')]).toEqual([[], 'Read aloud'])
 })
+it('is not there for an answer that is only code', async () => {
+  await act(async () => root.render(createElement(MemoryRouter, null, answer('```js\nlet x = 1\n```'), answer('Here it is:\n\n```js\nlet x = 1\n```'))))
+  expect(buttons()).toHaveLength(1)
+  await click(buttons()[0])
+  expect(Said.all.map(u => u.text)).toEqual(['Here it is:'])
+})
 it('is quiet once the chat is closed', async () => {
   await click(buttons()[0]); cancel.mockClear()
   await act(async () => root.render(createElement('div')))

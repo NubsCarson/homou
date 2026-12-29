@@ -1,16 +1,16 @@
 import { Square, Volume2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { spoken } from '@/features/ai/markdown'
 
 export function ReadAloud({ text }: { text: string }) {
-  const [on, setOn] = useState(false), turn = useRef<object | null>(null)
+  const [on, setOn] = useState(false), turn = useRef<object | null>(null), parts = useMemo(() => spoken(text), [text])
   const stop = () => { if (!turn.current) return; turn.current = null; speechSynthesis.cancel(); setOn(false) }
   useEffect(() => () => { if (turn.current) speechSynthesis.cancel() }, [])
-  if (!('speechSynthesis' in window)) return null
+  if (!('speechSynthesis' in window) || !parts.length) return null
   const start = () => {
-    const mine = turn.current = {}, over = () => { if (turn.current === mine) { turn.current = null; setOn(false) } }, parts = spoken(text)
+    const mine = turn.current = {}, over = () => { if (turn.current === mine) { turn.current = null; setOn(false) } }
     speechSynthesis.cancel()
     parts.forEach((part, i) => {
       const u = new SpeechSynthesisUtterance(part)

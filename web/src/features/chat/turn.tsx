@@ -131,7 +131,7 @@ export const Answer = memo(function Answer({ steps, text, working, live, problem
         {problem && (problem.code === 'stopped' ? <p className="text-[13px] text-muted-foreground">You stopped this.</p> : <AiNotice problem={problem} use="ask questions" onRetry={onRetry} onSwitch={last ? onSwitch : undefined} className="rounded-lg border p-3" />)}
         <MessageFooter className={cn('-mt-1.5 -ml-1.5 h-7 gap-0.5 px-0 transition-opacity', (working || !whole) && 'invisible', !last && 'opacity-0 group-hover/message:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100')}>
           <CopyButton text={whole} size="icon-xs" label="Copy answer" />
-          <ReadAloud text={whole} />
+          {!working && <ReadAloud text={whole} />}
           {last && <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label="Try again" title="Try again" onClick={onRetry}><RotateCcw /></Button>}
           {note && <span className="ml-1.5 truncate font-normal opacity-0 transition-opacity group-hover/message:opacity-100">{note}</span>}
         </MessageFooter>
