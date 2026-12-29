@@ -137,9 +137,13 @@ async function takeEvent(box: Mailbox, { type, created_at, data }: ResendEvent):
   return 'noted'
 }
 
-export async function takeWebhook(mailboxId: string, raw: Buffer, contentType: string, headers: Headers): Promise<{ ok: true; status: Taken | 'noted' }> {
+export function webhookOf(mailboxId: string): { box: Mailbox; webhookSecret: string } {
   const box = mailboxRow(mailboxId), { webhookSecret } = keysOf(mailboxId)
   if (box?.provider !== 'resend' || !webhookSecret) throw notFound('Mailbox')
+  return { box, webhookSecret }
+}
+export async function takeWebhook(mailboxId: string, raw: Buffer, contentType: string, headers: Headers): Promise<{ ok: true; status: Taken | 'noted' }> {
+  const { box, webhookSecret } = webhookOf(mailboxId)
   if (!isGenuine(raw, headers, webhookSecret)) throw new AppError('The secret or the signature is not right', { status: 401, code: 'unauthorized' })
   let json: Record<string, unknown> | undefined
   if (!/^message\/rfc822/i.test(contentType)) try { json = JSON.parse(raw.toString()) } catch { throw new AppError('Send the email as message/rfc822 or as JSON') }
