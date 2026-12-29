@@ -32,13 +32,17 @@ export function onlyAsksToStop(text: string) {
 }
 
 const AGE = String.raw`(?:[1-9]|1[0-7])[ -]?(?:years?[ -]old|yrs?[ -]old|y\/?o)\b`
-const ENDS = String.raw`(?= ?(?:[.!?,;\n]|$)| (?:and|or|so|but|please|pls|sorry|stop|not|who)\b)`
+const ENDS = String.raw`(?!(?:,| and) (?:family|youth|adolescent|teen|parent|adult)\b)(?= ?(?:[.!?,;\n]|$)| (?:and|or|so|but|please|pls|sorry|stop|not|who)\b)`
+const NOT_A_MEASURE = String.raw`(?![.,]\d|, (?:(?:or|maybe|about|probably) )?\d+(?:-\d+)? ?(?:min|h(?:ou)?r|mile|km|block|day|week|month))`
 const CHILD = String.raw`(?:minor|child|kid|underage (?:person|child|kid|girl|boy)|${AGE}(?: (?:son|daughter|kid|child|boy|girl|student|nephew|niece|grandson|granddaughter))?)`
-const PHONE = String.raw`(?:phone|cell(?: phone)?|mobile|number|e-?mail(?: address)?|inbox)`
+const PHONE = String.raw`(?:(?:phone|cell|mobile)(?: phone| number)*|number|e-?mail(?: address)?|inbox)`
+const SCHOOL = String.raw`(?:elementary|middle|high) school`
+const I_AM = String.raw`\b(?:i'm|im|i am) (?:only |just |actually |still )*`
 const MINOR = new RegExp([
-  String.raw`\b(?:i'm|im|i am) (?:only |just |actually |still )*(?:(?:(?:a )?(?:minor|underage|teenager|kid|child)|under 18)${ENDS}|(?:[89]|1[0-7])(?= ?(?:[.!,;\n]|$)| (?:and (?!an? |\d)|so|please|pls|sorry|stop)\b)|under 18 years|${AGE}|in (?:elementary|middle|high) school\b)`,
-  String.raw`\b(?:a |an |my )${CHILD}(?:'s|s') ${PHONE}\b`,
-  String.raw`\b${PHONE} (?:belongs to|is for|is used by) (?:a |an |my )?${CHILD}${ENDS}`,
-  String.raw`\b(?:texting|calling|e-?mailing|messaging|contacting) (?:a |an |my )?${CHILD}${ENDS}`,
+  String.raw`${I_AM}(?:(?:(?:a )?(?:minor|underage|teenager|kid|child)|under (?:the age of )?18)${ENDS}|(?:[89]|1[0-7])${NOT_A_MEASURE}(?= ?(?:[.!,;\n]|$)| (?:and (?!an? |\d)|so|please|pls|sorry|stop)\b)|under 18 years|not (?:18 yet|yet 18)\b|${AGE}|an? ${AGE}(?: (?:boy|girl|kid|child|student)\b|${ENDS}))`,
+  String.raw`${I_AM}(?:in ${SCHOOL}|an? ${SCHOOL} student|in (?:the )?(?:[4-9]|1[0-2])th grade)(?:${ENDS}|(?= (?:i|i'm|im|my|in|at|right|now|rn|still|lol|this)\b))`,
+  String.raw`\b(?:this|it)(?: ${PHONE})?(?:'s| is) (?:a |an |my )${CHILD}(?:'s|s') ${PHONE}${ENDS}`,
+  String.raw`(?:^|\b(?:this|the) )${PHONE} (?:belongs to|is used by) (?:a |an |my )?${CHILD}${ENDS}`,
+  String.raw`\b(?:stop|quit|why are you|you(?:'?re?| are|'ve been| have been| keep))(?: \w+ and)? (?:texting|calling|e-?mailing|messaging|contacting) (?:a |an |my )?${CHILD}(?:(?:'s|s') ${PHONE}\b|${ENDS})`,
 ].join('|'), 'im')
 export const saysMinor = (text: string) => MINOR.test(plain(text).slice(0, 5000))
