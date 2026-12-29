@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises'
+import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { BlueboxMode, BlueboxSettings, BlueboxStatus } from '../../shared/calls.ts'
@@ -15,8 +15,8 @@ const USUAL: BlueboxSettings = { url: 'http://127.0.0.1:4290', mode: 'Rehearsal'
 const ON_THIS_COMPUTER = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/
 const OFF = 'Bluebox is not running on this computer. Start it, then try again.'
 const LOCKED = 'The CRM cannot read the key of Bluebox. Get the newest Bluebox and start it on this computer, as the same user as the CRM.'
-/** Bluebox writes it when it first starts, for this user of the computer only. It is read each time, and goes nowhere but to Bluebox. */
-const keyOf = () => fs.readFile(path.join(process.env.BLUEBOX_DATA_DIR || path.join(os.homedir(), '.bluebox'), 'console-key'), 'utf8').then(key => key.trim(), () => '')
+const HANGING_UP = 15_000
+const consoleKey = () => fs.readFile(path.join(process.env.BLUEBOX_DATA_DIR || path.join(os.homedir(), '.bluebox'), 'console-key'), 'utf8').then(key => key.trim(), () => '')
 const locked = () => new AppError(LOCKED, { status: 502, code: 'bluebox_locked' })
 
 const saved = () => (process.env.CRM_HOST ? null : getSetting<BlueboxSettings>('bluebox'))
@@ -30,7 +30,7 @@ export function blueboxSettings(): BlueboxSettings {
 export const consoleOf = ({ url }: Pick<BlueboxSettings, 'url'>) => `${url}/console`
 
 async function ask<T>(url: string, to: string, body?: object, wait = 5_000): Promise<T> {
-  const key = to.startsWith('/api/console/') ? await keyOf() : null
+  const key = to.startsWith('/api/console/') ? await consoleKey() : null
   if (key === '') { await ask(url, '/health'); throw locked() }
   const res = await fetch(url + to, { ...(body && { method: 'POST', body: JSON.stringify(body) }), headers: { 'content-type': 'application/json', ...(key && { 'x-bluebox-console': key }) }, redirect: 'error', signal: AbortSignal.timeout(wait) })
     .catch(() => { throw new AppError(OFF, { status: 502, code: 'bluebox_off' }) })
@@ -40,8 +40,7 @@ async function ask<T>(url: string, to: string, body?: object, wait = 5_000): Pro
   return said
 }
 export const lookIn = (url = blueboxSettings().url) => ask<Snapshot>(url, '/api/console/snapshot')
-/** Bluebox makes sure that a call is really over before it says so, and that takes a while. */
-export const tellBluebox = (action: 'prepareCall' | 'killCall', payload: object) => ask<Snapshot>(blueboxSettings().url, '/api/console/action', { action, payload }, action === 'killCall' ? 15_000 : undefined)
+export const tellBluebox = (action: 'prepareCall' | 'killCall', payload: object) => ask<Snapshot>(blueboxSettings().url, '/api/console/action', { action, payload }, action === 'killCall' ? HANGING_UP : undefined)
 
 export function inTheWay({ killSwitch, posture, allowlist }: Policy, mode: BlueboxMode, phone?: string): string | null {
   if (mode === 'Rehearsal') return null

@@ -137,7 +137,9 @@ it('says in plain words that the free plan is used up for today', () => {
 
 it('puts the count of the free day at Cloudflare into the finished program', async () => {
   const at: string = path.join(ROOT, 'scripts/build-cloudflare.mjs'), { make } = await import(pathToFileURL(at).href)
-  expect(Object.keys((await make({ minify: false })).meta.inputs).filter(f => /(host|cloudflare)\/usage\.ts$/.test(f))).toEqual(['host/cloudflare/usage.ts'])
+  const { inputs, outputs } = (await make({ minify: false })).meta
+  expect(Object.keys(inputs).filter(f => /(host|cloudflare)\/usage\.ts$/.test(f))).toEqual(['host/cloudflare/usage.ts'])
+  expect(Object.values<{ imports: { path: string }[] }>(outputs).flatMap(o => o.imports.map(i => i.path)).filter(p => p.endsWith('fs/promises'))).toEqual([])
 })
 
 // They only ever run on Linux, with its kind of folders.

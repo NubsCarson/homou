@@ -12,7 +12,7 @@ import { logCall } from './twilio-calls.ts'
 import { isTeammate } from './twilio-sync.ts'
 
 type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; unlisted?: boolean; before?: string[]; as?: string; live?: number; call?: Pick<Call, 'id' | 'contactId'> }
-const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000
+const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000, LONGEST_TASK = 300
 const NOT_YET = ['CallPrepared', 'CallArming', 'CallArmed']
 const open = () => getSetting<Record<string, Open>>(OPEN) ?? {}
 function keep(sid: string, call: Open | null) {
@@ -21,9 +21,8 @@ function keep(sid: string, call: Open | null) {
   changed('calls')
 }
 
-/** `about` is what the call is for. Bluebox shows it when it asks for the yes. */
-export async function prepareInBluebox({ phone, contactId, practice }: Dialed, about?: string): Promise<Dialed['approve']> {
-  const s = blueboxSettings(), { call, policy, metadata } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, ...(about && { objective: about.slice(0, 300) }), ...(s.voice && { voiceId: s.voice }) })
+export async function prepareInBluebox({ phone, contactId, practice }: Dialed, task?: string): Promise<Dialed['approve']> {
+  const s = blueboxSettings(), { call, policy, metadata } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, ...(task && { objective: task.slice(0, LONGEST_TASK) }), ...(s.voice && { voiceId: s.voice }) })
   const known = open(), sid = call.calls.findLast(c => c.destination === phone && c.status === 'CallPrepared' && !known[c.callId])?.callId
   if (!sid || !SID.test(sid)) throw new AppError('Bluebox took the call, but did not say which one it is. Look for it there.', { status: 502, code: 'bluebox' })
   const before = s.mode === 'Carrier' ? call.calls.filter(c => c.destination === phone).map(c => c.callId) : undefined
@@ -41,7 +40,7 @@ export function callInBluebox(sid: string): BlueboxCall {
 export async function takeBackFromBluebox(sid: string) {
   const o = open()[sid]
   if (!o || o.by !== currentActor().by) throw notFound('Call')
-  const all = (await lookIn()).call.calls, there = all.find(c => c.callId === (o.as ?? realOne(o, all) ?? sid))
+  const all = (await lookIn()).call.calls, there = all.find(c => c.callId === (o.as ?? carrierCall(o, all) ?? sid))
   if (there?.status === 'CallLive') throw new AppError('This call is going on already. Hang up in Bluebox.', { status: 409, code: 'over' })
   if (there && !NOT_YET.includes(there.status)) return
   if (there) await tellBluebox('killCall', { callId: sid })
@@ -55,13 +54,12 @@ function giveUp(sid: string, o: Open) {
   keep(sid, null)
 }
 
-/** A call through a phone company gets an id of its own when it is started. It is the first one to that phone that was not there when this one was made ready. */
-function realOne(o: Open, all: Snapshot['call']['calls']) {
+function carrierCall(o: Open, all: Snapshot['call']['calls']) {
   const taken = new Set(Object.values(open()).flatMap(other => other.as ?? []))
   return o.before && all.find(c => c.destination === o.phone && !NOT_YET.includes(c.status) && !o.before!.includes(c.callId) && !taken.has(c.callId))?.callId
 }
 async function follow(sid: string, was: Open, { call, metadata }: Snapshot, justLooked: boolean) {
-  const as = was.as ?? realOne(was, call.calls), o = as ? { ...was, as } : was, there = call.calls.find(c => c.callId === (as ?? sid)), now = Date.now()
+  const as = was.as ?? carrierCall(was, call.calls), o = as ? { ...was, as } : was, there = call.calls.find(c => c.callId === (as ?? sid)), now = Date.now()
   if (!there || NOT_YET.includes(there.status)) return
   const over = there.status !== 'CallLive', failed = there.status === 'CallFailed', turns = (metadata.transcripts[there.callId] ?? []).map(t => ({ ...t, at: Date.parse(t.timestamp) || now }))
   if (!over) return o.live || keep(sid, { ...o, live: now, ...(!o.unlisted && { call: logged(sid, o) }) })

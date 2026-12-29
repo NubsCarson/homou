@@ -23,8 +23,7 @@ export async function startFakeBluebox(port = 0) {
     asked: [] as { action: string; payload: Record<string, unknown> }[], requests: [] as string[],
     of(sid: string) { const call = fake.calls.find(c => c.callId === sid); if (!call) throw new Error(`Unknown callId "${sid}".`); return call },
     person: {
-      /** In a terminal, with the fingerprint. Through a phone company it gets an id of its own. */
-      live(sid: string) {
+      startInTerminal(sid: string) {
         const call = fake.of(sid), { posture, killSwitch, allowlist } = fake.policy
         if (killSwitch || posture === 'LocalSafe' || !allowlist.includes(call.destination)) throw new Error(`Live dial blocked under ${posture}`)
         if (call.mode !== 'Carrier') { call.status = 'CallLive'; return sid }
