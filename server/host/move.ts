@@ -478,7 +478,7 @@ export async function allNotes(key: HostKey | null): Promise<HostNote[]> {
   if (key === 'cloudflare') out.push({ key: 'several', text: `Your ${ids.length + 1} workspaces go together. That takes the plan "Workers Paid" at Cloudflare, for $5 a month. The free plan has room for one. This is checked before anything moves.` })
   const shut: Told = { name: '', notes: [{ key: 'shut', stop: true, text: 'One of your workspaces does not open, so nothing can move. Open it to see what is wrong with it.' }] }
   for (const { id, name, notes } of await Promise.all(ids.map(async id => ({ id, ...await askInside<Told>(id, 'notes', { host: key }).catch(() => shut) })))) for (const n of notes) {
-    if (n.stop || !out.some(o => o.key === n.key)) out.push({ ...n, key: `${n.key}-${id}`, text: name ? `${name}: ${n.text}` : n.text, ...(n.link && { link: baseOf(id) + n.link }) })
+    if (n.stop || n.key === 'mail' || !out.some(o => o.key === n.key)) out.push({ ...n, key: `${n.key}-${id}`, text: name ? `${name}: ${n.text}` : n.text, ...(n.link && { link: baseOf(id) + n.link }) })
   }
   return out
 }
