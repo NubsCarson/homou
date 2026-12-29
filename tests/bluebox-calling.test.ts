@@ -51,6 +51,7 @@ async function withTwilio() {
   changeState(s => { for (const l of s.lines) l.readyAt = Date.now() - 600_000 })
 }
 
+const atNoon = () => vi.useFakeTimers({ toFake: ['Date'], now: new Date().setUTCHours(20, 0, 0, 0) })
 beforeAll(() => { seed(); onEvent(e => { events.push(e) }); Object.assign(timing, { buildPoll: 1, lookups: [1], sendTimeout: 300, retry: 1 }) })
 beforeEach(async () => {
   bluebox = await startFakeBluebox()
@@ -247,6 +248,7 @@ describe('calling through Bluebox', () => {
     expect([(await follow(rings)).state, (await follow(waits)).state]).toEqual(['over', 'waiting'])
   })
   it('tells Bluebox what the call is about', async () => {
+    atNoon()
     await connect()
     const maya = person(), task = createTask({ title: 'Ask when the shop opens', type: 'call', contactId: maya.id, dueAt: null })
     await dial({ phone: maya.phone, contactId: maya.id, taskId: task.id })
@@ -268,6 +270,7 @@ describe('calling through Bluebox', () => {
     expect(await dial({ phone: maya.phone, contactId: maya.id })).toMatchObject({ code: 'sample' })
   })
   it('keeps nothing of a practice call with somebody real, so no automation and no list takes it for a call', async () => {
+    atNoon()
     await connect()
     const maya = person(), task = createTask({ title: 'Call', type: 'call', contactId: maya.id, dueAt: null }).id
     await eventsSettled(); events.length = 0
@@ -488,6 +491,7 @@ describe('Twilio next to it', () => {
     expect(bluebox.requests).toEqual([])
   })
   it('goes on making every call while Bluebox is only there to practice', async () => {
+    atNoon()
     await withTwilio()
     const maya = person(), task = createTask({ title: 'Call', type: 'call', contactId: maya.id, dueAt: null }).id, to = { phone: maya.phone, contactId: maya.id }
     const way = async () => [await dial(to), await dial({ ...to, taskId: task }), (await req('GET', '/connections')).body.phone.bluebox, listCalls().find(r => r.taskId === task)!.practice]
