@@ -1,7 +1,16 @@
 # What changed
 
-## Next
+## 1.3.0
 
+**AI research**
+- **A new step in automations.** Write what to find out and what you want back, and AI searches the web and reads what it finds. Later steps can use it, for example in an email.
+- It needs an AI, and a Perplexity key to search the web. The Perplexity card under AI models has two parts now, AI search and AI chat, each with its own key. A search costs about half a cent, and free sign-up credit works for it.
+- AI chat with Perplexity needs paid API credit. The card says so now when Perplexity refuses a key.
+- **It can also read sites you are signed in to,** such as LinkedIn or Instagram. You sign in yourself, once, in the Homou app. AI only opens pages and scrolls there. It never clicks, types or sends.
+- While your computer is off, people wait at the step. When it is back they go on by themselves, and a bar at the top says so.
+- A step that uses your accounts can only be turned on by an owner.
+
+**Conversations**
 - **Conversations has three tabs:** Unread, which is where it opens, All and Starred. What you star stays in Starred, read or not.
 - **Emails of a campaign show in All as soon as they go out**, also the ones from before this update. Until now you only saw them once somebody replied.
 - **More filters in Conversations:** assigned to, follower, mention, direction of the last message, sent by hand or automated, channel, how the last call ended, tag, mailbox and number.
@@ -13,6 +22,12 @@
 - GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
 - Have an answer of Ask AI read aloud: the speaker below it.
 - While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay. What you added to a made-up contact goes with it.
+
+**Automations**
+- Turn off a step, and the people waiting at it go on to the next one.
+
+**Hosting**
+- Coming home from Vercel no longer leaves a machine running there for some minutes when a request came in at the same moment.
 
 ## 1.2.0
 
