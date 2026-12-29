@@ -1,13 +1,27 @@
 # What changed
 
-## Next version
+## Next
 
+- **Conversations has three tabs:** Unread, which is where it opens, All and Starred. What you star stays in Starred, read or not.
+- **Emails of a campaign show in All as soon as they go out**, also the ones from before this update. Until now you only saw them once somebody replied.
+- **More filters in Conversations:** assigned to, follower, mention, direction of the last message, sent by hand or automated, channel, how the last call ended, tag, mailbox and number.
+- Searching from Unread looks through all conversations.
+- A star button at the top of every conversation.
 - "Please stop", "wrong number, stop" and other clear ways to say it turn texts off like STOP does, and end emails too. "Remove my number" turns off texts only. When something else is said with it, such as "Stop! That sounds amazing", it is left for you to read. What stands below a reply is not taken for their own words, also when their email program speaks German, French, Spanish, Italian, Dutch or Portuguese.
 - Somebody who writes that they are a minor, or that the phone belongs to one, gets nothing more. Automations end for them, do not disturb is on, and you get a notice.
 - Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
 - GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
 - Have an answer of Ask AI read aloud: the speaker below it.
 - While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay. What you added to a made-up contact goes with it.
+
+## 1.2.0
+
+**Workspaces**
+- **Several companies in one Homou:** click your company name at the top left to switch, or to add a workspace. Each has its own contacts, team, phone numbers, Google accounts, AI and settings.
+- They share where Homou runs, your Supabase and your address. That works on your computer, at Cloudflare and at Vercel. At Cloudflare several workspaces need the $5 plan.
+- Everybody sees only the workspaces they were added to, with one login for all of them. Add somebody by email, or under Workspaces on their page in Team. Whoever has a login already joins with a link and their usual password.
+- When somebody leaves or is removed, their open work there belongs to nobody again, so somebody else can take it.
+- At Vercel you choose how much memory Homou has, with the number of workspaces each size is good for and about what it costs. Vercel sets the prices.
 
 ## 1.1.3
 
