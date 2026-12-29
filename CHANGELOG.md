@@ -1,8 +1,22 @@
 # What changed
 
-## Next version
+## Next
 
+- **Conversations has three tabs:** Unread, which is where it opens, All and Starred. What you star stays in Starred, read or not.
+- **Emails of a campaign show in All as soon as they go out**, also the ones from before this update. Until now you only saw them once somebody replied.
+- **More filters in Conversations:** assigned to, follower, mention, direction of the last message, sent by hand or automated, channel, how the last call ended, tag, mailbox and number.
+- Searching from Unread looks through all conversations.
+- A star button at the top of every conversation.
 - **Calls through your iPhone with an AI voice, with [Bluebox](https://blueboxphone.com):** a free app on your Mac whose voice makes the call and says that it is an AI. Connect it under Settings, Connections, next to Twilio. It begins with practice. A real call only starts at your Mac, after your fingerprint or password. Afterwards it is in the call log and in the conversation, with what was said. It only works at your own computer. With Twilio, your calls go on through it until you choose real calls in Bluebox.
+
+## 1.2.0
+
+**Workspaces**
+- **Several companies in one Homou:** click your company name at the top left to switch, or to add a workspace. Each has its own contacts, team, phone numbers, Google accounts, AI and settings.
+- They share where Homou runs, your Supabase and your address. That works on your computer, at Cloudflare and at Vercel. At Cloudflare several workspaces need the $5 plan.
+- Everybody sees only the workspaces they were added to, with one login for all of them. Add somebody by email, or under Workspaces on their page in Team. Whoever has a login already joins with a link and their usual password.
+- When somebody leaves or is removed, their open work there belongs to nobody again, so somebody else can take it.
+- At Vercel you choose how much memory Homou has, with the number of workspaces each size is good for and about what it costs. Vercel sets the prices.
 
 ## 1.1.3
 
