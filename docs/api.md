@@ -531,7 +531,7 @@ What to know when you change something:
 
 | Route | Returns |
 |---|---|
-| `GET /connections` | what is connected, for every screen that needs to know |
+| `GET /connections` | what is connected, for every screen that needs to know. `google.connected` and `google.email` are the mailbox that email goes out from, also one that is not at Google |
 | `GET /connections/cards` | `ConnectionCard[]`, in the order of `TOPICS`. Topic `connections`, which `changed()` adds to everything that can change a card. From what is known already, nobody is asked. A `problem` shows as a bar above every screen (`connection-banner.tsx`), unless it is `quiet`: it passes by itself, or was never set up. A new one only has to be returned from `NOW` in `connection-tests.ts` |
 | `GET /connections/needs` | `NeedStates`: `on`, `soon` or `off` for everything in `shared/needs.ts`. Topic `needs`, which only changes when one of them does |
 | `POST /connections/:key/test` `{ kind?, account?, phone? }` | the cards, at once. How it goes shows up in `test`, step by step. `kind`: `check` is free. `text` and `call` go to the owner's own phone and cost money, so only a button with the price on it may ask for them |

@@ -19,6 +19,7 @@ import { createContact, findByAddress, findContact } from '../server/services/co
 import { listMessages } from '../server/services/conversations.ts'
 import { dns, listMailboxes } from '../server/services/mailboxes.ts'
 import { retryMessage, sendMessage } from '../server/services/messages.ts'
+import { needsForAi } from '../server/services/needs.ts'
 import { neverEmail } from '../server/services/never-email.ts'
 import { onAnswer } from '../server/workflows/answers.ts'
 import { emailWorker } from '../web/src/features/mailboxes/email-worker.ts'
@@ -135,6 +136,8 @@ describe('any mail server', () => {
     expect(await card('smtp')).toMatchObject({ state: 'on', detail: server.user, problem: null })
     expect((await req('GET', '/setup')).body.connected).toMatchObject({ smtp: true, resend: false, google: false })
     expect((await req('GET', '/connections')).body.google).toMatchObject({ connected: true, email: server.user, calendar: false })
+    expect(needsForAi()).toContain('- a mailbox: connected')
+    expect(needsForAi()).not.toContain('- Google')
   })
   it('sends one, and the reply stands in the same conversation', async () => {
     const maya = person('maya@client.test'), out = await write(maya.id, id, { cc: 'kim@client.test', bcc: 'hidden@client.test' })
