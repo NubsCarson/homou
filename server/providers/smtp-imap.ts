@@ -51,7 +51,7 @@ export type MailServers = { smtp: SmtpConfig; smtpPass: string; imap?: ImapConfi
 export async function tryServers({ smtp, smtpPass, imap, imapPass }: MailServers): Promise<{ uidValidity: number; uidNext: number } | null> {
   if (!SMTP_SUPPORTED) throw new AppError(ONLY_AT_HOME)
   const attempt = async <T>(cfg: SmtpConfig | ImapConfig, pass: string, job: Promise<T>, before = '') => {
-    try { return await job } catch (err) { throw new AppError(before + say(kindOf(err as MailError), err as MailError, cfg, pass)) }
+    try { return await job } catch (err) { const kind = kindOf(err as MailError); throw new AppError(before + say(kind, err as MailError, cfg, pass), { status: fixOf(kind) ? 400 : 502 }) }
   }
   await attempt(smtp, smtpPass, verifySmtp(smtp, smtpPass))
   return imap ? attempt(imap, imapPass, verifyImap(imap, imapPass), 'Sending works, but reading does not. ') : null

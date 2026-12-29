@@ -327,6 +327,26 @@ describe('any mail server', () => {
     await read()
     expect((await card('smtp')).problem).toBeNull()
   })
+  it('does not ask for another password when the check cannot reach the server', async () => {
+    const asked = () => db.select().from(notifications).all().filter(x => x.title.includes('needs its login again')).length, before = asked(), { ports } = server
+    await server.stop()
+    await req('POST', `/mailboxes/${id}/check`)
+    expect(box(id)).toMatchObject({ connected: true, fix: null, problem: expect.stringContaining('Could not reach') })
+    expect(asked()).toBe(before)
+    await server.start(ports)
+    await req('POST', `/mailboxes/${id}/check`)
+    expect(box(id).problem).toBeNull()
+  })
+  it('gives a saved password only to the server it was saved for, also when reading is added later', async () => {
+    const change = (given: object) => req('PATCH', `/mailboxes/${id}/credentials`, given)
+    expect(await change({ imap: null })).toMatchObject({ status: 200, body: { readsMail: false } })
+    server.heard = []
+    expect(await change({ imap: { ...imap(), host: 'localhost' } })).toMatchObject({ status: 400, body: { error: expect.stringContaining('Type the password again') } })
+    expect(server.heard).toEqual([])
+    expect(await change({})).toMatchObject({ status: 200, body: { readsMail: false } })
+    expect(await change({ imap: imap(), smtpPass: server.password })).toMatchObject({ status: 200, body: { readsMail: true } })
+    expect(await change({ imap: imap() })).toMatchObject({ status: 200, body: { readsMail: true } })
+  })
   it('tells apart what is about the address, the mailbox and the moment', async () => {
     const to = async (command: RegExp, answer: string) => { server.smtpSays = c => (command.test(c) ? answer : undefined); return (await write(person().id, id)).error }
     expect(await to(/^RCPT/, '550 5.1.1 No such user\r\n')).toContain('did not accept one of the email addresses')

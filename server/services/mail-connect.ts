@@ -29,7 +29,7 @@ async function tryLogin({ email, provider }: Box, given: Login, old: MailboxProv
   }
   const smtp = given.smtp ?? old.smtp, imap = given.imap === undefined ? old.imap : given.imap ?? undefined
   if (moved(old.smtp, smtp) && !given.smtpPass) throw new AppError('Type the password again. A saved one only goes to the server it was saved for.')
-  if (moved(old.imap, imap) && !given.imapPass && !given.smtpPass) throw new AppError('Type the password again. A saved one only goes to the server it was saved for.')
+  if ((moved(old.imap, imap) || (saved.smtpPass && imap && !old.imap)) && !given.imapPass && !given.smtpPass) throw new AppError('Type the password again. A saved one only goes to the server it was saved for.')
   const smtpPass = given.smtpPass || saved.smtpPass, imapPass = given.imapPass || given.smtpPass || saved.imapPass || smtpPass
   if (!smtp || !smtpPass || !imapPass) throw new AppError('Type the server and the password')
   const inbox = await tryServers({ smtp, smtpPass, imap, imapPass }), sameInbox = !!old.imap && old.imap.mailbox === imap?.mailbox && !moved(old.imap, imap)
