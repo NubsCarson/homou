@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { BlueboxMode, BlueboxSettings, BlueboxStatus } from '../../shared/calls.ts'
+import type { BlueboxSettings, BlueboxStatus } from '../../shared/calls.ts'
 import { changed, currentActor } from '../lib/bus.ts'
 import { AppError, needs } from '../lib/errors.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
@@ -47,9 +47,9 @@ const asksFirst = ({ posture }: Policy) => posture === 'Supervised' || posture =
 export async function assertAsksFirst() {
   if (blueboxSettings().mode !== 'Rehearsal' && !asksFirst((await lookIn()).policy)) throw new AppError(ASKS_NOBODY, { status: 409, code: 'asks_nobody' })
 }
-export function inTheWay(policy: Policy, mode: BlueboxMode, phone?: string): string | null {
+export function inTheWay(policy: Policy, practice: boolean, phone?: string): string | null {
   const { killSwitch, posture, allowlist } = policy
-  if (mode === 'Rehearsal') return null
+  if (practice) return null
   if (!asksFirst(policy)) return ASKS_NOBODY
   if (killSwitch) return 'Bluebox has stopped every call. Let them through again there first.'
   if (posture === 'LocalSafe') return 'Bluebox only does practice calls right now. Allow real calls there first.'
@@ -62,7 +62,7 @@ export async function blueboxStatus(): Promise<BlueboxStatus> {
   const s = saved(), here = !process.env.CRM_HOST && !!currentActor().atThisComputer
   if (!s) return { ...USUAL, on: false, here, running: false, problem: null, voices: [] }
   const was = known, found = await lookIn().catch((err: AppError) => err)
-  known = found instanceof Error ? { running: false, problem: found.message } : { running: true, problem: inTheWay(found.policy, s.mode) }
+  known = found instanceof Error ? { running: false, problem: found.message } : { running: true, problem: inTheWay(found.policy, s.mode === 'Rehearsal') }
   if (known.problem !== was.problem) changed('connections')
   return { ...s, ...known, on: true, here, voices: found instanceof Error ? [] : found.voice.voices.filter(v => v.active).map(v => ({ id: v.voiceId, name: v.name })) }
 }

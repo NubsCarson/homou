@@ -333,10 +333,11 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     keepNotes: (l, onContact) => { void saveNotes(l, onContact).catch(showError) },
   }
   const elsewhere = useQuery({ queryKey: ['calls', 'bluebox', live?.sid], queryFn: () => api.get<BlueboxCall>(`/phone/bluebox/calls/${live?.sid}`), enabled: !!live?.approve && busy() }).data
-  const followElsewhere = useEffectEvent(({ state, since, call }: BlueboxCall) => {
+  const followElsewhere = useEffectEvent(({ state, since, note, call }: BlueboxCall) => {
     const l = current.current, kept = call && { callId: call.id, contactId: call.contactId }
     if (!l?.approve || !busy()) return
-    if (state === 'live') patch(l.id, { phase: 'active', answeredAt: since ?? Date.now(), ...kept })
+    if (state === 'waiting') patch(l.id, { approve: { ...l.approve, note } })
+    else if (state === 'live') patch(l.id, { phase: 'active', answeredAt: since ?? Date.now(), ...kept })
     else if (state === 'over' && call?.status === 'failed') patch(l.id, { phase: 'failed', problem: 'Bluebox could not put the call through. Look there for the reason.', ...kept })
     else if (state === 'over' && call) patch(l.id, { phase: 'ended', answeredAt: call.status === 'completed' ? call.startedAt : undefined, endedAt: call.startedAt + call.durationSec * 1000, ...kept })
     else if (state === 'gone' && l.phase === 'active') patch(l.id, { phase: 'ended', endedAt: Date.now(), unlisted: true })

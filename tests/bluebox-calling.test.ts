@@ -174,7 +174,7 @@ describe('calling through Bluebox', () => {
     expect(bluebox.asked).toEqual([{ action: 'prepareCall', payload: { destination: maya.phone, mode: 'MacContinuity', voiceId: 'am_puck' } }])
     const { sid } = to.approve!
     await lookAfterBluebox()
-    expect(await follow(sid)).toEqual({ state: 'waiting', since: null, call: null })
+    expect(await follow(sid)).toEqual({ state: 'waiting', since: null, note: null, call: null })
     expect([db.select().from(calls).all(), db.select().from(messages).all()]).toEqual([[], []])
 
     bluebox.person.startInTerminal(sid)
@@ -337,6 +337,29 @@ describe('calling through Bluebox', () => {
     await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
     Object.assign(bluebox.policy, { posture: 'Supervised', killSwitch: false })
     expect(await dial({ phone })).toMatchObject({ practice: false, approve: { note: null, start: expect.stringContaining('call live') } })
+  })
+  it('says so when Bluebox stops asking while a call waits, and when what was in the way is gone', async () => {
+    await connect({ mode: 'MacContinuity' })
+    const { phone } = person(), { sid, note } = (await dial({ phone })).approve!, waits = async () => { await lookAfterBluebox(); return follow(sid) }
+    expect(note).toMatch(/does not know this number/)
+    expect(await waits()).toMatchObject({ state: 'waiting', note })
+    bluebox.policy.allowlist.push(phone!)
+    expect(await waits()).toMatchObject({ state: 'waiting', note: null })
+    bluebox.policy.posture = 'LiveAutonomous'
+    expect(await waits()).toMatchObject({ state: 'waiting', note: expect.stringMatching(/without asking/) })
+    expect(bluebox.of(sid).status).toBe('CallPrepared')
+    bluebox.policy.posture = 'Supervised'
+    expect(await waits()).toMatchObject({ state: 'waiting', note: null })
+    bluebox.person.startInTerminal(sid)
+    expect(await waits()).toMatchObject({ state: 'live', note: null })
+  })
+  it('lets a practice call wait in peace, whatever Bluebox does with real ones', async () => {
+    await connect()
+    const { sid } = (await dial({ phone: person().phone })).approve!
+    bluebox.policy.posture = 'LiveAutonomous'
+    await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
+    await lookAfterBluebox()
+    expect(await follow(sid)).toMatchObject({ state: 'waiting', note: null })
   })
   it('counts for the list of calls once it was really made', async () => {
     await connect()

@@ -72,4 +72,4 @@ export const BLUEBOX_MODES = ['Rehearsal', 'MacContinuity', 'Carrier'] as const
 export type BlueboxMode = (typeof BLUEBOX_MODES)[number]
 export type BlueboxSettings = { url: string; mode: BlueboxMode; voice: string | null }
 export type BlueboxStatus = BlueboxSettings & { on: boolean; here: boolean; running: boolean; problem: string | null; voices: { id: string; name: string }[] }
-export type BlueboxCall = { state: 'waiting' | 'live' | 'over' | 'gone'; since: number | null; call: Pick<Call, 'id' | 'status' | 'startedAt' | 'durationSec'> & { contactId: string | null } | null }
+export type BlueboxCall = { state: 'waiting' | 'live' | 'over' | 'gone'; since: number | null; note: string | null; call: Pick<Call, 'id' | 'status' | 'startedAt' | 'durationSec'> & { contactId: string | null } | null }

@@ -12,7 +12,7 @@ import { assertAsksFirst, blueboxOn, blueboxSettings, blueboxStatus, consoleOf, 
 import { logCall } from './twilio-calls.ts'
 import { isTeammate } from './twilio-sync.ts'
 
-type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; unlisted?: boolean; before?: string[]; as?: string; live?: number; turns?: Turn[]; call?: Pick<Call, 'id' | 'contactId'> }
+type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; note?: string | null; unlisted?: boolean; before?: string[]; as?: string; live?: number; turns?: Turn[]; call?: Pick<Call, 'id' | 'contactId'> }
 const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000, LONGEST_TASK = 300
 const NOT_YET = ['CallPrepared', 'CallArming', 'CallArmed']
 const open = () => getSetting<Record<string, Open>>(OPEN) ?? {}
@@ -28,15 +28,15 @@ export async function prepareInBluebox({ phone, contactId, practice }: Dialed, t
   const known = open(), sid = call.calls.findLast(c => c.destination === phone && c.status === 'CallPrepared' && !known[c.callId])?.callId
   if (!sid || !SID.test(sid)) throw new AppError('Bluebox took the call, but did not say which one it is. Look for it there.', { status: 502, code: 'bluebox' })
   const before = s.mode === 'Carrier' ? call.calls.filter(c => c.destination === phone).map(c => c.callId) : undefined
-  const unlisted = practice ? !findContact(contactId)?.sample : !contactId && isTeammate(phone)
-  keep(sid, { phone, contactId, practice, by: currentActor().by, at: Date.now(), unlisted, before })
-  return { sid, url: consoleOf(s), note: inTheWay(policy, s.mode, phone), start: metadata.preparedCalls[sid]?.command, unlisted }
+  const unlisted = practice ? !findContact(contactId)?.sample : !contactId && isTeammate(phone), note = inTheWay(policy, practice, phone)
+  keep(sid, { phone, contactId, practice, by: currentActor().by, at: Date.now(), note, unlisted, before })
+  return { sid, url: consoleOf(s), note, start: metadata.preparedCalls[sid]?.command, unlisted }
 }
 
 export function callInBluebox(sid: string): BlueboxCall {
   const o = open()[sid], call = db.select().from(calls).where(eq(calls.providerSid, sid)).get()
   return {
-    state: o ? (o.live ? 'live' : 'waiting') : call ? 'over' : 'gone', since: o?.live ?? null,
+    state: o ? (o.live ? 'live' : 'waiting') : call ? 'over' : 'gone', since: o?.live ?? null, note: (!o?.live && o?.note) || null,
     call: call ? { id: call.id, status: call.status, startedAt: call.startedAt, durationSec: call.durationSec, contactId: seesAll([call.contactId]) ? call.contactId : null } : null,
   }
 }
@@ -68,9 +68,12 @@ function carrierCall(o: Open, all: Snapshot['call']['calls']) {
   const taken = new Set(Object.values(open()).flatMap(other => other.as ?? []))
   return o.before && all.find(c => c.destination === o.phone && !NOT_YET.includes(c.status) && !o.before!.includes(c.callId) && !taken.has(c.callId))?.callId
 }
-async function follow(sid: string, was: Open, { call, metadata }: Snapshot, justLooked: boolean) {
+async function follow(sid: string, was: Open, { policy, call, metadata }: Snapshot, justLooked: boolean) {
   const as = was.as ?? carrierCall(was, call.calls), o = as ? { ...was, as } : was, there = call.calls.find(c => c.callId === (as ?? sid))
-  if (there ? NOT_YET.includes(there.status) : !o.live) return
+  if (there ? NOT_YET.includes(there.status) : !o.live) {
+    const note = inTheWay(policy, o.practice, o.phone)
+    return note === o.note ? undefined : keep(sid, { ...o, note })
+  }
   const heard = metadata.transcripts[as ?? sid] ?? o.turns ?? []
   if (there?.status === 'CallLive') {
     if (!o.live || (!o.unlisted && heard.length > (o.turns?.length ?? 0))) keep(sid, { ...o, live: o.live ?? Date.now(), ...(!o.unlisted && { turns: heard, call: logged(sid, o) }) })

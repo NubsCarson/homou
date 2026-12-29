@@ -249,9 +249,9 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 2. Go to **Settings > Connections > Bluebox**. It stands under **1 more**, next to Twilio. Click **Connect**.
 3. It begins with practice, where nobody is really called. For real calls choose **Your iPhone** or **Your phone company** under **How it calls**.
 
-**Every real call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. From your list of calls, the voice also hears what the task is, and from anywhere else only the number. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. Bluebox also has to know the number and allow real calls. The call window says so when something is in the way.
+**Every real call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. From your list of calls, the voice also hears what the task is, and from anywhere else only the number. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. Bluebox also has to know the number and allow real calls. While something is in the way, the call window says what, and shows no line.
 
-Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As long as it is, the CRM gets no real calls ready. Choose `Supervised` in Bluebox, and it asks before every call.
+Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As long as it is, the CRM gets no real calls ready and shows no line for one that waits. A line you copied before that still starts its call, without a fingerprint. Choose `Supervised` in Bluebox, and it asks before every call.
 
 - **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. It counts as answered only when the CRM heard them say something. Calls that never began are not kept.
 - **Keep the CRM open during a real call.** It only hears what is said while the call goes on. When it was closed, the call stands here as not answered or is missing, so write down yourself how it went.

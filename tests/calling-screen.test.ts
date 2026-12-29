@@ -120,29 +120,29 @@ it('does not call by itself without a number of its own', async () => {
 })
 it('waits for the yes in Bluebox, and goes on to the next one only after that call', async () => {
   const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'in_progress' as const, startedAt: Date.now(), durationSec: 0 }
-  line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
+  line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, note: null, call: null }
   await open([person('Ann', { practice: false }), person('Ben', { practice: false })])
   await key('Enter'); await pass(60 * SEC)
   expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('The AI voice of Bluebox makes this call, and only after your yes. Copy this line into a terminal in the Bluebox folder.')])
   expect(box.querySelector('a[href="http://127.0.0.1:4290/console"]')?.textContent).toBe('Open Bluebox')
   expect(box.querySelector('code')?.textContent).toBe('pnpm bluebox call live --id call-1234-1 --auto-ui')
-  bluebox = { state: 'live', since: Date.now(), call }; await fresh()
+  bluebox = { state: 'live', since: Date.now(), note: null, call }; await fresh()
   expect(box.querySelector('code')).toBeNull()
   expect(box.textContent).toContain('The call goes on in Bluebox. Hang up there.')
-  bluebox = { state: 'over', since: null, call: { ...call, status: 'completed', durationSec: 65 } }; await fresh()
+  bluebox = { state: 'over', since: null, note: null, call: { ...call, status: 'completed', durationSec: 65 } }; await fresh()
   expect(box.textContent).toContain('Talked for 1:05')
   await key('1'); await pass(9 * SEC)
   expect(to('PATCH', '/phone/calls/k_Ann').at(-1)!.body).toMatchObject({ outcome: 'answered', taskId: 't_Ann' })
   expect(dialed()).toEqual(['t_Ann', 't_Ben'])
 })
 it('asks nothing after practice with somebody real, keeps no notes of it, and goes on with a click', async () => {
-  bluebox = { state: 'waiting', since: null, call: null }
+  bluebox = { state: 'waiting', since: null, note: null, call: null }
   await open([person('Ann'), person('Ben')])
   await key('Enter')
   expect([box.textContent, box.querySelector('code')]).toEqual([expect.stringContaining('Nobody is really called, and nothing is kept of it here.'), null])
-  bluebox = { state: 'live', since: Date.now(), call: null }; await fresh(); await key('s')
+  bluebox = { state: 'live', since: Date.now(), note: null, call: null }; await fresh(); await key('s')
   expect([who(), box.querySelector('[data-call-notes]')]).toEqual(['Ann Test', null])
-  bluebox = { state: 'gone', since: null, call: null }; await fresh()
+  bluebox = { state: 'gone', since: null, note: null, call: null }; await fresh()
   expect(box.textContent).toContain('nothing is kept of it here')
   await key('1'); expect([who(), !!button('1Answered')]).toEqual(['Ann Test', false])
   await key('s'); await pass(20 * SEC)
@@ -150,17 +150,28 @@ it('asks nothing after practice with somebody real, keeps no notes of it, and go
   expect([to('POST', '/phone/calls'), to('PATCH', '/phone/calls')]).toEqual([[], []])
 })
 it('takes a call back that nobody said yes to yet, and hangs up none that goes on in Bluebox', async () => {
-  line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
+  line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, note: null, call: null }
   await open([person('Ann', { practice: false })])
   await key('Enter'); await key('h')
   expect([to('DELETE', '/phone/bluebox/calls/').length, who(), !!button('Call Ann')]).toEqual([1, 'Ann Test', true])
   await key('Enter')
-  bluebox = { state: 'live', since: Date.now(), call: null }; await fresh(); await key('h')
+  bluebox = { state: 'live', since: Date.now(), note: null, call: null }; await fresh(); await key('h')
   expect([to('DELETE', '/phone/bluebox/calls/').length, box.textContent]).toEqual([1, expect.stringContaining('Hang up there.')])
+})
+it('shows the line that starts a call only while nothing is in the way', async () => {
+  line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, note: null, call: null }
+  await open([person('Ann', { practice: false })])
+  await key('Enter')
+  expect([!!box.querySelector('code'), box.textContent]).toEqual([true, expect.stringContaining('asks for your fingerprint')])
+  bluebox = { ...bluebox, note: 'Bluebox calls saved numbers without asking right now.' }; await fresh()
+  expect([!!box.querySelector('code'), box.textContent]).toEqual([false, expect.stringContaining('without asking right now')])
+  expect(box.textContent).not.toContain('fingerprint')
+  bluebox = { ...bluebox, note: null }; await fresh()
+  expect([!!box.querySelector('code'), box.textContent]).toEqual([true, expect.stringContaining('asks for your fingerprint')])
 })
 it('tries a call again the way it went before', async () => {
   const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'failed' as const, startedAt: Date.now(), durationSec: 0 }
-  bluebox = { state: 'over', since: null, call }
+  bluebox = { state: 'over', since: null, note: null, call }
   await open([person('Ann')])
   await key('Enter'); await pass(SEC)
   expect(box.textContent).toContain('Bluebox could not put the call through')
@@ -169,10 +180,10 @@ it('tries a call again the way it went before', async () => {
 })
 it('stops the list when calls go another way from now on, also in the middle of one, and goes on after a click', async () => {
   const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'completed' as const, startedAt: Date.now(), durationSec: 5 }
-  line = { connected: true, practice: false }; bluebox = { state: 'waiting', since: null, call: null }
+  line = { connected: true, practice: false }; bluebox = { state: 'waiting', since: null, note: null, call: null }
   await open([person('Ann', { practice: false }), person('Ben', { practice: false }), person('Cat', { practice: false })])
   await pass(9 * SEC); expect(dialed()).toEqual(['t_Ann'])
-  bluebox = { state: 'over', since: null, call }; await fresh()
+  bluebox = { state: 'over', since: null, note: null, call }; await fresh()
   bluebox = null; await fresh(); await key('1'); await pass(60 * SEC)
   expect([dialed(), who(), timer()]).toEqual([['t_Ann'], 'Ben Test', 'Paused'])
   await key('p'); await pass(9 * SEC)
