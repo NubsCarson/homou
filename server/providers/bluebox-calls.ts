@@ -6,6 +6,7 @@ import { changed, currentActor, openTabs, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getSetting, removeSetting, setQuietly } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
+import { findContact } from '../services/contacts.ts'
 import { saveCall } from '../services/messages.ts'
 import { assertAsksFirst, blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot, type Turn } from './bluebox.ts'
 import { logCall } from './twilio-calls.ts'
@@ -27,8 +28,9 @@ export async function prepareInBluebox({ phone, contactId, practice }: Dialed, t
   const known = open(), sid = call.calls.findLast(c => c.destination === phone && c.status === 'CallPrepared' && !known[c.callId])?.callId
   if (!sid || !SID.test(sid)) throw new AppError('Bluebox took the call, but did not say which one it is. Look for it there.', { status: 502, code: 'bluebox' })
   const before = s.mode === 'Carrier' ? call.calls.filter(c => c.destination === phone).map(c => c.callId) : undefined
-  keep(sid, { phone, contactId, practice, by: currentActor().by, at: Date.now(), unlisted: !contactId && isTeammate(phone), before })
-  return { sid, url: consoleOf(s), note: inTheWay(policy, s.mode, phone), start: metadata.preparedCalls[sid]?.command }
+  const unlisted = practice ? !findContact(contactId)?.sample : !contactId && isTeammate(phone)
+  keep(sid, { phone, contactId, practice, by: currentActor().by, at: Date.now(), unlisted, before })
+  return { sid, url: consoleOf(s), note: inTheWay(policy, s.mode, phone), start: metadata.preparedCalls[sid]?.command, unlisted }
 }
 
 export function callInBluebox(sid: string): BlueboxCall {

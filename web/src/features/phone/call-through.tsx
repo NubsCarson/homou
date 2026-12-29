@@ -49,7 +49,7 @@ export function CallThrough({ tasks, stamp, onExit }: { tasks: TaskView[]; stamp
   useEffect(() => { dock(true); return () => dock(false) }, [])
 
   const order = useMemo(() => tasks.map(t => t.id), [tasks]), q = useMemo(() => queueOf(rows ?? [], order, sitting, now), [rows, order, sitting, now])
-  const mine = live?.taskId ? live : null, elsewhere = !!live && !mine, talking = !!mine && ['connecting', 'ringing', 'active'].includes(mine.phase), failed = mine?.phase === 'failed'
+  const mine = live?.taskId ? live : null, elsewhere = !!live && !mine, talking = !!mine && ['connecting', 'ringing', 'active'].includes(mine.phase), nothingToSay = mine?.phase === 'failed' || (mine?.phase === 'ended' && !!mine.unlisted)
   // Whoever is on the phone stays on the screen, also when their task was ticked off or deleted meanwhile.
   const row: CallRow | null = rows?.find(r => r.taskId === (mine?.taskId ?? pinned)) ?? (mine ? { taskId: mine.taskId!, contactId: mine.contactId, name: mine.name ?? phoneText(mine.phone), phone: mine.phone, opensAt: 0, zone: '', agreed: false, practice: !!mine.practice } : q.ready[0] ?? null), task = tasks.find(t => t.id === row?.taskId)
   // Called in some other way today, or in here before the window was closed. How that went comes first.
@@ -112,20 +112,20 @@ export function CallThrough({ tasks, stamp, onExit }: { tasks: TaskView[]; stamp
     setGoing(false); setOffer(null)
     void say(last.callId, null).then(done => { if (!done) return; change(({ done: { [last.row.taskId]: _, ...rest }, ...s }) => ({ ...s, done: rest })); setPinned(last.row.taskId); setLast(null); void refetch() })
   }
-  const skip = () => { if (!row || (live && !failed)) return; if (failed) { controls!.close(); setGoing(false) } setPinned(null); setOffer(null); setProblem(null); change(s => ({ ...s, skipped: [...s.skipped, row.taskId] })) }
+  const skip = () => { if (!row || (live && !nothingToSay)) return; if (nothingToSay) { controls!.close(); setGoing(false) } setPinned(null); setOffer(null); setProblem(null); change(s => ({ ...s, skipped: [...s.skipped, row.taskId] })) }
   // The card of a call that is over goes along in the small window.
-  const leave = () => { if (talking) return; if (failed) controls!.close(); saveSitting(null); onExit() }
+  const leave = () => { if (talking) return; if (nothingToSay) controls!.close(); saveSitting(null); onExit() }
 
   useEffect(() => {
     const press = (what: string) => { const b = document.querySelector<HTMLElement>(`[data-call-list] ${what}`); b?.click(); return !!b }
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('[role=dialog],[role=menu],[role=alertdialog]')) return
       const box = (e.target as HTMLElement).closest('input,textarea,[contenteditable=true]') as HTMLElement | null, key = e.key.toLowerCase()
-      if (e.key === 'Escape') { if (box) box.blur(); else if (offer) setOffer(null); else if (!press('[data-back]') && (!live || failed)) leave(); return }
+      if (e.key === 'Escape') { if (box) box.blur(); else if (offer) setOffer(null); else if (!press('[data-back]') && (!live || nothingToSay)) leave(); return }
       // Held down, a key would run through the whole list.
       if (e.repeat || box || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('aside')) return
       const did = /^[1-9]$/.test(key) ? press(`[data-when="${key}"]`) || press(`[data-key="${key}"]`)
-        : mine && !failed ? (key === 'h' ? (controls!.hangUp(), true) : key === 'm' && mine.phase === 'active' ? (controls!.mute(), true) : key === 'n' && (document.querySelector<HTMLElement>('[data-call-list] [data-call-notes]')?.focus(), true))
+        : mine && !nothingToSay ? (key === 'h' ? (controls!.hangUp(), true) : key === 'm' && mine.phase === 'active' ? (controls!.mute(), true) : key === 'n' && (document.querySelector<HTMLElement>('[data-call-list] [data-call-notes]')?.focus(), true))
         : key === 'u' ? (undo(), true) : key === 's' ? (offer ? setOffer(null) : skip(), true) : key === 'p' || (key === ' ' && e.target === document.body) ? (going ? pause() : goOn(), true) : key === 'enter' && e.target === document.body ? press('[data-next]') : false
       if (did) e.preventDefault()
     }

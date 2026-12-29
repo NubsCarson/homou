@@ -252,6 +252,7 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 **Every call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal in the Bluebox folder. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. For a real call, Bluebox also has to know the number and allow real calls. The call window says so when something is in the way.
 
 - **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. Calls that never began are not kept.
+- **Practice** with a sample person is kept too, marked as practice, so you can try out everything that comes after a call. Practice with somebody real leaves nothing here, and starts no automation.
 - **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.
 - **Does it say it is locked?** Run `pnpm bluebox console` once in the Bluebox folder. It opens Bluebox in your browser, and from then on the links here work too.
 - **Twilio as well?** Calls you make at this computer go through Bluebox then. In the dialer **Use your number** calls through Twilio again.

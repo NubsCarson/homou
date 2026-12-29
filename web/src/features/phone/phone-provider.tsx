@@ -269,7 +269,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (!to.connected && !to.practice) { set(null); setDialer(false); return setNoLine({ phone: to.phone, contactId: to.contactId, name, taskId: target.taskId }) }
     // Somebody called in that very moment.
     if (busy()) return holdLine(false)
-    const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined, ...(to.approve && { sid: to.approve.sid, approve: to.approve }) }
+    const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined, ...(to.approve && { sid: to.approve.sid, unlisted: to.approve.unlisted, approve: to.approve }) }
     show(next)
     if (to.approve) return
     if (to.practice) {
@@ -339,7 +339,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     else if (state === 'over' && call?.status === 'failed') patch(l.id, { phase: 'failed', problem: 'Bluebox could not put the call through. Look there for the reason.', ...kept })
     else if (state === 'over' && call) patch(l.id, { phase: 'ended', answeredAt: call.status === 'completed' ? call.startedAt : undefined, endedAt: call.startedAt + call.durationSec * 1000, ...kept })
     else if (state === 'gone' && l.phase === 'active') patch(l.id, { phase: 'ended', endedAt: Date.now(), unlisted: true })
-    else if (state === 'gone') { set(null); toast('That call was taken back in Bluebox') }
+    else if (state === 'gone') { set(null); toast(l.unlisted ? 'That call is over' : 'That call was taken back in Bluebox') }
   })
   useEffect(() => { if (elsewhere) followElsewhere(elsewhere) }, [elsewhere])
   // Whoever was asked first gets the customer without picking up again, so only the server knows.

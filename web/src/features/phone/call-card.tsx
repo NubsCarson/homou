@@ -71,7 +71,7 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
         <div className={docked ? 'flex flex-wrap gap-2' : 'grid grid-cols-2 gap-2'}>
           <Button variant="outline" asChild><a href={`tel:${live.phone}`} onClick={() => controls.patch(live.id, { phase: 'log', manual: true, problem: undefined })}>Use my phone</a></Button>
           <Button onClick={controls.retry}>Try again</Button>
-          {docked && <Button variant="ghost" onClick={docked.onSkip}>Skip<ArrowRight /><Kbd className="max-md:hidden">S</Kbd></Button>}
+          {docked && <Skip onSkip={docked.onSkip} />}
         </div>
       )}
       {asking && <Asking live={live} first={first} controls={controls} />}
@@ -86,22 +86,24 @@ export function CallCard({ live, controls, docked }: { live: Live; controls: Pho
       )}
       {phase === 'active' && open === 'hand' && !live.hand?.talking && !asking && <HandOver live={live} first={first} controls={controls} />}
       {phase === 'active' && !asking && keypad && <div className="space-y-2">{sent && <p aria-label="Keys pressed" className="truncate text-center font-medium tabular-nums" dir="rtl">{sent}</p>}<Keypad onPress={d => { controls.press(d); setSent(s => s + d) }} /></div>}
-      {wrapUp && live.unlisted && <p className="text-[13px] text-muted-foreground">This is a teammate's own phone, so nothing is kept of the call.</p>}
+      {wrapUp && live.unlisted && <p className="text-[13px] text-muted-foreground">{live.practice ? 'That was practice with somebody real, so nothing is kept of it here.' : "This is a teammate's own phone, so nothing is kept of the call."}</p>}
       {wrapUp && live.hand?.how === 'given' && <Given live={live} first={first} controls={controls} />}
       {wrapUp && !docked && !live.unlisted && (!theirs || live.taskId) && <HowItWent live={live} controls={controls} />}
       {!theirs && (phase === 'ringing' || phase === 'active' || wrapUp) && !live.unlisted && <Textarea aria-label="Notes" data-call-notes placeholder={`Notes, saved to ${live.name ?? 'this contact'}`} className="max-h-40 min-h-20 resize-none text-sm" value={notes} onChange={e => setNotes(e.target.value)} />}
-      {wrapUp && docked && <HowItWent live={live} controls={controls} docked={docked} />}
+      {wrapUp && docked && (live.unlisted ? <Skip onSkip={docked.onSkip} /> : <HowItWent live={live} controls={controls} docked={docked} />)}
       {phase === 'log' && <LogActions live={live} controls={controls} />}
       {phase === 'ended' && !docked && (live.unlisted || theirs ? <div className="flex justify-end"><Button size="sm" onClick={controls.close}>Done</Button></div> : <NextSteps live={live} first={first} onDone={controls.close} />)}
     </div>
   )
 }
 
+const Skip = ({ onSkip }: Pick<Docked, 'onSkip'>) => <Button variant="ghost" onClick={onSkip}>Skip<ArrowRight /><Kbd className="max-md:hidden">S</Kbd></Button>
+
 function InBluebox({ live, approve: { url, note, start }, docked, onCancel }: { live: Live; approve: NonNullable<Live['approve']>; docked: boolean; onCancel: () => void }) {
   const waits = live.phase === 'connecting'
   return (
     <div className="space-y-3">
-      <p className="text-[13px] text-pretty text-muted-foreground">{!waits ? 'The call goes on in Bluebox. Hang up there.' : live.practice ? 'Start it in Bluebox. Nobody is really called.' : 'Nobody is called before you say yes on this computer. Copy this line into a terminal in the Bluebox folder. Then your Mac asks for your fingerprint or password.'}</p>
+      <p className="text-[13px] text-pretty text-muted-foreground">{!waits ? 'The call goes on in Bluebox. Hang up there.' : live.practice ? `Start it in Bluebox. Nobody is really called${live.unlisted ? ', and nothing is kept of it here' : ''}.` : 'Nobody is called before you say yes on this computer. Copy this line into a terminal in the Bluebox folder. Then your Mac asks for your fingerprint or password.'}</p>
       {waits && start && <CopyLine text={start} label="Copy the line that starts the call" />}
       {waits && note && <p className="text-[13px] text-pretty text-warning">{note}</p>}
       <div className={docked ? 'flex flex-wrap gap-2' : 'grid grid-cols-2 gap-2'}>

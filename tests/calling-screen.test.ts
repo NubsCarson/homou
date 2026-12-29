@@ -25,7 +25,7 @@ function answer(method: string, path: string, body: any): [number, unknown] {
   if (path === '/me') return [200, { id: 'owner', alone: true, team: [], rights: { calls: true } }]
   if (path === '/connections') return [200, { phone: { connected: line.connected, bluebox: !!bluebox }, google: {} }]
   if (path === '/phone/bluebox/calls/call-1234-1') return [200, method === 'DELETE' ? { ok: true } : bluebox]
-  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line, ...(bluebox && { connected: true, provider: 'bluebox', approve: { sid: 'call-1234-1', url: 'http://127.0.0.1:4290/console', note: null, start: 'pnpm bluebox call live --to +14155550101' } }) }]
+  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line, ...(bluebox && { connected: true, provider: 'bluebox', approve: { sid: 'call-1234-1', url: 'http://127.0.0.1:4290/console', note: null, unlisted: line.practice, ...(!line.practice && { start: 'pnpm bluebox call live --id call-1234-1 --auto-ui' }) } }) }]
   if (path.startsWith('/phone/calls?since')) return [200, dialed().map(id => ({ id: `k_${id}`, contactId: id, outcome: 'answered' }))]
   if (method === 'POST' && path === '/phone/calls') return [200, { id: `k_${body.contactId}`, contactId: body.contactId }]
   if (method === 'PATCH') { rows = rows.filter(r => r.taskId !== body.taskId); return [200, { id: path.split('/').at(-1), contactId: 'c', tasks: [{ id: body.taskId, title: 'Call', dueAt: Date.now(), completedAt: Date.now() }], before: { outcome: null } }] }
@@ -125,7 +125,7 @@ it('waits for the yes in Bluebox, and goes on to the next one only after that ca
   await key('Enter'); await pass(60 * SEC)
   expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('Nobody is called before you say yes on this computer.')])
   expect(box.querySelector('a[href="http://127.0.0.1:4290/console"]')?.textContent).toBe('Open Bluebox')
-  expect(box.querySelector('code')?.textContent).toBe('pnpm bluebox call live --to +14155550101')
+  expect(box.querySelector('code')?.textContent).toBe('pnpm bluebox call live --id call-1234-1 --auto-ui')
   bluebox = { state: 'live', since: Date.now(), call }; await fresh()
   expect(box.querySelector('code')).toBeNull()
   expect(box.textContent).toContain('The call goes on in Bluebox. Hang up there.')
@@ -134,6 +134,20 @@ it('waits for the yes in Bluebox, and goes on to the next one only after that ca
   await key('1'); await pass(9 * SEC)
   expect(to('PATCH', '/phone/calls/k_Ann').at(-1)!.body).toMatchObject({ outcome: 'answered', taskId: 't_Ann' })
   expect(dialed()).toEqual(['t_Ann', 't_Ben'])
+})
+it('asks nothing after practice with somebody real, keeps no notes of it, and goes on with a click', async () => {
+  bluebox = { state: 'waiting', since: null, call: null }
+  await open([person('Ann'), person('Ben')])
+  await key('Enter')
+  expect([box.textContent, box.querySelector('code')]).toEqual([expect.stringContaining('Nobody is really called, and nothing is kept of it here.'), null])
+  bluebox = { state: 'live', since: Date.now(), call: null }; await fresh(); await key('s')
+  expect([who(), box.querySelector('[data-call-notes]')]).toEqual(['Ann Test', null])
+  bluebox = { state: 'gone', since: null, call: null }; await fresh()
+  expect(box.textContent).toContain('nothing is kept of it here')
+  await key('1'); expect([who(), !!button('1Answered')]).toEqual(['Ann Test', false])
+  await key('s'); await pass(20 * SEC)
+  expect([who(), timer(), dialed()]).toEqual(['Ben Test', 'Paused', ['t_Ann']])
+  expect([to('POST', '/phone/calls'), to('PATCH', '/phone/calls')]).toEqual([[], []])
 })
 it('takes a call back that nobody said yes to yet, and hangs up none that goes on in Bluebox', async () => {
   line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, call: null }

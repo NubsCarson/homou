@@ -35,6 +35,7 @@ let bluebox: Awaited<ReturnType<typeof startFakeBluebox>>, twilio: Awaited<Retur
 const events: CrmEvent[] = []
 const number = () => `+1415555${String(1000 + ++n)}`
 const person = (more: Parameters<typeof createContact>[0] = {}) => createContact({ firstName: 'Maya', lastName: `Test${++n}`, phone: number(), ...more })
+const sample = () => person({ sample: true })
 async function req<T = any>(method: string, to: string, body?: unknown, door: Door = 'home') {
   const res = await app.request(`http://localhost:4747/api${to}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door })
   return { status: res.status, body: await res.json() as T }
@@ -168,7 +169,7 @@ describe('calling through Bluebox', () => {
     const maya = person()
     bluebox.policy.allowlist.push(maya.phone!)
     const to = await dial({ phone: maya.phone, contactId: maya.id, tab: 'a' })
-    expect(to).toMatchObject({ phone: maya.phone, contactId: maya.id, name: maya.name, connected: true, practice: false, provider: 'bluebox', from: null, approve: { url: `${bluebox.url}/console`, note: null, start: `pnpm bluebox call live --id ${to.approve!.sid} --auto-ui` } })
+    expect(to).toMatchObject({ phone: maya.phone, contactId: maya.id, name: maya.name, connected: true, practice: false, provider: 'bluebox', from: null, approve: { url: `${bluebox.url}/console`, note: null, unlisted: false, start: `pnpm bluebox call live --id ${to.approve!.sid} --auto-ui` } })
     expect(bluebox.asked).toEqual([{ action: 'prepareCall', payload: { destination: maya.phone, mode: 'MacContinuity', voiceId: 'am_puck' } }])
     const { sid } = to.approve!
     await lookAfterBluebox()
@@ -250,17 +251,40 @@ describe('calling through Bluebox', () => {
     await dial({ phone: maya.phone, contactId: maya.id, taskId: task.id })
     expect(bluebox.asked[0].payload.objective).toBe('Ask when the shop opens')
   })
-  it('marks a practice call as practice, also with a sample person', async () => {
+  it('keeps a practice call with a sample person, marked as practice', async () => {
     await connect()
-    const sample = person({ sample: true }), to = await dial({ phone: sample.phone, contactId: sample.id }), { sid } = to.approve!
-    expect(to).toMatchObject({ practice: true, provider: 'bluebox' })
+    const maya = sample(), to = await dial({ phone: maya.phone, contactId: maya.id }), { sid } = to.approve!
+    expect(to).toMatchObject({ practice: true, provider: 'bluebox', approve: { unlisted: false } })
     bluebox.person.approve(sid)
     bluebox.person.turn(sid, 'TurnCaller', 'Hello?')
     bluebox.person.end(sid)
     await lookAfterBluebox()
+    await eventsSettled()
     expect(db.select().from(messages).get()).toMatchObject({ provider: 'practice', simulated: true })
+    expect(saved(sid)!.transcript).toContain('Them: Hello?')
+    expect(events.filter(e => e.type === 'call.completed').map(e => e.contactId)).toEqual([maya.id])
     await req('PATCH', '/phone/bluebox', { mode: 'Carrier' })
-    expect(await dial({ phone: sample.phone, contactId: sample.id })).toMatchObject({ code: 'sample' })
+    expect(await dial({ phone: maya.phone, contactId: maya.id })).toMatchObject({ code: 'sample' })
+  })
+  it('keeps nothing of a practice call with somebody real, so no automation and no list takes it for a call', async () => {
+    await connect()
+    const maya = person(), task = createTask({ title: 'Call', type: 'call', contactId: maya.id, dueAt: null }).id
+    await eventsSettled(); events.length = 0
+    for (const to of [{ phone: maya.phone, contactId: maya.id, taskId: task }, { phone: number() }]) {
+      const { sid, unlisted } = (await dial(to)).approve!
+      expect(unlisted).toBe(true)
+      bluebox.person.approve(sid)
+      bluebox.person.turn(sid, 'TurnCaller', 'Thursday at two is good.')
+      await lookAfterBluebox()
+      expect(await follow(sid)).toMatchObject({ state: 'live', call: null })
+      bluebox.person.end(sid)
+      await lookAfterBluebox()
+      expect((await follow(sid)).state).toBe('gone')
+    }
+    await eventsSettled()
+    expect([db.select().from(calls).all(), db.select().from(messages).all(), events]).toEqual([[], [], []])
+    expect(db.select().from(contacts).all().map(c => c.id)).toEqual([maya.id])
+    expect(listCalls().find(r => r.taskId === task)!.call).toBeUndefined()
   })
   it('is taken back without a trace, from here or in Bluebox', async () => {
     await connect()
@@ -315,7 +339,7 @@ describe('calling through Bluebox', () => {
   })
   it('counts for the list of calls once it was really made', async () => {
     await connect()
-    const maya = person(), task = createTask({ title: 'Call', type: 'call', contactId: maya.id, dueAt: null }).id, row = () => listCalls().find(r => r.taskId === task)!
+    const maya = sample(), task = createTask({ title: 'Call', type: 'call', contactId: maya.id, dueAt: null }).id, row = () => listCalls().find(r => r.taskId === task)!
     const { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
     await lookAfterBluebox()
     expect(row().call).toBeUndefined()
@@ -325,14 +349,14 @@ describe('calling through Bluebox', () => {
   })
   it('says how it ended when nobody spoke, when it failed, and when nobody can know', async () => {
     await connect()
-    const ends = async (how: (sid: string) => void) => { const { sid } = (await dial({ phone: person().phone })).approve!; bluebox.person.approve(sid); how(sid); await lookAfterBluebox(); return saved(sid)!.status }
+    const ends = async (how: (sid: string) => void) => { const { sid } = (await dial({ phone: sample().phone })).approve!; bluebox.person.approve(sid); how(sid); await lookAfterBluebox(); return saved(sid)!.status }
     expect(await ends(sid => { bluebox.person.turn(sid, 'TurnAgent', 'Hello?'); bluebox.person.end(sid) })).toBe('no_answer')
     expect(await ends(sid => bluebox.person.end(sid, 'CallFailed'))).toBe('failed')
     expect(await ends(sid => bluebox.person.end(sid, 'CallEnded'))).toBe('completed')
   })
   it('writes a call down that ended while the CRM or Bluebox was closed', async () => {
     await connect()
-    const { sid } = (await dial({ phone: person().phone })).approve!, port = Number(new URL(bluebox.url).port)
+    const { sid } = (await dial({ phone: sample().phone })).approve!, port = Number(new URL(bluebox.url).port)
     bluebox.person.approve(sid)
     await lookAfterBluebox()
     const { calls: there, transcripts } = bluebox
@@ -348,7 +372,7 @@ describe('calling through Bluebox', () => {
   })
   it('does not bring somebody back who was deleted during the call', async () => {
     await connect()
-    const maya = person(), { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
+    const maya = sample(), { sid } = (await dial({ phone: maya.phone, contactId: maya.id })).approve!
     bluebox.person.approve(sid)
     await lookAfterBluebox()
     deleteContacts([maya.id])
@@ -367,7 +391,7 @@ describe('calling through Bluebox', () => {
   it('is looked after by the computer it runs on, also when another one does the work', async () => {
     await connect()
     duty.mine = () => false
-    const { sid } = (await dial({ phone: person().phone })).approve!
+    const { sid } = (await dial({ phone: sample().phone })).approve!
     bluebox.person.approve(sid); bluebox.person.end(sid)
     await lookAfterBluebox()
     expect(saved(sid)).toMatchObject({ status: 'completed' })
@@ -382,7 +406,7 @@ describe('calling through Bluebox', () => {
   })
   it('ends what was going on when it is disconnected', async () => {
     await connect()
-    const { sid } = (await dial({ phone: person().phone })).approve!
+    const { sid } = (await dial({ phone: sample().phone })).approve!
     bluebox.person.approve(sid)
     await lookAfterBluebox()
     await req('POST', '/phone/bluebox/disconnect')
@@ -410,7 +434,7 @@ describe('Twilio next to it', () => {
   it('does not touch the calls in Bluebox when it looks for new ones', async () => {
     await withTwilio()
     await connect()
-    const { sid } = (await dial({ phone: person().phone })).approve!
+    const { sid } = (await dial({ phone: sample().phone })).approve!
     bluebox.person.approve(sid)
     await lookAfterBluebox()
     twilio.call(number(), LINE, 35)
