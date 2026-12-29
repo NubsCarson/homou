@@ -657,6 +657,24 @@ describe('the move, with real programs', () => {
     expect((await w.ask('GET', '/host', undefined, id)).body).toMatchObject({ phase: 'here', problem: null })
   }, 300_000)
 
+  it('leaves Bluebox at home with the workspace it belongs to, and gives it to no other one', async () => {
+    w = await makeWorld(path.join(dir, 'bluebox'), { people: 20 })
+    await w.start(); await w.lock()
+    const harbor = await w.another('Harbor', { people: 1 }), quiet = await w.another('Quiet', { people: 1 }), url = 'http://127.0.0.1:1', file = (id: string) => path.join(w.data, id && `workspaces/${id}`, 'crm.db')
+    const waits = (sid: string, phone: string, text: string) => ({ [sid]: { phone, contactId: null, practice: false, by: null, at: Date.now(), turns: [{ speaker: 'TurnAgent', text, timestamp: '2026-06-10T17:00:00Z' }] } })
+    const own: Record<string, Record<string, unknown>> = {
+      '': { bluebox: { url, mode: 'Carrier', voice: 'first-voice' }, bluebox_calls: waits('call-first', '+14155550123', 'Words of the first one') },
+      [harbor]: { bluebox: { url, mode: 'Rehearsal', voice: 'harbor-voice' }, bluebox_calls: waits('call-harbor', '+14155550124', 'Words of Harbor') },
+      [quiet]: {},
+    }
+    const has = (id: string) => { const db = plain(file(id)); try { return Object.fromEntries((db.prepare(`select key, value from settings where key glob 'bluebox*'`).all() as { key: string; value: string }[]).map(r => [r.key, JSON.parse(r.value)])) } finally { db.close() } }
+    for (const [id, rows] of Object.entries(own)) { const db = new Database(file(id)); for (const [key, value] of Object.entries(rows)) db.prepare('insert or replace into settings (key, value, secret, updated_at) values (?, ?, 0, 1)').run(key, JSON.stringify(value)); db.close() }
+    await w.begin(); await w.until('away')
+    const born = (await (await w.visitor(true))('POST', '/api/workspaces', { name: 'Born online' })).body.id as string
+    await w.ask('POST', '/host/back', {}); await w.until('here')
+    for (const [id, rows] of Object.entries({ ...own, [born]: {} })) expect(has(id), id).toEqual(rows)
+  }, 180_000)
+
   it('is called off for all of them, and given up for all of them when only the key still works', async () => {
     w = await makeWorld(path.join(dir, 'off'), { people: 20, texts: 3, from: 90_000, big: 1_000_000 })
     await w.start(); await w.lock()

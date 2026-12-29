@@ -232,6 +232,11 @@ const weigh = (rows: number, bytes: number) => rows * 300 + bytes
 const weightOf = (a: About) => weigh(Object.values(a.tables).reduce((sum, n) => sum + n, 0), a.bytes)
 /** The database as it is on the disk, without what the CRM leaves out of every question. */
 const plain = (file = DB_FILE) => new Database(file, { readonly: true })
+function staysHere(file: string) {
+  if (!fs.existsSync(file)) return []
+  const db = plain(file)
+  try { return db.prepare(`select key, value, secret, updated_at from settings where ${STAYS_HERE}`).all() } finally { db.close() }
+}
 const nth = (id: string) => (rest().length ? ` (${all().indexOf(id) + 1} of ${all().length})` : '')
 
 async function copy() {
@@ -385,7 +390,7 @@ async function fetchAll(ws: string, id: string, since: number, file = placeOf(ws
       // Only online it had that address, and whoever signed in did so there.
       if (home().before) db!.prepare(`update settings set value = ? where key = 'team_address'`).run(JSON.stringify(home().before + baseOf(ws))); else db!.exec(`delete from settings where key = 'team_address'`)
       for (const t of ['sessions', 'sign_in_steps']) db!.exec(`delete from ${t}`)
-      for (const own of sqlite.prepare(`select key, value, secret, updated_at from settings where ${STAYS_HERE}`).all()) db!.prepare('insert or replace into settings (key, value, secret, updated_at) values (@key, @value, @secret, @updated_at)').run(own)
+      for (const own of staysHere(at.db)) db!.prepare('insert or replace into settings (key, value, secret, updated_at) values (@key, @value, @secret, @updated_at)').run(own)
       db!.exec('drop table host_state')
       noteReturn(db!, packOf(ws).by ?? null)
     })()
