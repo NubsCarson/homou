@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { isBuiltin } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -135,11 +136,13 @@ it('says in plain words that the free plan is used up for today', () => {
   expect(place).toHaveProperty('usedUpAt', expect.any(Number))
 })
 
-it('puts the count of the free day at Cloudflare into the finished program', async () => {
-  const at: string = path.join(ROOT, 'scripts/build-cloudflare.mjs'), { make } = await import(pathToFileURL(at).href)
-  const { inputs, outputs } = (await make({ minify: false })).meta
-  expect(Object.keys(inputs).filter(f => /(host|cloudflare)\/usage\.ts$/.test(f))).toEqual(['host/cloudflare/usage.ts'])
-  expect(Object.values<{ imports: { path: string }[] }>(outputs).flatMap(o => o.imports.map(i => i.path)).filter(p => p.endsWith('fs/promises'))).toEqual([])
+it('puts the count of the free day at Cloudflare into the finished program, and asks for no package that is not in it', async () => {
+  const at: string = path.join(ROOT, 'scripts/build-cloudflare.mjs'), { make } = await import(pathToFileURL(at).href), { meta, modules } = await make({ minify: false })
+  const asked = [...(modules as { name: string; code: string }[]).find(m => m.name === 'program.js')!.code.matchAll(/^import \* as m\d+ from "([^"]+)"/gm)].map(m => m[1])
+  expect(asked.length).toBeGreaterThan(5)
+  expect(asked.filter(name => !isBuiltin(name))).toEqual([])
+  expect(Object.keys(meta.inputs).filter(f => /(host|cloudflare)\/usage\.ts$/.test(f))).toEqual(['host/cloudflare/usage.ts'])
+  expect(Object.values<{ imports: { path: string }[] }>(meta.outputs).flatMap(o => o.imports.map(i => i.path)).filter(p => p.endsWith('fs/promises'))).toEqual([])
 })
 
 // They only ever run on Linux, with its kind of folders.
