@@ -9,7 +9,7 @@ import { duty } from '../lib/duty.ts'
 import { AppError, needs, notConnected, notFound } from '../lib/errors.ts'
 import { doneBefore, heldMessages } from '../lib/hold.ts'
 import { missingTags, render } from '../lib/merge.ts'
-import { asksInASentence, onlyAsksToStop, saysMinor } from '../lib/no-more.ts'
+import { asksInASentence, minorSaysStop, onlyAsksToStop, saysMinor } from '../lib/no-more.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { opensAt, zonesOf } from '../lib/their-time.ts'
 import { MAIN } from '../providers/google-auth.ts'
@@ -461,7 +461,7 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
   const { channel, provider, providerId } = input
   if (withDeleted(() => db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get())) return null
   // In a chat these are words like any other. Carriers only listen for them in texts.
-  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body), minor = inbound && !input.website && !input.history && !input.automatic && !input.bulk && saysMinor(input.body)
+  const inbound = input.direction !== 'out', again = doneBefore(input.createdAt ?? Date.now()), texted = channel === 'sms' && !input.website, stop = inbound && texted && saysNoTexts(input.body), minor = inbound && !input.website && !input.history && !input.automatic && !input.bulk && saysMinor(input.body), silence = minor && (stop || minorSaysStop(input.body))
   const other = inbound ? input.from : input.to ?? ''
   const address = channel === 'sms' ? { phone: other } : { email: other }
   let contact = input.contactId ? withDeleted(() => getContact(input.contactId!)) : anybody(address)
@@ -509,8 +509,9 @@ export function receiveMessage(input: ReceiveInput): MessageView | null {
     logActivity({ type: input.website ? 'website_message' : `${channel}_received`, title: input.website ? input.subject! : channel === 'sms' ? 'Text received' : `Email received: ${input.subject ?? ''}`, contactId, meta: { messageId: row.id, preview: input.website ? row.body.slice(0, 160) : preview(row) } })
     if (stop) sayNo(row)
     else if (texted && START.test(input.body) && dnd.sms) setDnd(contactId, { sms: false }, 'Replied START. Texts turned back on')
-    if (minor) { setDnd(contactId, { all: true }, 'May be a minor. Do not disturb turned on'); engine.stopFor(contactId, 'They may be a minor') }
-    notify(minor ? `${name} may be a minor` : `${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: minor ? `Automations have stopped for them and do not disturb is on. They wrote: ${preview(row)}` : preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })
+    if (silence) setDnd(contactId, { all: true }, 'May be a minor and asked to stop. Do not disturb turned on')
+    if (minor) engine.stopFor(contactId, 'They may be a minor')
+    notify(minor ? `${name} may be a minor` : `${name} ${input.website ? 'wrote on your website' : channel === 'sms' ? 'texted you' : 'emailed you'}`, { body: minor ? `Automations have stopped for them${silence ? ' and do not disturb is on' : ''}. They wrote: ${preview(row)}` : preview(row), link: `/conversations/${conversation.id}`, group: 'messages', who: name, ...forWhom(contactId, input.website ? null : box) })
     if (!input.bulk && !minor) emit('message.received', { contactId, messageId: row.id, data: { channel, body: row.body, subject: row.subject } })
     return getMessage(row.id)
   }))

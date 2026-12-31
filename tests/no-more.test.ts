@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { db, notifications } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
 import { eventsSettled, onEvent } from '../server/lib/bus.ts'
-import { saysMinor } from '../server/lib/no-more.ts'
+import { minorSaysStop, saysMinor } from '../server/lib/no-more.ts'
 import { setSetting } from '../server/lib/settings.ts'
 import { withoutQuote } from '../server/providers/mail-kind.ts'
 import { consentFor } from '../server/services/consent.ts'
@@ -106,19 +106,23 @@ describe('somebody who may be a minor', () => {
     read(saysMinor, ["Here is my kid's email for the signup", "This is my kid's email for the signup", "My child's phone number is on the form", "Can you send it to my kid's email?", 'The other email belongs to my kid', 'The phone is for my kid, which one do you recommend?', "I'm texting my kid, one sec", 'Thanks for calling my kid, he loved it', 'Looking for lessons for my 16 y/o daughter.', 'My 12-year-old son loves soccer, can we book a family tour?', 'My kid is in high school', "This is my child's email. Please sign her up for the camp", "This is my kid's phone, mine is broken. Send me the quote.", "You're texting my kid's phone, use 415 555 0123 for me."], false)
     read(saysMinor, ["I'm 10, 15 minutes away", "I'm 10, maybe 15 minutes away", "I'm 10, max 15 minutes away", "I'm 10, maybe 20 out", "I'm 10, 15 out", "I'm 10, or so minutes away", "I'm 10, I'll be right there", "I'm 10. Traffic is bad, maybe 15 minutes", "I'm 10 minutes away", "I'm 8 or 9 minutes away", "I'm 10.5 miles away", "I'm 15,000 over budget", "I'm under 18k for the budget", 'I am 12 weeks pregnant', 'I am 18', "I'm not 18 anymore", 'I am 25 years old and interested in a quote.', 'I have a 10-year-old car to trade in.', "I am a 10-year-old company's owner", 'We have 15 years in business'], false)
   })
-  it.each(['sms', 'email'] as const)('gets nothing more after saying so by %s, and you hear about it', async channel => {
+  it('is told apart from one who also wants it to stop', () => {
+    read(minorSaysStop, ["I'm 14 y/o please stop", 'You are texting a minor. Stop now or I call the police.', 'This number belongs to a minor. Remove it from your list.', 'This phone belongs to a child. Please take it off your list', "This is my child's phone, please remove the number", 'Stop texting my 14-year-old daughter', "I'm 15 I don't want this", "I'm 13, leave me alone", "I'm 12. Don't text me"], true)
+    read(minorSaysStop, ["I'm 16", "I'm 16 years old, can I stop by after school?", "Sounds good! I'm 15, is that ok?", "I'm 16 years old and want to join the gym", "I'm 15, my mom will call you", "This is my 15-year-old son's cell"], false)
+  })
+  it.each([['sms', false], ['email', false], ['sms', true], ['email', true]] as const)('ends automations after saying so by %s, and you hear about it. Asked to stop: %s', async (channel, stops) => {
     const { id } = createWorkflow({ name: 'Check in', graph: { triggers: [{ id: 't', type: 'manual', config: {} }], steps: [{ id: 'w', type: 'wait', config: { mode: 'duration', duration: { amount: 60, unit: 'minutes' } } }] } }), live = publish(id)
     const c = person(), other = person(), start = (contactId: string) => { const made = enrollAs(live, { contactId }, { type: 'manual' }); return 'run' in made ? made.run!.id : '' }
     const [theirs, others] = [start(c.id), start(other.id)], heard: (string | null | undefined)[] = []
     onEvent(e => { if (e.type === 'message.received') heard.push(e.contactId) })
-    if (channel === 'sms') text(c.phone!, "This is my 15-year-old son's cell"); else mail(c.email!, 'I am 15 years old, who is this?')
+    if (channel === 'sms') text(c.phone!, stops ? 'Stop texting my 15-year-old son' : "This is my 15-year-old son's cell"); else mail(c.email!, stops ? 'I am 15 years old, please stop' : 'I am 15 years old, who is this?')
     await eventsSettled()
-    expect(getContact(c.id).dnd.all).toBe(true)
+    expect(getContact(c.id).dnd).toEqual(stops ? { all: true } : {})
     expect(getRun(theirs)).toMatchObject({ status: 'removed', outcome: 'stopped', reason: 'They may be a minor' })
     expect(['active', 'waiting']).toContain(getRun(others)!.status)
     expect(heard).not.toContain(c.id)
-    for (const by of ['sms', 'email'] as const) await expect(sendMessage({ contactId: c.id, channel: by, body: 'Hi', subject: 'Hi' })).rejects.toMatchObject({ code: 'dnd' })
-    expect(db.select().from(notifications).where(eq(notifications.title, 'Maya Chen may be a minor')).all().at(-1)?.body).toContain('Automations have stopped')
+    if (stops) for (const by of ['sms', 'email'] as const) await expect(sendMessage({ contactId: c.id, channel: by, body: 'Hi', subject: 'Hi' })).rejects.toMatchObject({ code: 'dnd' })
+    expect(db.select().from(notifications).where(eq(notifications.title, 'Maya Chen may be a minor')).all().at(-1)?.body).toContain(`Automations have stopped for them${stops ? ' and do not disturb is on' : ''}. They wrote`)
     db.delete(notifications).run()
   })
 })

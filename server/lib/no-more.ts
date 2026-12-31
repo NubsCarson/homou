@@ -79,3 +79,8 @@ export function saysMinor(text: string) {
   const own = plain(text.slice(0, 5000).replace(/[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D]/gu, '')), all = parts(unsigned(own))
   return MINOR.test(own) || THEIR_PHONE.test(own) || (all.some(p => ONLY_MINOR.test(p)) && all.every(p => ONLY_MINOR.test(p) || TAKE_OFF.test(p) || asks(p, 'sms') || asks(p, 'email')))
 }
+const ENOUGH = /\b(?:stop|quit)\b(?! (?:by|in|at|over)\b)|\b(?:remove|delete) (?:it|this|the|my)\b|\btake (?:it|this|the|my)\b.{0,20} off\b|\b(?:don't|dont|do not) want (?:this|these|any)\b/i
+export function minorSaysStop(text: string) {
+  const own = unsigned(plain(text.slice(0, 5000)))
+  return ENOUGH.test(own) || asksInASentence(own, 'sms') || asksInASentence(own, 'email')
+}
