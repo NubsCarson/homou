@@ -1,5 +1,33 @@
 # What changed
 
+## Next
+
+**Conversations**
+- "Please stop", "wrong number, stop" and other clear ways to say it turn texts off like STOP does, and end emails too. "Remove my number" turns off texts only. When something else is said with it, such as "Stop! That sounds amazing", it is left for you to read. What stands below a reply is not taken for their own words, also when their email program speaks German, French, Spanish, Italian, Dutch or Portuguese.
+- When somebody writes that they are a minor, or that the phone belongs to one, automations end for them and you get a notice. When they also ask to stop, do not disturb goes on.
+
+**Email**
+- **Email without Google:** connect Proton, Fastmail, Zoho or any other mail server with your password, or Resend with a key. Both are under Settings, Connections, below Google. Replies, bounces, automations and the daily limits work the same as with a Google mailbox, and only people in your contacts come in until you say otherwise.
+
+**Ask AI**
+- Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
+- GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
+- Have an answer of Ask AI read aloud: the speaker below it.
+
+**Home**
+- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay. What you added to a made-up contact goes with it.
+
+## 1.5.0
+
+**AI and what your company knows**
+- **AI uses your Company knowledge everywhere:** AI research, AI write and AI decide in automations, suggested replies, emails, forms and websites. Before, mostly Ask AI and your agents did. Name a file in a prompt and AI finds it.
+- **Every note, link, file and repository has a tag.** Pick it in the { } menu of an AI step, and AI goes by exactly that. They are made by themselves, and all of them stand under Settings, Custom values. A new title does not break an automation.
+- Code is only looked at by Ask AI, your agents and AI research, or where you put its tag. A message to a person cannot hold such a tag, and an automation says so before you turn it on.
+- An AI step of an automation can go without all this: More options, "Give it your business knowledge".
+
+**Automations**
+- **Make the panel beside the steps wider:** drag its edge. It keeps its width, one for emails and one for everything else.
+
 ## 1.4.0
 
 **Websites**
@@ -34,9 +62,6 @@
 
 **Conversations**
 - **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
-
-**Email**
-- **Email without Google:** connect Proton, Fastmail, Zoho or any other mail server with your password, or Resend with a key. Both are under Settings, Connections, below Google. Replies, bounces, automations and the daily limits work the same as with a Google mailbox, and only people in your contacts come in until you say otherwise.
 
 ## 1.3.0
 

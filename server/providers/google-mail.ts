@@ -18,7 +18,7 @@ import { findWorkflow, getRun } from '../workflows/runs.ts'
 import { nextOpening } from '../workflows/time.ts'
 import { accountIds, call, currentAccount, GoogleError, inAccount, isConnected, MAIN, patchState, state, timing, urls } from './google-auth.ts'
 import { inbox, inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
-import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
+import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, withoutQuote, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
 
 const DAY = 86_400_000
 const HISTORY_DAYS = 90
@@ -57,13 +57,6 @@ async function bytesOf(mailId: string, part: Part) {
   return Buffer.from(data, 'base64url')
 }
 const textOf = async (mailId: string, part: Part) => decodeText(await bytesOf(mailId, part), /charset="?([^";]+)/i.exec(header(part, 'Content-Type') ?? '')?.[1])
-
-/** Drops the copy of earlier emails that mail apps put under a reply. */
-export function withoutQuote(text: string) {
-  const at = text.search(/^(On .{5,200}?\s?wrote:|-{2,}\s?Original Message\s?-{2,}|_{20,}\r?\nFrom:|From: [^\n]+\nSent: [^\n]+)\s*$/ms)
-  const kept = at > 0 ? text.slice(0, at).trim() : ''
-  return kept || text.trim()
-}
 
 export const isFile = (p: Part) => !!p.filename || !p.mimeType.startsWith('text/')
 async function readText(mail: Mail) {
