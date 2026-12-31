@@ -161,11 +161,13 @@ Email without Google: Proton, Fastmail, Zoho and every mail server that knows SM
 - **Proton Mail:** install Proton Mail Bridge on the same computer and sign in there. Bridge comes with the paid plans. It shows a password of its own for your mailbox, and that one goes into Homou.
 - **Fastmail:** make an app password in the settings, under Privacy & Security.
 - **Zoho Mail:** switch IMAP on in the settings of Zoho Mail first. With your own domain its servers can have other names. Zoho shows them, and you change them under **More options**.
-- **Another mail server:** type the two servers. Your provider calls them SMTP and IMAP. Without the second one it only sends.
+- **Another mail server:** type the SMTP server and the IMAP server with their ports, as the help pages of your provider name them. Ports 465 and 993 use SSL/TLS, any other one STARTTLS, and you can change that under **More options**. Without an IMAP server it only sends.
+
+To change the password or a server later, open the mailbox and choose **Change the login**.
 
 New mail is looked for every two minutes, and right before a follow-up of an automation goes out. What came in before you connected it stays where it is, and nothing is marked, moved or deleted there. What you send from another mail app does not show up in Homou.
 
-Your password stays on this computer, locked up, and is only ever sent to the server it was saved for, over an encrypted line. These mailboxes work while your CRM runs on your own computer. Microsoft takes no passwords any more, so Outlook does not work this way.
+Your password stays on this computer, locked up, and is only ever sent to the server it was saved for, over an encrypted line. These mailboxes do not work while your CRM runs at Cloudflare, which opens no connection to a mail server. Microsoft takes no passwords any more, so Outlook does not work this way.
 
 ## Resend
 

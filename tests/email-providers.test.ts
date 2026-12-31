@@ -138,7 +138,8 @@ describe('any mail server', () => {
     expect((await req('GET', '/setup')).body.connected).toMatchObject({ smtp: true, resend: false, google: false })
     expect((await req('GET', '/connections')).body.google).toMatchObject({ connected: true, email: server.user, calendar: false })
     expect(needsForAi()).toContain('- a mailbox: connected')
-    expect(needsForAi()).not.toContain('- Google')
+    expect(needsForAi()).not.toContain('- Google:')
+    expect(needsForAi()).toContain('- Google Calendar: not connected')
   })
   it('sends one, and the reply stands in the same conversation', async () => {
     const maya = person('maya@client.test'), out = await write(maya.id, id, { cc: 'kim@client.test', bcc: 'hidden@client.test' })

@@ -22,7 +22,7 @@ import { api } from '@/lib/api'
 import { ago, plural } from '@/lib/format'
 import { putBack, queryClient as qc, useAccount, useMailboxes } from '@/lib/queries'
 import { cn } from '@/lib/utils'
-import { LIST, patchMailbox } from './data'
+import { isLookedInto, LIST, patchMailbox } from './data'
 import { ResendReplies, UpdateLogin } from './mail-login'
 import { Amount, Block, Chip, Field, tagsOf, Toggle, Words } from './mailbox-parts'
 import { DOT, offText, stateOf } from './mailbox-state'
@@ -104,7 +104,8 @@ function Editor({ mailbox: m, onClose }: { mailbox: MailboxView; onClose: () => 
         </Block>
       </div>
       <footer className="mt-auto flex items-center gap-2 border-t px-5 py-3">
-        <p className="mr-auto text-[13px] text-muted-foreground">{m.lastSyncAt ? `New mail checked ${ago(m.lastSyncAt)}` : 'Not checked yet'}</p>
+        <p className="mr-auto text-[13px] text-muted-foreground">{isLookedInto(m) && (m.lastSyncAt ? `New mail checked ${ago(m.lastSyncAt)}` : 'Not checked yet')}</p>
+        {m.provider !== 'google' && m.fix !== 'credentials' && <UpdateLogin id={m.id} label="Change the login" />}
         <Disconnect account={m} onDone={onClose} />
       </footer>
     </>
