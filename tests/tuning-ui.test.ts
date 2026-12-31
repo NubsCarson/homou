@@ -47,7 +47,7 @@ it('asks as before until something is chosen, then goes along with every questio
   await click(level('Highest')!)
   await click(document.querySelector<HTMLElement>('[role=switch]')!)
   expect(kept).toEqual({ ai_chat_effort: 'xhigh', ai_chat_rush: true })
-  expect(document.querySelector('[role=img][aria-label="Highest thinking, Faster answers"]')).toBeTruthy()
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.querySelector('[role=img][aria-label="Highest thinking, Faster answers"]')).toBeTruthy() })
   ask(null, { text: 'Hi', model: 'smart' })
   expect(asked[1]).toMatchObject({ effort: 'xhigh', rush: true })
 })
