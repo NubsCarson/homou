@@ -1,5 +1,10 @@
 # What changed
 
+## Next
+
+**Hosting**
+- At Vercel, your CRM stays open when Supabase does not answer for a while. Before, it could say that it cannot start although it was running.
+
 ## 1.6.0
 
 **Conversations**

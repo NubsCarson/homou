@@ -99,3 +99,20 @@ it('gives Try it the long way in at Vercel, like everything AI writes', async ()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 })
+
+it('goes on with the machine it knows at Vercel while Supabase does not answer', async () => {
+  vi.resetModules()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.stubEnv('HOMOU_DOOR', 'secret')
+  let code = ''
+  vi.stubGlobal('fetch', async () => (code ? Response.json({ code }, { status: 500 }) : Response.json({ url: 'https://machine.example.com' })))
+  try {
+    const { default: door } = await import('../host/vercel/door/middleware.js' as string) as { default: (request: Request) => Promise<Response> }
+    const to = async () => { const res = await door(new Request('https://crm.example.com/api/me')); await sleep(0); vi.setSystemTime(Date.now() + 16_000); return res.headers.get('x-middleware-rewrite') ?? res.status }
+    expect(await to()).toBe('https://machine.example.com/api/me')
+    code = 'supabase'
+    expect([await to(), await to()]).toEqual(['https://machine.example.com/api/me', 'https://machine.example.com/api/me'])
+    code = 'door'
+    expect(await to()).toBe(503)
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs() }
+})

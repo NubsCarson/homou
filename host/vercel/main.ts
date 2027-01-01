@@ -86,7 +86,7 @@ async function run() {
   const { online } = await import('../../server/host/online.ts')
   const reach: Reach = (id, request) => { const { host, pathname } = new URL(request.url); request.headers.set('x-homou-host', host); return fetch(new Request(`${env.HOMOU_LINE}/${id || 'first'}${pathname}`, request)) }
   opening = online({
-    restart, reach, prepare: async id => (await import('../../server/services/sync.ts')).makeRoom(id),
+    restart, reach, storeTrouble: () => trouble.now, prepare: async id => (await import('../../server/services/sync.ts')).makeRoom(id),
   })
   crm = await opening
   // What the start itself changed, such as an update of the data, is up before anybody sees it.
