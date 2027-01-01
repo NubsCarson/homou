@@ -17,7 +17,7 @@ import { hostOf } from '../host/index.ts'
 import { usage } from '../host/usage.ts'
 import { teamAddress } from '../lib/address.ts'
 import { isConnected, modelAt, modeOf, refreshCompany, spentBy, stateOf, stillOn } from '../ai/companies.ts'
-import { db, forgotten, knowledge } from '../db/index.ts'
+import { db, forgotten, knowledge, mailboxes } from '../db/index.ts'
 import { changed } from '../lib/bus.ts'
 import { AppError, needs, notConnected } from '../lib/errors.ts'
 import { WORKSPACE } from '../lib/paths.ts'
@@ -223,7 +223,7 @@ const testEmail = (toAddress: string | null, says: string): MessageView => ({
   id: randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject: 'Test from your CRM', body: `This is the test you just started in your CRM. ${says}`, html: null, fromAddress: null, toAddress, cc: null, bcc: null,
   provider: 'gmail', providerId: null, threadId: null, rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: null, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
 })
-const ourBoxes = (provider: 'resend' | 'smtp') => { const theirs = teammates(); return listMailboxes().filter(m => m.provider === provider && !theirs.has(m.id)) }
+const ourBoxes = (provider: 'resend' | 'smtp') => { const theirs = teammates(); return db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.provider, provider)).limit(1).get() ? listMailboxes().filter(m => m.provider === provider && !theirs.has(m.id)) : [] }
 const mailFix = ({ id, fix, problem }: MailboxView): Fix => (typeof fix === 'object' && fix ? fix : { label: fix ? 'Update the login' : problem === ONLY_AT_HOME ? 'See what to do' : 'Check the connection', ...(problem !== ONLY_AT_HOME && { mailbox: id }) })
 function mailServer(provider: 'resend' | 'smtp', account?: string): Check[] {
   const all = ourBoxes(provider), box = all.find(m => m.id === account) ?? all[0], to = getAccount().ownerEmail || box?.email

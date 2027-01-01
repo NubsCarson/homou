@@ -8,7 +8,7 @@ import type { ImapConfig, SmtpConfig } from '../../shared/campaigns.ts'
 
 export const SMTP_SUPPORTED = true
 
-export type ImapCursor = { lastUid?: number; readAt?: number; again: number[] }
+export type ImapCursor = { lastUid?: number; byDate?: boolean; readAt?: number; again: number[] }
 export type ImapFetched = { uid: number; id: string; date: number; flags: string[]; raw: Buffer }
 export type SmtpSendInput = { from: string; to: string[]; raw: Buffer }
 
@@ -157,11 +157,11 @@ export const verifyImap = (cfg: ImapConfig, pass: string) => withImap(cfg, pass,
 
 export type ImapFetch = (only?: 'start') => Promise<ImapFetched | undefined>
 export const pollImap = (cfg: ImapConfig, pass: string, cursorIn: (uidValidity: number) => ImapCursor, each: (uid: number, fetch: ImapFetch) => Promise<void>): Promise<number | undefined> => withImap(cfg, pass, async (client, { uidValidity, uidNext }) => {
-  const { lastUid: since, readAt = Date.now(), again } = cursorIn(uidValidity)
-  const { lines } = await client.command(since ? `UID SEARCH UID ${since + 1}:*` : `UID SEARCH SINCE ${imapDate(readAt - WEEK)} SENTSINCE ${imapDate(readAt - 2 * WEEK)}`)
+  const { lastUid: since, readAt = Date.now(), again, ...cursor } = cursorIn(uidValidity), byDate = cursor.byDate || !since
+  const { lines } = await client.command(['UID SEARCH', since && `UID ${since + 1}:*`, byDate && `SINCE ${imapDate(readAt - WEEK)} SENTSINCE ${imapDate(readAt - 2 * WEEK)}`].filter(Boolean).join(' '))
   const found = lines.flatMap(l => /^\* SEARCH\b(.*)/i.exec(l)?.[1].trim().split(/\s+/).map(Number) ?? []).filter(uid => uid > (since ?? 0)).sort((a, b) => a - b)
   for (const uid of new Set([...found, ...again])) {
     await each(uid, async only => emailsIn(await client.command(`UID FETCH ${uid} (UID INTERNALDATE FLAGS BODY.PEEK[]${only ? `<0.${START}>` : ''})`))[0])
   }
-  return since ? undefined : Math.max(uidNext - 1, found.at(-1) ?? 0)
+  return byDate ? Math.max(uidNext - 1, found.at(-1) ?? 0) : undefined
 })

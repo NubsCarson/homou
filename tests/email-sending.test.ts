@@ -17,7 +17,7 @@ import { resendUrls } from '../server/providers/resend.ts'
 import { leaving } from '../server/providers/smtp-imap-transport.ts'
 import { readMailbox } from '../server/providers/smtp-imap.ts'
 import { confirmByEmail } from '../server/services/booking.ts'
-import { bookAppointment, createCalendar } from '../server/services/calendars.ts'
+import { bookAppointment, createCalendar, updateAppointment } from '../server/services/calendars.ts'
 import { createContact } from '../server/services/contacts.ts'
 import { listMessages } from '../server/services/conversations.ts'
 import { saveFile } from '../server/services/files.ts'
@@ -278,6 +278,22 @@ describe('an automation with a mail server', () => {
     await server.start(ports)
     await sendWaitingElsewhere()
     expect(server.sent.map(m => m.to)).toEqual([[p.email]])
+  })
+  it('holds a reminder back that waited until its appointment began or was cancelled', async () => {
+    const tag = resolveTag('has a visit').id, { ports } = server, calendar = createCalendar({ name: 'Visits' }), w = createWorkflow({ name: 'Reminder', graph: { triggers: [{ id: 't1', type: 'tag_added', config: { tagIds: [tag] } }], steps: [mail] } })
+    publish(w.id)
+    const visits = [HOUR, 3 * DAY, 4 * DAY].map(ahead => { const p = person(); return { p, a: bookAppointment({ calendarId: calendar.id, contactId: p.id, startAt: Date.now() + DAY + ahead }) } })
+    pass(DAY)
+    await server.stop()
+    for (const { p } of visits) addTag(p.id, tag)
+    await tick()
+    for (const { p, a } of visits) db.update(workflowRuns).set({ appointmentId: a.id, vars: { appointmentId: a.id } }).where(eq(workflowRuns.contactId, p.id)).run()
+    updateAppointment(visits[1].a.id, { status: 'cancelled' })
+    pass(2 * HOUR)
+    await server.start(ports)
+    await sendWaitingElsewhere()
+    expect(server.sent.map(m => m.to)).toEqual([[visits[2].p.email]])
+    expect(visits.slice(0, 2).map(({ p }) => mailOf(p.id).find(m => m.status === 'failed')?.error)).toEqual([expect.stringContaining('began before'), expect.stringContaining('was cancelled before')])
   })
 })
 

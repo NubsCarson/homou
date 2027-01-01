@@ -309,9 +309,12 @@ describe('any mail server', () => {
       expect(notes()).toHaveLength(before + 1)
     })
     it('forgets where it was when the login changes while it reads', async () => {
+      server.inbox = []
       server.between = async () => { server.between = null; server.uidValidity++; expect((await req('PATCH', `/mailboxes/${id}/credentials`, { imap: { ...imap(), host: 'localhost' }, smtpPass: server.password })).status).toBe(200) }
       good('In between')
       await read()
+      await read()
+      expect(has('In between')).toBe(true)
       expect(mailboxState(id)).toMatchObject({ uidValidity: server.uidValidity, lastUid: server.nextUid - 1, aside: {} })
       expect((await req('PATCH', `/mailboxes/${id}/credentials`, { imap: imap(), smtpPass: server.password })).status).toBe(200)
       await read()

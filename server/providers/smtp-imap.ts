@@ -87,7 +87,7 @@ const readsImap = (id: string) => { const box = mailboxRow(id); return box?.prov
 const MOST_TRIES = 7
 function countAnew(id: string, uidValidity: number) {
   const { uidValidity: before, asksFrom } = mailboxState(id)
-  if (before !== uidValidity) patchMailbox(id, { uidValidity, lastUid: 0, aside: {}, ...(asksFrom && { asksFrom: 0 }) })
+  if (before !== uidValidity) patchMailbox(id, { uidValidity, lastUid: 0, byDate: true, aside: {}, ...(asksFrom && { asksFrom: 0 }) })
 }
 const dueAgain = (id: string) => Object.entries(mailboxState(id).aside ?? {}).filter(([, { next }]) => Date.now() >= next).map(([uid]) => Number(uid))
 async function takeIn(id: string, uid: number, fetch: ImapFetch, sameLogin: () => boolean): Promise<'done' | 'given up'> {
@@ -112,7 +112,7 @@ async function read(id: string) {
       }
     })
     if (!sameLogin()) return
-    patchMailbox(id, { ...(upTo != null && { lastUid: upTo }), lastSyncAt: Date.now(), readAt: startedAt, refused: false })
+    patchMailbox(id, { ...(upTo != null && { lastUid: upTo }), byDate: undefined, lastSyncAt: Date.now(), readAt: startedAt, refused: false })
     if (left) throw Object.assign(new Error('An email is left'), { code: 'EEMAIL' })
     readAt.set(id, startedAt)
     endTrouble(id, 'in')

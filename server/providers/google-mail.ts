@@ -4,6 +4,7 @@ import type { ContactView, FileRow, Message } from '../../shared/types.ts'
 import { calls, contacts, conversationMarks, conversations, db, emailSends, mailboxes, messages, withDeleted } from '../db/index.ts'
 import { changed, runAs } from '../lib/bus.ts'
 import { notify } from '../services/activity.ts'
+import { DEAD, findAppointment } from '../services/calendars.ts'
 import { findByAddress, findContact, getContact } from '../services/contacts.ts'
 import { readBy, readerOf, unreadFor } from '../services/conversations.ts'
 import { noteEvent, noteSent } from '../services/email-log.ts'
@@ -14,10 +15,10 @@ import { asWriter, BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage,
 import { blockedAs } from '../services/never-email.ts'
 import { forgetLeftOut, isWarmupCode, isWelcome, learnCodes, leaveOut, saidPerson, staysOut, warmupTalk, wronglyHeld } from '../services/strangers.ts'
 import { bringBack } from '../services/trash.ts'
-import { findWorkflow, getRun } from '../workflows/runs.ts'
+import { findWorkflow, getRun, varsOf } from '../workflows/runs.ts'
 import { nextOpening } from '../workflows/time.ts'
 import { accountIds, call, currentAccount, GoogleError, inAccount, isConnected, MAIN, patchState, state, timing, urls } from './google-auth.ts'
-import { inMailbox } from './email-compose.ts'
+import { inMailbox, mailboxRow } from './email-compose.ts'
 import { goesLater, inbox, inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
 import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, withoutQuote, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
 
@@ -475,14 +476,19 @@ function tooLate(m: Message): string | null {
   if ((m.source === 'campaign' || w?.settings.stopOnResponse) && db.get<{ n: number }>(sql`select exists (select 1 from messages a where a.contact_id = ${m.contactId} and a.direction = 'in' and a.created_at > ${m.createdAt} and not exists (select 1 from email_events e where e.ref = 'message:' || a.id and e.type = 'auto_reply')) n`).n) return 'They replied before this could go out, so it was held back.'
   if (!m.workflowId) return null
   if (blockedAs(m.toAddress ?? '')) return 'They are on your never-email list now, so it was held back.'
-  return m.runId && (getRun(m.runId)?.status ?? 'removed') === 'removed' ? 'The automation was over for them before this could go out, so it was held back.' : null
+  const run = m.runId ? getRun(m.runId) : undefined
+  if (m.runId && (run?.status ?? 'removed') === 'removed') return 'The automation was over for them before this could go out, so it was held back.'
+  if (!run) return null
+  const { appointmentId, snapshot } = varsOf(run), visit = findAppointment(run.appointmentId ?? appointmentId)
+  if (visit && visit.startAt > m.createdAt && visit.startAt <= Date.now()) return 'The appointment began before this could go out, so it was held back.'
+  return appointmentId && !snapshot && run.trigger.type !== 'appointment_status' && (!visit || DEAD.includes(visit.status)) ? 'The appointment was cancelled before this could go out, so it was held back.' : null
 }
 const isHeld = () => and(eq(messages.channel, 'email'), eq(messages.status, 'failed'), or(...Object.values(WAITING).map(why => sql`instr(${messages.error}, ${why}) > 0`)))
 export const boxesThatWait = () => db.selectDistinct({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages).where(isHeld()).all().map(m => m.id)
 export async function sendWaiting(mailboxId = currentAccount()) {
-  const held = db.select().from(messages).where(and(isHeld(), inMailbox(mailboxId))).orderBy(asc(messages.createdAt)).all()
+  const held = db.select().from(messages).where(and(isHeld(), inMailbox(mailboxId))).orderBy(asc(messages.createdAt)).all(), provider = mailboxRow(mailboxId)?.provider ?? 'google', service = provider === 'google' ? 'gmail' : provider
   for (const m of held) {
-    const why = tooLate(m), w = m.workflowId ? findWorkflow(m.workflowId) : undefined
+    const why = m.rfcMessageId && m.provider !== service ? 'This may have gone out before its mailbox moved. Look whether it arrived before you send it again.' : tooLate(m), w = m.workflowId ? findWorkflow(m.workflowId) : undefined
     if (why) db.update(messages).set({ error: why }).where(eq(messages.id, m.id)).run()
     // It goes on waiting while its automation is paused or keeps to hours that are not now.
     else if (w && (w.status === 'paused' || nextOpening(Date.now(), w.settings.window) > Date.now())) continue

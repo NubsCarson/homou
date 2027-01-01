@@ -134,6 +134,22 @@ describe('a mailbox at a mail server', () => {
     })
   })
 
+  it('reads what came in just before its login changed, and knows its place in another folder', async () => {
+    await connect()
+    const maya = person()
+    arrive(maya.email!, 'Please stop')
+    expect((await req('PATCH', `/mailboxes/${id}/credentials`, { imap: { ...imap(), host: 'localhost' }, smtpPass: server.password })).status).toBe(200)
+    await read()
+    await read()
+    expect(bodies(maya.id)).toEqual(['Please stop'])
+    patchMailbox(id, { asksFrom: 48_213 })
+    server.folder = 'Sales'
+    expect((await req('PATCH', `/mailboxes/${id}/credentials`, { imap: { ...imap(), mailbox: 'Sales' }, smtpPass: server.password })).status).toBe(200)
+    expect(mailboxState(id)).toMatchObject({ lastUid: server.nextUid - 1, asksFrom: server.nextUid - 1 })
+    await read()
+    server.folder = 'INBOX'
+  })
+
   it('brings in quietly what strangers wrote before somebody said "Everybody", and nothing else', async () => {
     await connect()
     const known = person()

@@ -18,7 +18,7 @@ export const saveKeys = (id: string, keys: MailboxKeys) => setSecret(keysName(id
 
 type Said = { message: string; fix: MailboxView['fix']; passes?: boolean }
 export type Trouble = Said & { way: 'in' | 'out'; since: number }
-type MailboxState = { uidValidity?: number; lastUid?: number; aside?: Record<string, { tries: number; next: number }>; lastSyncAt?: number; readAt?: number; refused?: boolean; asksFrom?: number | null; answeredAt?: number; trouble?: Trouble | null }
+type MailboxState = { uidValidity?: number; lastUid?: number; byDate?: boolean; aside?: Record<string, { tries: number; next: number }>; lastSyncAt?: number; readAt?: number; refused?: boolean; asksFrom?: number | null; answeredAt?: number; trouble?: Trouble | null }
 export const mailboxState = (id: string): MailboxState => getSetting<MailboxState>(stateName(id)) ?? {}
 export const patchMailbox = (id: string, patch: MailboxState) => setQuietly(stateName(id), { ...mailboxState(id), ...patch })
 export function forgetMailbox(id: string) {

@@ -50,7 +50,9 @@ export function mailboxHealth(m: Mailbox): MailboxHealth {
   }
 }
 
-export async function checkMailServer(m: Mailbox): Promise<void> {
+export async function checkMailServer({ id }: Pick<Mailbox, 'id'>): Promise<void> {
+  const m = mailboxRow(id)
+  if (!m) return
   if (m.provider === 'google') return void await inAccount(m.id, checkGoogle)
   if (!isProviderConnected(m) || !duty.mine()) return
   const keys = keysOf(m.id)

@@ -303,7 +303,7 @@ export async function mailLink(id: string, address: string, by: Person): Promise
   const asked = { id, address, by: by.id }, at = addressedTo(URL.parse(address)?.pathname ?? '/').id
   if (at !== WORKSPACE && !(await others()).includes(at)) throw notFound('Workspace')
   const { to, subject, lines } = at === WORKSPACE ? mailOfLink(asked) : await ask<ReturnType<typeof mailOfLink>>(at, 'people/mail-of-link', asked)
-  const sent = await mailTo(to, subject, lines).catch(err => { throw new AppError((err as Error).message, { status: 502, code: 'not_sent' }) })
+  const sent = await mailTo(to, subject, lines).catch(err => { throw new AppError((err as Error).message.replace(/ This email goes out by itself.*$/, ''), { status: 502, code: 'not_sent' }) })
   if (sent.simulated) throw new AppError('Practice mode is on, so nothing was sent. Copy the link and send it yourself.', { code: 'not_sent' })
 }
 

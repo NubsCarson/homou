@@ -33,7 +33,11 @@ async function tryLogin({ email, provider }: Box, given: Login, old: MailboxProv
   const smtpPass = given.smtpPass || saved.smtpPass, another = saved.imapPass !== saved.smtpPass && !moved(old.imap, imap) && saved.imapPass, imapPass = given.imapPass || another || given.smtpPass || saved.imapPass || smtpPass
   if (!smtp || !smtpPass || !imapPass) throw new AppError('Type the server and the password')
   const inbox = await tryServers({ smtp, smtpPass, imap, imapPass }), sameInbox = !!old.imap && old.imap.mailbox === imap?.mailbox && !moved(old.imap, imap)
-  return { keys: { smtpPass, ...(imap && { imapPass }) }, config: { smtp, imap }, save: id => { if (inbox && !sameInbox) patchMailbox(id, { uidValidity: inbox.uidValidity, lastUid: Math.max(0, inbox.uidNext - 1), aside: {} }) } }
+  return { keys: { smtpPass, ...(imap && { imapPass }) }, config: { smtp, imap }, save: id => {
+    if (!inbox || sameInbox) return
+    const { readAt, asksFrom } = mailboxState(id), lastUid = Math.max(0, inbox.uidNext - 1)
+    patchMailbox(id, readAt && old.imap?.mailbox === imap?.mailbox ? { uidValidity: undefined } : { uidValidity: inbox.uidValidity, lastUid, aside: {}, ...(asksFrom != null && { asksFrom: lastUid }) })
+  } }
 }
 function saveLogin(id: string, { keys, save }: Tried): MailboxView {
   saveKeys(id, keys)
