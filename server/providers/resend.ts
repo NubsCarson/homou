@@ -9,7 +9,7 @@ import { AppError, notFound } from '../lib/errors.ts'
 import { otherKey } from '../lib/keys.ts'
 import type { Outgoing } from '../services/email-dress.ts'
 import { noteEvent } from '../services/email-log.ts'
-import { bounce, takeInEmail, whyBounced, type Taken } from '../services/mail-inbound.ts'
+import { bounce, takeInEmail, tellBounced, whyBounced, type Taken } from '../services/mail-inbound.ts'
 import { setDeliveryStatus } from '../services/messages.ts'
 import { mailboxRow, readyToSend, splitAddresses } from './email-compose.ts'
 import type { SendResult } from './index.ts'
@@ -109,8 +109,9 @@ async function received(box: Mailbox, id: string): Promise<MimePart> {
   try {
     const mail = await ask<{ raw?: { download_url?: string } | null }>(keysOf(box.id).apiKey ?? '', `/emails/receiving/${encodeURIComponent(id)}`), whole = mail.raw?.download_url
     const file = whole?.startsWith('https://') ? await fetch(whole, { signal: AbortSignal.timeout(TIMEOUT) }).catch(() => null) : null
+    if (whole && !file?.ok) throw new AppError('The email could not be read at Resend', { status: 502, code: 'resend' })
     endTrouble(box.id, 'in')
-    return file?.ok ? parseMime(Buffer.from(await file.arrayBuffer())) : fromFields(mail)
+    return file ? parseMime(Buffer.from(await file.arrayBuffer())) : fromFields(mail)
   } catch (err) {
     if (err instanceof ResendError && err.only) noteTrouble(box.id, 'in', { message: err.only === 'sends' ? ONLY_SENDS : 'Resend did not accept the API key any more, so replies cannot be read. Paste a new one.', fix: 'credentials' })
     if (err instanceof ResendError) throw new AppError('The email could not be read at Resend', { status: 502, code: 'resend' })
@@ -132,7 +133,8 @@ async function takeEvent(box: Mailbox, { type, created_at, data }: ResendEvent):
   else if (type === 'email.complained') noteEvent(sent.id, { type: 'unsubscribe', at, detail: 'Marked it as spam', ref: `complaint:resend:${id}` })
   else if (type === 'email.bounced' || type === 'email.suppressed') {
     const said = [data.bounce?.message, ...data.bounce?.diagnosticCode ?? []].join(' '), [, reason] = whyBounced(said) ?? [null, 'It could not be delivered.']
-    bounce(sent, { at, reason, hard: !/temporary|transient|undetermined/i.test(data.bounce?.type ?? ''), ref: `bounce:resend:${id}` })
+    if (data.to?.length && !data.to.some(a => plain(a) === plain(sent.toAddress ?? ''))) tellBounced(sent, reason, data.to.join(', '))
+    else bounce(sent, { at, reason, hard: !/temporary|transient|undetermined/i.test(data.bounce?.type ?? ''), ref: `bounce:resend:${id}` })
   } else return 'ignored'
   return 'noted'
 }

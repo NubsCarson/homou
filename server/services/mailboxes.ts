@@ -133,7 +133,7 @@ export function updateMailbox(id: string, { main, syncMail, newContactsFromMail,
   if (!google && newContactsFromMail !== undefined) {
     const { asksFrom } = mailboxState(id)
     patch.knownOnly = !newContactsFromMail
-    if (asksFrom != null) patchMailbox(id, { asksFrom: null, ...(newContactsFromMail && before.provider === 'smtp' && { lastUid: asksFrom }) })
+    if (asksFrom != null) patchMailbox(id, { asksFrom: null, ...(newContactsFromMail && before.provider === 'smtp' && { lastUid: asksFrom, answeredAt: Date.now() }) })
   }
   if (!google && syncMail !== undefined) patch.config = { ...before.config, syncMail }
   if (values.memberId !== undefined && values.memberId !== before.memberId) {
@@ -306,7 +306,7 @@ export function startMailboxes() {
   void every(3_600_000, 'mailbox health', async () => {
     for (const m of listMailboxes()) {
       if ((m.dns?.checkedAt ?? 0) < Date.now() - DAY) await lookUp(m.id)
-      if (m.provider !== 'google' && m.problem && m.fix !== 'credentials') await checkMailServer(m)
+      if (m.provider !== 'google' && m.problem && (m.fix !== 'credentials' || (m.provider === 'smtp' && mailboxState(m.id).trouble?.way === 'out' && !/did not accept the username/.test(m.problem)))) await checkMailServer(m)
     }
   }, { quiet: true })()
 }

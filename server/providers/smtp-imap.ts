@@ -80,15 +80,18 @@ const reading = new Map<string, Promise<void>>(), readAt = new Map<string, numbe
 const readsImap = (id: string) => { const box = mailboxRow(id); return box?.provider === 'smtp' && !!box.config?.imap }
 
 const MOST_TRIES = 7
-const asideOf = (id: string, uidValidity: number) => { const now = mailboxState(id); return now.uidValidity === uidValidity ? now.aside ?? {} : {} }
+function countAnew(id: string, uidValidity: number) {
+  const { uidValidity: before, asksFrom } = mailboxState(id)
+  if (before !== uidValidity) patchMailbox(id, { uidValidity, lastUid: 0, aside: {}, ...(asksFrom && { asksFrom: 0 }) })
+}
 const dueAgain = (id: string) => Object.entries(mailboxState(id).aside ?? {}).filter(([, { next }]) => Date.now() >= next).map(([uid]) => Number(uid))
-async function takeIn(id: string, uid: number, uidValidity: number, fetch: ImapFetch, sameLogin: () => boolean): Promise<'done' | 'given up'> {
-  const { [uid]: before, ...others } = asideOf(id, uidValidity), tries = (before?.tries ?? 0) + 1, done = () => patchMailbox(id, { aside: others })
+async function takeIn(id: string, uid: number, fetch: ImapFetch, sameLogin: () => boolean): Promise<'done' | 'given up'> {
+  const { [uid]: before, ...others } = mailboxState(id).aside ?? {}, tries = (before?.tries ?? 0) + 1, done = () => patchMailbox(id, { aside: others })
   if (tries > MOST_TRIES) { done(); return 'given up' }
-  patchMailbox(id, { uidValidity, ...(tries === 1 && { lastUid: uid }), aside: { ...others, [uid]: { tries, next: Date.now() + 60_000 * 2 ** (tries - 1) } } })
+  patchMailbox(id, { ...(tries === 1 && { lastUid: uid }), aside: { ...others, [uid]: { tries, next: Date.now() + 60_000 * 2 ** (tries - 1) } } })
   const start = before && await fetch('start'), whole = await fetch().catch(err => { if (kindOf(err) === 'offline' && (!start || tries < 3)) throw err; return undefined }), email = whole ?? start ?? await fetch('start')
   if (!sameLogin()) return 'done'
-  if (email && !email.flags.some(f => /^\\(Deleted|Draft)$/i.test(f))) takeInEmail(id, 'imap', { id: `${uidValidity}:${uid}`, at: Math.min(email.date, Date.now()), payload: parseMime(email.raw), rough: !whole })
+  if (email && !email.flags.some(f => /^\\(Deleted|Draft)$/i.test(f))) takeInEmail(id, 'imap', { id: email.id, at: Math.min(email.date, Date.now()), payload: parseMime(email.raw), rough: !whole })
   done()
   return 'done'
 }
@@ -96,21 +99,21 @@ async function read(id: string) {
   const { imap } = mailboxRow(id)!.config!, { imapPass = '' } = keysOf(id), startedAt = Date.now(), login = () => JSON.stringify([mailboxRow(id)?.config?.imap, keysOf(id).imapPass]), at = login(), sameLogin = () => login() === at
   let left = 0, givenUp = 0
   try {
-    const { uidValidity } = await pollImap(imap!, imapPass, { ...mailboxState(id), again: dueAgain(id) }, async (uid, box, fetch) => {
-      try { if (sameLogin() && await takeIn(id, uid, box, fetch, sameLogin) === 'given up') givenUp++ } catch (err) {
+    const upTo = await pollImap(imap!, imapPass, uidValidity => { if (sameLogin()) countAnew(id, uidValidity); return { ...mailboxState(id), again: dueAgain(id) } }, async (uid, fetch) => {
+      try { if (sameLogin() && await takeIn(id, uid, fetch, sameLogin) === 'given up') givenUp++ } catch (err) {
         if (['offline', 'busy'].includes(kindOf(err as MailError))) throw err
         console.error('[imap] could not read an email yet:', withoutPassword((err as Error).message, imapPass, imap!.user))
         left++
       }
     })
     if (!sameLogin()) return
-    patchMailbox(id, { uidValidity, lastSyncAt: Date.now(), aside: asideOf(id, uidValidity) })
+    patchMailbox(id, { ...(upTo != null && { lastUid: upTo }), lastSyncAt: Date.now(), readAt: startedAt, refused: false })
     if (left) throw Object.assign(new Error('An email is left'), { code: 'EEMAIL' })
     readAt.set(id, startedAt)
     endTrouble(id, 'in')
   } catch (err) {
     const kind = kindOf(err as MailError), message = say(kind, err as MailError, imap!, imapPass)
-    if (sameLogin()) noteTrouble(id, 'in', trouble(kind, message))
+    if (sameLogin()) { patchMailbox(id, { refused: kind === 'login' }); noteTrouble(id, 'in', trouble(kind, message)) }
     throw new AppError(message, { status: 502, code: 'imap' })
   } finally { if (givenUp) noteUnread(id, givenUp) }
 }
@@ -122,7 +125,7 @@ export async function readMailbox(id: string): Promise<void> {
 export async function refreshImapMailbox(id: string, maxAgeMs: number): Promise<void> {
   if (Date.now() - (readAt.get(id) ?? 0) > maxAgeMs) await readMailbox(id)
 }
-const loginRefused = (id: string) => { const { trouble: t } = mailboxState(id); return t?.way === 'in' && t.fix === 'credentials' }
+const loginRefused = (id: string) => { const { trouble: t, refused } = mailboxState(id); return !!refused && t?.fix === 'credentials' }
 const readable = () => (SMTP_SUPPORTED ? db.select({ id: mailboxes.id }).from(mailboxes).where(eq(mailboxes.provider, 'smtp')).all().map(m => m.id).filter(id => readsImap(id) && !loginRefused(id)) : [])
 export const imapReadSince = (at: number) => readable().every(id => (readAt.get(id) ?? 0) >= at || !!mailboxState(id).trouble)
 export const startImap = () => { void every(120_000, 'imap', () => Promise.allSettled(readable().map(readMailbox)), { quiet: true })() }

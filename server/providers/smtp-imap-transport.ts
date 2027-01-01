@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import net from 'node:net'
 import tls from 'node:tls'
@@ -6,13 +7,12 @@ import type { ImapConfig, SmtpConfig } from '../../shared/campaigns.ts'
 
 export const SMTP_SUPPORTED = true
 
-export type ImapCursor = { uidValidity?: number; lastUid?: number; again: number[] }
-export type ImapFetched = { uid: number; date: number; flags: string[]; raw: Buffer }
+export type ImapCursor = { lastUid?: number; readAt?: number; again: number[] }
+export type ImapFetched = { uid: number; id: string; date: number; flags: string[]; raw: Buffer }
 export type SmtpSendInput = { from: string; to: string[]; raw: Buffer }
 
 const CONNECT_TIMEOUT = 15_000
 const IDLE_TIMEOUT = 30_000
-const FIRST_LOOK = 50
 const START = 500_000
 const MOST_BYTES = 100 * 1024 * 1024
 const WEEK = 7 * 86_400_000
@@ -42,6 +42,8 @@ function quoted(value: string): string {
   return `"${value.replace(/[\\"]/g, '\\$&')}"`
 }
 
+export const folderName = (name: string) => name.replace(/&|[^\x20-\x7e]+/g, part => (part === '&' ? '&-' : `&${Buffer.from(part, 'utf16le').swap16().toString('base64').replace(/=+$/, '').replaceAll('/', ',')}-`))
+
 type Answer = { lines: string[]; literals: Buffer[] }
 type Waiting = Answer & { tag: string | null; literal: number; resolve: (answer: Answer) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }
 
@@ -68,7 +70,7 @@ class ImapClient {
       } else if (!here) throw failed('ETLS', 'The server does not offer STARTTLS')
     }
     await this.command(`LOGIN ${quoted(cfg.user)} ${quoted(pass)}`, 'EAUTH')
-    const said = (await this.command(`EXAMINE ${quoted(cfg.mailbox || 'INBOX')}`, 'EFOLDER')).lines.join('\n')
+    const said = (await this.command(`EXAMINE ${quoted(folderName(cfg.mailbox || 'INBOX'))}`, 'EFOLDER')).lines.join('\n')
     const number = (name: string) => Number(new RegExp(`\\[${name}\\s+(\\d+)\\]`, 'i').exec(said)?.[1] ?? 0)
     return { uidValidity: number('UIDVALIDITY'), uidNext: number('UIDNEXT') }
   }
@@ -95,7 +97,7 @@ class ImapClient {
     if (this.socket.destroyed) throw failed('ECONNRESET', 'The connection was closed')
     const tag = `A${++this.seq}`, answer = this.answer(tag)
     this.socket.write(`${tag} ${line}\r\n`)
-    return answer.catch(err => { throw err.refused ? failed(/\b(UNAVAILABLE|INUSE|LIMIT|too many|temporar|try again)/i.test(err.message) ? 'EBUSY' : refusedAs, err.message) : err })
+    return answer.catch(err => { throw err.refused ? failed(/\b(UNAVAILABLE|INUSE|LIMIT|too many|temporar|try again)/i.test(err.message) || (refusedAs !== 'EPROTOCOL' && /SERVERBUG|internal (server )?error/i.test(err.message)) ? 'EBUSY' : refusedAs, err.message) : err })
   }
 
   private read() {
@@ -134,7 +136,7 @@ function emailsIn({ lines, literals }: Answer): ImapFetched[] {
     if (!given && !/\bBODY\[\]\S* (NIL|"")/i.test(line)) return []
     const raw = given ? literals[next++] : Buffer.alloc(0), about = `${line} ${lines[i + 1]?.startsWith('* ') ? '' : lines[i + 1] ?? ''}`, uid = Number(/\bUID (\d+)/i.exec(about)?.[1] ?? 0)
     if (!uid || !/^\* \d+ FETCH\b/i.test(line)) return []
-    return [{ uid, raw, date: Date.parse(/\bINTERNALDATE "([^"]+)"/i.exec(about)?.[1] ?? '') || Date.now(), flags: /\bFLAGS \(([^)]*)\)/i.exec(about)?.[1].split(' ').filter(Boolean) ?? [] }]
+    return [{ uid, raw, id: createHash('sha256').update(raw.subarray(0, START)).digest('hex'), date: Date.parse(/\bINTERNALDATE "([^"]+)"/i.exec(about)?.[1] ?? '') || Date.now(), flags: /\bFLAGS \(([^)]*)\)/i.exec(about)?.[1].split(' ').filter(Boolean) ?? [] }]
   })
 }
 
@@ -145,12 +147,12 @@ async function withImap<T>(cfg: ImapConfig, pass: string, job: (client: ImapClie
 export const verifyImap = (cfg: ImapConfig, pass: string) => withImap(cfg, pass, async (_, box) => box)
 
 export type ImapFetch = (only?: 'start') => Promise<ImapFetched | undefined>
-export const pollImap = (cfg: ImapConfig, pass: string, cursor: ImapCursor, each: (uid: number, uidValidity: number, fetch: ImapFetch) => Promise<void>): Promise<{ uidValidity: number }> => withImap(cfg, pass, async (client, { uidValidity }) => {
-  const known = cursor.uidValidity === uidValidity, since = known ? cursor.lastUid : undefined
-  const { lines } = await client.command(since ? `UID SEARCH UID ${since + 1}:*` : `UID SEARCH SINCE ${imapDate(Date.now() - WEEK)}`)
+export const pollImap = (cfg: ImapConfig, pass: string, cursorIn: (uidValidity: number) => ImapCursor, each: (uid: number, fetch: ImapFetch) => Promise<void>): Promise<number | undefined> => withImap(cfg, pass, async (client, { uidValidity, uidNext }) => {
+  const { lastUid: since, readAt = Date.now(), again } = cursorIn(uidValidity)
+  const { lines } = await client.command(since ? `UID SEARCH UID ${since + 1}:*` : `UID SEARCH SINCE ${imapDate(readAt - WEEK)} SENTSINCE ${imapDate(readAt - 2 * WEEK)}`)
   const found = lines.flatMap(l => /^\* SEARCH\b(.*)/i.exec(l)?.[1].trim().split(/\s+/).map(Number) ?? []).filter(uid => uid > (since ?? 0)).sort((a, b) => a - b)
-  for (const uid of new Set([...(since ? found : found.slice(-FIRST_LOOK)), ...(known ? cursor.again : [])])) {
-    await each(uid, uidValidity, async only => emailsIn(await client.command(`UID FETCH ${uid} (UID INTERNALDATE FLAGS BODY.PEEK[]${only ? `<0.${START}>` : ''})`))[0])
+  for (const uid of new Set([...found, ...again])) {
+    await each(uid, async only => emailsIn(await client.command(`UID FETCH ${uid} (UID INTERNALDATE FLAGS BODY.PEEK[]${only ? `<0.${START}>` : ''})`))[0])
   }
-  return { uidValidity }
+  return since ? undefined : Math.max(uidNext - 1, found.at(-1) ?? 0)
 })

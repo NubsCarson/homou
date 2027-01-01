@@ -140,7 +140,7 @@ function handleUnsubscribe(mail: Mail) {
 }
 
 /** Who wrote it. A group address of the business passes on what people write to it under its own name. */
-function writerOf(payload: Part): Person | undefined {
+export function writerOf(payload: Part): Person | undefined {
   const [from] = people(payload, 'From')
   if (!from || !isOurDomain(domainOf(from.address)) || isMine(from.address) || header(payload, 'List-Id') == null) return from
   const real = [...people(payload, 'X-Original-From'), ...people(payload, 'X-Original-Sender'), ...people(payload, 'Reply-To')].find(p => !isOurDomain(domainOf(p.address)))
@@ -236,7 +236,7 @@ async function bringIn(id: string, how: How = {}): Promise<number | undefined> {
   // The same email can reach two of our mailboxes. It stays with the one that wrote to them.
   const twin = (all: Message[]) => {
     const found = rfcMessageId && all.find(m => m.rfcMessageId === rfcMessageId && m.direction === (sent ? 'out' : 'in') && (m.mailboxId ?? MAIN) !== currentAccount())
-    if (found && original && (original.mailboxId ?? MAIN) === currentAccount() && found.mailboxId !== original.mailboxId) db.update(messages).set({ mailboxId: original.mailboxId, providerId: refOf(id), threadId: mail.threadId }).where(eq(messages.id, found.id)).run()
+    if (found && original && (original.mailboxId ?? MAIN) === currentAccount() && found.mailboxId !== original.mailboxId) db.update(messages).set({ provider: 'gmail', mailboxId: original.mailboxId, providerId: refOf(id), threadId: mail.threadId }).where(eq(messages.id, found.id)).run()
     if (found && !sent && !quiet && !automatic) tellAlso(found, currentAccount())
     return !!found
   }

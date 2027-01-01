@@ -91,7 +91,8 @@ Signed-in sites are read in a window that is never shown (`desktop/pages.ts`). T
 Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has tried it with a real account yet.
 - **It gives every email another Message-ID** than the one it was sent with. So our own ID also stands in `References`, and a reply carries it back. The inbox check cannot find such an email, so it is not offered.
 - **The webhook `email.received` has no text in it.** The email is fetched with its ID, which needs a key with full access. A webhook hears of the whole account, so what went to another address is left alone.
-- An answer that is not a 200 makes them send the same event again. The ID of the email keeps it from coming in twice.
+- An answer that is not a 200 makes them send the same event again. The ID of the email keeps it from coming in twice. When the whole email cannot be fetched, the answer is a 502, so no file gets lost.
+- **`email.bounced` names in `to` whom it was about.** When that is only somebody in copy, the person it was written to got it: you hear of it, and nobody is blocked.
 - The same `Idempotency-Key` sends an email once, for 24 hours.
 - A wrong key is a 400, 401 or 403, depending on what was asked. Only the words say which it is.
 - A 429 is two things. `rate_limit_exceeded` is over in a second, so the same request is made again. The quota of a day or a month is used up, and then the mailbox rests.
@@ -99,12 +100,15 @@ Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has
 ## Mail servers
 - **Proton Mail Bridge** listens on this computer with a certificate it made itself. That one is taken here and nowhere else.
 - **A server elsewhere has to encrypt** before the password goes out, also when it says that it cannot.
-- Reading asks for the folder with `EXAMINE`, so nothing is marked as read over there. How far it got is the number of the last email (`UID`). When a server counts anew (`UIDVALIDITY`), the last week is read again, and the Message-ID keeps out what is here.
+- Reading asks for the folder with `EXAMINE`, so nothing is marked as read over there. How far it got is the number of the last email (`UID`). When a server counts anew (`UIDVALIDITY`), everything since a week before the last complete look is read again, and from there it goes on by the new numbers. What is here already is known by its Message-ID, or by a fingerprint of the email itself (`id` in `ImapFetched`), never by its number.
+- After such a move a server may say that every old email came in today. So emails whose own date is more than two weeks before the last look are left out that one time.
+- The name of a folder goes out in a spelling of its own (modified UTF-7): "Büro" is `B&APw-ro` and "&" is `&-`.
 - **One bad email must not hold up the others.** Each one is marked before it is asked for, so whatever happens to it, the next look goes on behind it. It is tried again after 1, 2, 4 and more minutes, seven times in all. When the whole of it does not come, only the first 500 KB are asked for: who wrote and a "stop" are in there, and files are left out. After about two hours the bell says that one could not be read.
 - A list writes its own lines below an email that is encoded as base64. Only what is above them is decoded, or a "stop" up there turns into nonsense.
 - Gmail reads the Bcc line of an email and takes it out. Other servers pass it on to everybody, so it is not written at all.
 - When the connection breaks right after the email was handed over, nobody knows whether it went out, and there is no Sent folder to look in. An automation does not send that one again, only a person does.
-- A login that was refused is not tried again by itself, because some providers lock the account.
+- A login that was refused is not tried again by itself, because some providers lock the account. Everything else is: a certificate that ran out, a folder that is not there, or a server with an error of its own (`SERVERBUG`), also when it says so to the login.
+- qmail tells of a bounce in one plain text, with the address as `<name@example.com>:` and a copy of the email below. So both are looked for in the text too.
 
 ## Twilio
 - **No public address needed.** Incoming texts can be listed even when no webhook is set. Calls connect from the browser outwards. What happens while the CRM is closed (ringing, voicemail) is a small script in the owner's own Twilio account.

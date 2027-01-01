@@ -36,6 +36,7 @@ export class FakeMailServer {
   sent: FakeEmail[] = []
   inbox: { uid: number; raw: string; flags: string; at: Date; claims?: number }[] = []
   between: (() => Promise<void>) | null = null
+  folder = 'INBOX'
   uidValidity = 700
   nextUid = 41
   heard: string[] = []
@@ -83,10 +84,11 @@ export class FakeMailServer {
       if (/^LOGIN/i.test(said)) { inside = said === `LOGIN "${this.user}" "${this.password.replace(/[\\"]/g, '\\$&')}"`; return inside ? done() : talk.say(`${tag} NO [AUTHENTICATIONFAILED] ${this.echo ? said : 'Invalid credentials'}\r\n`) }
       if (/^LOGOUT/i.test(said)) { talk.say('* BYE\r\n'); done(); return talk.end() }
       if (!inside) return talk.say(`${tag} BAD Log in first\r\n`)
-      if (/^EXAMINE "INBOX"/i.test(said)) { talk.say(`* ${this.inbox.length} EXISTS\r\n* OK [UIDVALIDITY ${this.uidValidity}] Valid\r\n* OK [UIDNEXT ${this.nextUid}] Next\r\n`); return done('[READ-ONLY]') }
+      if (said === `EXAMINE "${this.folder}"`) { talk.say(`* ${this.inbox.length} EXISTS\r\n* OK [UIDVALIDITY ${this.uidValidity}] Valid\r\n* OK [UIDNEXT ${this.nextUid}] Next\r\n`); return done('[READ-ONLY]') }
       if (/^EXAMINE/i.test(said)) return talk.say(`${tag} NO [NONEXISTENT] No such folder\r\n`)
       if (/^UID SEARCH/i.test(said)) {
-        const from = Number(/UID (\d+):\*/i.exec(said)?.[1] ?? 0), found = this.inbox.filter((m, i) => m.uid >= from || i === this.inbox.length - 1)
+        const from = Number(/UID (\d+):\*/i.exec(said)?.[1] ?? 0), day = (name: string) => Date.parse(new RegExp(`\\b${name} (\\S+)`).exec(said)?.[1] ?? '') || 0
+        const found = this.inbox.filter((m, i) => (m.uid >= from || i === this.inbox.length - 1) && m.at.getTime() >= day('SINCE') && (Date.parse(/^Date: (.*)$/m.exec(m.raw)?.[1] ?? '') || m.at.getTime()) >= day('SENTSINCE'))
         talk.say(`* SEARCH${found.map(m => ` ${m.uid}`).join('')}\r\n`)
         return done()
       }
