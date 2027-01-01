@@ -71,6 +71,10 @@ export const NEEDS = {
     without: 'You can still call through your own phone. With practice mode on you see how texts would go, and nothing is really sent.', ...card('phone'), action: 'Connect Twilio', first: 'Connect Twilio and get a phone number',
     soon: 'Twilio is connected. It only needs a phone number of yours now, and then this works.', next: { action: 'Get a number', to: '/settings/phone' },
   },
+  bluebox: {
+    name: 'Bluebox', why: 'Bluebox is a free app on this computer. Its AI voice makes the call, through your iPhone or a phone company of your own, and it writes down what was said.', takes: 'A few minutes, once Bluebox runs here',
+    without: 'Calls go out through Twilio, or through your own phone.', ...card('bluebox'), action: 'Connect Bluebox',
+  },
   us_texts: {
     name: 'your registration', why: 'US phone companies stop texts from businesses they do not know. Registering tells them who you are and what you send.', costs: '$19.50 once, then $1.50 a month for most', takes: 'About 10 minutes, then a few days until they say yes',
     without: 'Email, texts to other countries, and calls and texts to you work.', adds: 'Lets your texts through to US phones.', to: '/settings/phone/registration', action: 'Register',

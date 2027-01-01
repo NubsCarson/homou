@@ -82,6 +82,9 @@
 **Conversations**
 - **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
 
+**Calls**
+- **Calls through your iPhone with an AI voice, with [Bluebox](https://blueboxphone.com):** a free app on your Mac whose voice makes the call and says that it is an AI. Connect it under Settings, Connections, next to Twilio. It begins with practice. A real call only starts at your Mac, after your fingerprint or password. Afterwards it is in the call log and in the conversation, with what was said. It only works at your own computer. With Twilio, your calls go on through it until you choose real calls in Bluebox.
+
 ## 1.3.0
 
 **AI research**

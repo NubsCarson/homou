@@ -8,6 +8,7 @@ All of them were downloaded on 2026-12-24 from the company itself, without chang
 |---|---|
 | `a-leads.svg` | The mark in the header of a-leads.co |
 | `apollo.png` | The icon of apollo.io |
+| `bluebox.svg` | The icon of blueboxphone.com |
 | `claude.svg` | "Claude Spark" in the press kit at anthropic.com/press-kit |
 | `clay.png` | The icon of clay.com |
 | `cloudflare.svg` | The mark in the header of cloudflare.com |

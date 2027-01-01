@@ -19,6 +19,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 - [Automations and cold email](#automations-and-cold-email)
 - [Twilio](#twilio)
 - [Phone numbers](#phone-numbers)
+- [Bluebox](#bluebox)
 - [Who gets texts](#who-gets-texts)
 - [GitHub](#github)
 - [Perplexity](#perplexity)
@@ -38,6 +39,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 | Automations and planned messages | right here as [practice](#practice-mode). For real once what they send with is connected, and while this computer is on |
 | Email, Google Calendar, Meet links, invitations | with [Google](#google-with-one-or-many-inboxes). Email alone also with [any other mailbox](#other-mailboxes) or [Resend](#resend) |
 | Texts, calls in the CRM, voicemail | with [Twilio](#twilio) and a phone number. Texts to US phones also need a registration, which takes a few days |
+| Calls that an AI voice makes for you, through your iPhone | with [Bluebox](#bluebox), only at this computer |
 | Building websites and forms, and looking at them | right here, with nothing connected |
 | Putting them online, booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts small pages online, and the CRM stays on your computer |
 | A domain of your own | with [Cloudflare](#cloudflare), and a card on your account there if you buy it, see [Domains](#domains) |
@@ -328,6 +330,28 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 - **Hand a call over** in the call window: ask a teammate first while the customer hears music, or hand it over right away. If nobody takes it, it comes back to you, and then to voicemail.
 - **No longer needed?** Open it and click the three dots. **Stop using it here** keeps it at Twilio, which still charges for it. **Give it back to Twilio** ends that, and you may not get the same number again.
 
+## Bluebox
+
+[Bluebox](https://blueboxphone.com) is a free, open source app on your own computer. **Its AI voice makes the call, not you:** it says that it is an AI and then talks with them. It calls through your iPhone, or through a phone company of your own. Real calls need a Mac. It is optional. If you have Twilio, your calls go on through it until you choose real calls here. Texts, calls to you and calls you talk in yourself still need Twilio.
+
+1. Get Bluebox and start it on this computer.
+2. Go to **Settings > Connections > Bluebox**. It stands under **1 more**, next to Twilio. Click **Connect**.
+3. It begins with practice, where nobody is really called. For real calls choose **Your iPhone** or **Your phone company** under **How it calls**.
+
+**Every real call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. From your list of calls, the voice also hears what the task is, and from anywhere else only the number. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. Bluebox also has to know the number and allow real calls. While something is in the way, the call window says what, and shows no line.
+
+Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As long as it is, the CRM gets no real calls ready and shows no line for one that waits. A line you copied before that still starts its call, without a fingerprint. Choose `Supervised` in Bluebox, and it asks before every call.
+
+- **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. It counts as answered only when the CRM heard them say something. Calls that never began are not kept.
+- **Keep the CRM open during a real call.** It only hears what is said while the call goes on. When it was closed, the call stands here as not answered or is missing, so write down yourself how it went.
+- **Practice** with a sample person is kept too, marked as practice, so you can try out everything that comes after a call. Practice with somebody real leaves nothing here, and starts no automation.
+- **What it says** comes from a language model on this computer or from an AI app you connected to Bluebox. Without one it does not call, and says so.
+- **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.
+- **Does it say it is locked?** Run `~/.local/bin/bluebox console` once in a terminal, or `pnpm bluebox console` in its folder if you run it from the source. It opens Bluebox in your browser, and from then on the links here work too.
+- **Does the CRM say it cannot read the key?** Get the newest Bluebox. If yours keeps its data in a folder of your own, start the CRM with `BLUEBOX_DATA_DIR` set to that folder.
+- **Twilio as well?** While Bluebox is set to practice, every call goes through Twilio as before, and **Use Bluebox** in the dialer practices. Once you choose a real way under **How it calls**, every call you make at this computer goes through Bluebox, also from your list of calls. Then **Use your number** in the dialer calls through Twilio. A list that is going stops when you change this, until you click **Go on by itself**.
+- **Only here:** it works at the computer it runs on, not for teammates who sign in from their own and not while your CRM runs online. Its settings stay on this computer, also when you move your CRM or connect Supabase.
+
 ## Who gets texts
 
 Phone companies want a yes from everybody who gets automated texts. So automations and AI agents only text people who
@@ -437,6 +461,7 @@ Every card under **Settings > Connections** has a **Test it** button. It does wh
 | Google | Sends yourself an email and adds an event, then removes both | Free |
 | Other mailboxes, Resend | Signs in and sends you one email | Free |
 | Twilio | Your numbers, what answers your calls, your balance and your registration. Nothing rings | Free |
+| Bluebox | Whether it runs and lets calls through. Nothing rings | Free |
 | Cloudflare | Opens your page, tracks an open, books a time and cancels it | Free |
 | GitHub | Reads one file | Free |
 | Perplexity | One quick search for AI search, two short questions for AI chat | Far less than a cent |
