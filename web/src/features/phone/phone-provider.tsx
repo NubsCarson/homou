@@ -9,14 +9,14 @@ import { showAlert, somebodyLooks } from '@/features/command/alerts'
 import { api, qs, showError, type ApiError } from '@/lib/api'
 import { phoneText } from '@/lib/format'
 import { at, FROM_HERE } from '@/lib/place'
-import { queryClient, useConnections, useMe } from '@/lib/queries'
+import { BLUEBOX, queryClient, useConnections, useMe } from '@/lib/queries'
 import { NoLineDialog } from './no-line-dialog'
 import { PhoneWindow } from './phone-window'
 import { useRingtone } from './ringtone'
 import { checkMicrophone, explain, useLine } from './use-line'
 
 /** `from`: one of your numbers. Left out, it is the one they know, or else the default. */
-export type DialTarget = { phone: string; contactId?: string | null; name?: string | null; from?: string; provider?: Dialed['provider']; /** The call task this is for. */ taskId?: string; /** Part of going through a list, which has stricter rules: not at night, and nobody twice. */ list?: true; /** They were called today already. */ again?: boolean; /** Says it where the call was started, instead of in a message. */ onRefused?: (err: Error) => void }
+export type DialTarget = { phone: string; contactId?: string | null; name?: string | null; from?: string; provider?: Dialed['provider']; /** The call task this is for. */ taskId?: string; opportunityId?: string | null; appointmentId?: string | null; goal?: string | null; place?: string | null; /** Part of going through a list, which has stricter rules: not at night, and nobody twice. */ list?: true; /** They were called today already. */ again?: boolean; /** Says it where the call was started, instead of in a message. */ onRefused?: (err: Error) => void }
 /** One call from start to finish, including the card after it. `log` is a call made on another phone that is not saved yet. */
 export type Live = {
   id: string
@@ -73,7 +73,7 @@ const NOTICES: Record<string, string> = { 'constant-audio-input-level': 'They ma
 
 /** Lives above every page, so a call keeps going while you move around. */
 export function PhoneProvider({ children }: { children: ReactNode }) {
-  const me = useMe(), connected = !!useConnections().data?.phone.connected, may = me?.rights.calls !== false && !me?.lookingAs, tone = useRingtone()
+  const me = useMe(), connected = !!useConnections().data?.phone.connected, { data: bluebox } = useQuery(BLUEBOX), hasBluebox = !!bluebox?.on && bluebox.here, may = me?.rights.calls !== false && !me?.lookingAs, tone = useRingtone()
   const [live, render] = useState<Live | null>(null)
   const current = useRef<Live | null>(null)
   const voice = useRef<VoiceCall | null>(null)
@@ -261,19 +261,21 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (busy()) { setCollapsed(false); toast('You are already on a call'); return }
     if (dialing.current) return
     dialing.current = true
+    const context = target.taskId || target.opportunityId || target.appointmentId || target.goal || target.place
+      ? { taskId: target.taskId, opportunityId: target.opportunityId, appointmentId: target.appointmentId, goal: target.goal, place: target.place }
+      : undefined
     let to: Dialed
-    try { to = await api.post<Dialed>('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, provider: target.provider, taskId: target.list && target.taskId, again: target.again, tab: TAB }) } catch (err) {
-      // Next to the number that was typed, or as a message when the call was started from somewhere else.
+    try { to = await api.post<Dialed>('/phone/dial', { phone: target.phone, contactId: target.contactId, from: target.from, provider: target.provider, taskId: target.list && target.taskId, again: target.again, tab: TAB, ...(context && { context }) }) } catch (err) {
       if (target.onRefused) target.onRefused(err as Error)
       else if (dialer) setRefused((err as Error).message)
       else showError(err)
       return
     } finally { dialing.current = false }
     const name = to.name ?? target.name ?? null
-    if (!to.connected && !to.practice) { set(null); setDialer(false); return setNoLine({ phone: to.phone, contactId: to.contactId, name, taskId: target.taskId }) }
-    // Somebody called in that very moment.
+    if (!to.connected && !to.practice) { set(null); setDialer(false); return setNoLine({ ...target, phone: to.phone, contactId: to.contactId, name }) }
     if (busy()) return holdLine(false)
-    const next: Live = { id: crypto.randomUUID(), phase: 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined, provider: to.provider, ...(to.approve && { sid: to.approve.sid, unlisted: to.approve.unlisted, approve: to.approve }) }
+    const liveNow = !!to.approve?.live
+    const next: Live = { id: crypto.randomUUID(), phase: liveNow ? 'active' : 'connecting', direction: 'out', phone: to.phone, contactId: to.contactId, name, of: to.of, line: to.from ?? undefined, taskId: target.taskId, practice: to.practice || undefined, provider: to.provider, ...(liveNow && { answeredAt: Date.now() }), ...(to.approve && { sid: to.approve.sid, unlisted: to.approve.unlisted, approve: to.approve, ...(to.approve.callId && { callId: to.approve.callId }) }) }
     show(next)
     if (to.approve) return
     if (to.practice) {
@@ -369,12 +371,21 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     window.addEventListener('pagehide', leave)
     return () => { clearInterval(timer); window.removeEventListener('pagehide', leave); leave() }
   }, [talking])
+  const startCall = (target: DialTarget) => {
+    if (!target.list && !target.provider && !target.from && hasBluebox) {
+      if (busy()) { setCollapsed(false); toast('You are already on a call'); return }
+      setDialer(false)
+      setNoLine(target)
+      return
+    }
+    void dial(target)
+  }
   const small = !(docked && live?.taskId)
   return (
-    <PhoneContext value={{ live, controls, dock, over: ended, dialing: dialer && !live, call: target => void dial(target), openDialer: () => { if (!may) return void toast.error('You need the right "Call people" for this. Ask an admin.'); if (dialer && !live) return setDialer(false); setCollapsed(false); if (!busy()) { set(null); setRefused(null); setDialer(true) } } }}>
+    <PhoneContext value={{ live, controls, dock, over: ended, dialing: dialer && !live, call: startCall, openDialer: () => { if (!may) return void toast.error('You need the right "Call people" for this. Ask an admin.'); if (dialer && !live) return setDialer(false); setCollapsed(false); if (!busy()) { set(null); setRefused(null); setDialer(true) } } }}>
       {children}
       {(live || dialer) && small && <PhoneWindow live={live} controls={controls} online={line.online} refused={refused} onType={() => setRefused(null)} collapsed={collapsed} onCollapse={setCollapsed} />}
-      <NoLineDialog target={noLine} onClose={() => setNoLine(null)} onCalled={t => show({ id: crypto.randomUUID(), phase: 'log', manual: true, direction: 'out', phone: t.phone, contactId: t.contactId ?? null, name: t.name ?? null, taskId: t.taskId })} />
+      <NoLineDialog target={noLine} bluebox={hasBluebox ? bluebox : null} connected={connected} onClose={() => setNoLine(null)} onBluebox={t => void dial({ ...t, provider: 'bluebox' })} onTwilio={t => void dial({ ...t, provider: 'twilio' })} onCalled={t => show({ id: crypto.randomUUID(), phase: 'log', manual: true, direction: 'out', phone: t.phone, contactId: t.contactId ?? null, name: t.name ?? null, taskId: t.taskId })} />
     </PhoneContext>
   )
 }

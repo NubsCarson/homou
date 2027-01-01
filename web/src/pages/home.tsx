@@ -383,7 +383,7 @@ function QuickReply({ row, onClose }: { row: Waiting; onClose: () => void }) {
       <WaitingNotes names={waiting} />
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={!body.trim() || sending} onClick={send}>{sending && <Spinner />}{channel === 'sms' ? 'Send text' : 'Send email'}<Kbd className="hidden bg-primary-foreground/15 text-primary-foreground sm:inline-flex">{keys('⌘↵')}</Kbd></Button>
-        {contact.phone && <Button variant="ghost" size="sm" onClick={() => call({ phone: contact.phone!, contactId: contact.id, name: contact.name })}><Phone />Call</Button>}
+        {contact.phone && <Button variant="ghost" size="sm" onClick={() => call({ phone: contact.phone!, contactId: contact.id, name: contact.name, place: 'Home' })}><Phone />Call</Button>}
         {!practice && <NeedsLine name={channel === 'sms' ? 'texts' : 'email'} />}
         <Button variant="ghost" size="sm" asChild className="ml-auto text-muted-foreground"><Link to={`/conversations/${row.id}`}>Whole conversation<ArrowUpRight /></Link></Button>
       </div>

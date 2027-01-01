@@ -22,7 +22,7 @@ const HOW: Record<BlueboxMode, { name: string; note: string }> = {
   MacContinuity: { name: 'Your iPhone', note: 'The AI voice of Bluebox calls. For a Mac with your iPhone close by. It costs what your phone plan says.' },
   Carrier: { name: 'Your phone company', note: 'The AI voice of Bluebox calls. You set up the account there and pay that company. Needs a Mac too.' },
 }
-const NEXT_TO_TWILIO = { practice: 'To practice, click "Use Bluebox" in the dialer. Every other call goes on through Twilio and really rings.', real: 'Every call you make at this computer goes this way now, also from your list of calls. To call through Twilio, click "Use your number" in the dialer.' }
+const NEXT_TO_TWILIO = { practice: 'Clicking Call shows a "Call through Bluebox" button to practice, or you can call through Twilio.', real: 'Clicking Call shows a "Call through Bluebox" button, and your list of calls goes through Bluebox. To call through Twilio in the dialer, click "Use your number".' }
 
 export function BlueboxSettings() {
   const { data: s, error, refetch } = useQuery(BLUEBOX), online = useOnline()
@@ -40,7 +40,7 @@ function Connect({ usual }: { usual: string }) {
       <p className="text-pretty text-muted-foreground">{NEEDS.bluebox.why} Texts and calls to you still need Twilio.</p>
       <Steps>
         <li><Out href="https://blueboxphone.com">Get Bluebox</Out> and start it on this computer.</li>
-        <li>Connect it here. It begins with practice, so nobody is called until you change that. A real call only starts after your yes on this Mac.</li>
+        <li>Connect it here. It begins with practice, so nobody is called until you change that.</li>
       </Steps>
       {connect.error && <Notice>{connect.error.message}</Notice>}
       <Button type="submit" disabled={connect.isPending}>{connect.isPending && <Spinner />}{connect.isPending ? 'Looking for it' : 'Connect'}</Button>
