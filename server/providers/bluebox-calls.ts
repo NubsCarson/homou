@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm'
-import { writeSaid, type BlueboxCall, type Dialed, type Said } from '../../shared/calls.ts'
+import { writeSaid, type BlueboxCall, type CallContext, type Dialed, type Said } from '../../shared/calls.ts'
 import type { Call } from '../../shared/types.ts'
 import { calls, db, seesAll } from '../db/index.ts'
 import { changed, currentActor, openTabs, runAs } from '../lib/bus.ts'
@@ -8,12 +8,13 @@ import { getSetting, removeSetting, setQuietly } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
 import { findContact } from '../services/contacts.ts'
 import { saveCall } from '../services/messages.ts'
-import { assertAsksFirst, blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot, type Turn } from './bluebox.ts'
+import { blueboxContext } from './bluebox-context.ts'
+import { blueboxOn, blueboxSettings, blueboxStatus, consoleOf, inTheWay, lookIn, tellBluebox, type Snapshot, type Turn } from './bluebox.ts'
 import { logCall } from './twilio-calls.ts'
 import { isTeammate } from './twilio-sync.ts'
 
-type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; at: number; note?: string | null; unlisted?: boolean; before?: string[]; as?: string; live?: number; turns?: Turn[]; call?: Pick<Call, 'id' | 'contactId'> }
-const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000, LONGEST_TASK = 300
+type Open = Pick<Dialed, 'phone' | 'contactId' | 'practice'> & { by: string | null; actor?: 'me' | 'workflow'; runId?: string; at: number; note?: string | null; unlisted?: boolean; before?: string[]; as?: string; live?: number; turns?: Turn[]; call?: Pick<Call, 'id' | 'contactId'> }
+const OPEN = 'bluebox_calls', SID = /^call-[a-z\d-]{4,64}$/, DAY = 86_400_000, LOOK = 3_000
 const NOT_YET = ['CallPrepared', 'CallArming', 'CallArmed']
 const open = () => getSetting<Record<string, Open>>(OPEN) ?? {}
 function keep(sid: string, call: Open | null) {
@@ -22,15 +23,28 @@ function keep(sid: string, call: Open | null) {
   changed('calls')
 }
 
-export async function prepareInBluebox({ phone, contactId, practice }: Dialed, task?: string): Promise<Dialed['approve']> {
-  await assertAsksFirst()
-  const s = blueboxSettings(), { call, policy, metadata } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, ...(task && { objective: task.slice(0, LONGEST_TASK) }), ...(s.voice && { voiceId: s.voice }) })
+export async function startInBluebox({ phone, contactId, name, practice }: Dialed, context?: CallContext): Promise<NonNullable<Dialed['approve']>> {
+  const s = blueboxSettings(), now = await lookIn(), problem = inTheWay(now.policy, practice)
+  if (problem) throw new AppError(problem, { status: 409, code: 'bluebox_blocked' })
+  if (!practice && !now.policy.allowlist.includes(phone)) await tellBluebox('saveNumber', { destination: phone, ...(name && { name }) })
+  const objective = blueboxContext({ contactId, ...context })
+  const { call, policy } = await tellBluebox('prepareCall', { destination: phone, mode: s.mode, ...(objective && { objective }), ...(s.voice && { voiceId: s.voice }) })
   const known = open(), sid = call.calls.findLast(c => c.destination === phone && c.status === 'CallPrepared' && !known[c.callId])?.callId
   if (!sid || !SID.test(sid)) throw new AppError('Bluebox took the call, but did not say which one it is. Look for it there.', { status: 502, code: 'bluebox' })
   const before = s.mode === 'Carrier' ? call.calls.filter(c => c.destination === phone).map(c => c.callId) : undefined
-  const unlisted = practice ? !findContact(contactId)?.sample : !contactId && isTeammate(phone), note = inTheWay(policy, practice, phone)
-  keep(sid, { phone, contactId, practice, by: currentActor().by, at: Date.now(), note, unlisted, before })
-  return { sid, url: consoleOf(s), note, start: metadata.preparedCalls[sid]?.command, unlisted }
+  const unlisted = practice ? !findContact(contactId)?.sample : !contactId && isTeammate(phone)
+  const actor = currentActor()
+  const entry: Open = { phone, contactId, practice, by: actor.by, ...(actor.actor === 'workflow' && { actor: 'workflow', runId: actor.runId }), at: Date.now(), note: inTheWay(policy, practice), unlisted, before }
+  keep(sid, entry)
+  let started: Snapshot
+  try { started = await tellBluebox('approveAndDial', { callId: sid }) } catch (err) {
+    await tellBluebox('killCall', { callId: sid }).catch(() => {})
+    keep(sid, null)
+    throw err
+  }
+  await follow(sid, entry, started, true)
+  const current = open()[sid], saved = current?.call ?? db.select({ id: calls.id }).from(calls).where(eq(calls.providerSid, sid)).get()
+  return { sid, url: consoleOf(s), note: current?.note ?? null, unlisted, live: !!current?.live, callId: saved?.id ?? null }
 }
 
 export function callInBluebox(sid: string): BlueboxCall {
@@ -50,7 +64,7 @@ export async function takeBackFromBluebox(sid: string) {
   keep(sid, null)
 }
 
-const asCaller = <T>(o: Open, fn: () => T) => runAs({ actor: 'me', depth: 0, by: o.by, eyes: null, looks: false }, fn)
+const asCaller = <T>(o: Open, fn: () => T) => runAs({ actor: o.actor ?? 'me', ...(o.runId && { runId: o.runId }), depth: 0, by: o.by, eyes: null, looks: false }, fn)
 const logged = (sid: string, o: Open) => o.call ?? asCaller(o, () => { const { id, contactId } = logCall({ phone: o.phone, contactId: o.contactId, direction: 'out', sid, line: null, answered: true, practice: o.practice }); return { id, contactId } })
 function finish(sid: string, o: Open, justLooked: boolean, heard = o.turns ?? [], failed = false) {
   const now = Date.now(), turns = heard.map(t => ({ ...t, at: Date.parse(t.timestamp) || now })), began = Math.min(o.live ?? now, turns[0]?.at ?? now), ended = Math.max(justLooked ? now : began, turns.at(-1)?.at ?? began)

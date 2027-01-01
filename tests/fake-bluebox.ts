@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 type Status = 'CallPrepared' | 'CallLive' | 'CallCompleted' | 'CallEnded' | 'CallFailed' | 'CallKilled'
-type FakeCall = { callId: string; destination: string; voiceId: string; mode: string; status: Status; turnCount: number }
+type FakeCall = { callId: string; destination: string; voiceId: string; mode: string; objective?: string; status: Status; turnCount: number }
 type FakeTurn = { turnId: string; callId: string; speaker: 'TurnAgent' | 'TurnCaller' | 'TurnSystem'; text: string; timestamp: string }
 const OVER: Status[] = ['CallCompleted', 'CallEnded', 'CallFailed', 'CallKilled']
 
@@ -16,12 +16,16 @@ export async function startFakeBluebox(port = 0) {
   process.env.BLUEBOX_DATA_DIR = dataDir
   let count = 0
   const fake = {
-    url: '', dataDir, service: 'bluebox', broken: false,
+    url: '', dataDir, service: 'bluebox', broken: false, refuseApprove: null as string | null, blockedNumbers: new Set<string>(),
     policy: { posture: 'Supervised', killSwitch: false, allowlist: [] as string[] },
     voices: [{ voiceId: 'af_heart', name: 'Heart', active: true }, { voiceId: 'am_puck', name: 'Puck', active: true }, { voiceId: 'old', name: 'Retired', active: false }],
     calls: [] as FakeCall[], transcripts: {} as Record<string, FakeTurn[]>,
     asked: [] as { action: string; payload: Record<string, unknown> }[], requests: [] as string[],
     of(sid: string) { const call = fake.calls.find(c => c.callId === sid); if (!call) throw new Error(`Unknown callId "${sid}".`); return call },
+    liveOf(sid: string) {
+      const base = fake.of(sid)
+      return base.mode === 'Carrier' ? fake.calls.findLast(c => c.destination === base.destination && c.callId.startsWith('bluebox-'))?.callId ?? sid : sid
+    },
     person: {
       startInTerminal(sid: string) {
         const call = fake.of(sid), { posture, killSwitch, allowlist } = fake.policy
@@ -35,9 +39,13 @@ export async function startFakeBluebox(port = 0) {
       approve(sid: string) {
         const call = fake.of(sid)
         if (call.status !== 'CallPrepared') throw new Error(`Call ${sid} cannot transition to live.`)
-        if (call.mode !== 'Rehearsal') throw new Error('Start a real call with "pnpm bluebox call live" on this computer.')
-        call.status = 'CallLive'
-        fake.person.turn(sid, 'TurnSystem', `${call.mode} audio session live.`)
+        if (fake.refuseApprove) throw new Error(fake.refuseApprove)
+        if (call.mode === 'Rehearsal') {
+          call.status = 'CallLive'
+          fake.person.turn(sid, 'TurnSystem', `${call.mode} audio session live.`)
+          return sid
+        }
+        return fake.person.startInTerminal(sid)
       },
       turn(sid: string, speaker: FakeTurn['speaker'], text: string, at = Date.now()) {
         if (fake.of(sid).mode === 'Rehearsal') fake.of(sid).turnCount++
@@ -49,15 +57,23 @@ export async function startFakeBluebox(port = 0) {
   }
   const snapshot = () => ({
     mode: 'live', version: '0.1.0', dataDir, baseUrl: fake.url, policy: fake.policy, voice: { daemonStatus: 'DaemonReady', voices: fake.voices }, call: { audioLeaseOwner: '', callIds: fake.calls.map(c => c.callId), calls: fake.calls },
-    metadata: { transcripts: Object.fromEntries(fake.calls.filter(c => c.turnCount > 0 || !OVER.includes(c.status)).slice(-25).flatMap(c => (fake.transcripts[c.callId] ? [[c.callId, fake.transcripts[c.callId]]] : []))), preparedCalls: Object.fromEntries(fake.calls.filter(c => c.status === 'CallPrepared' && c.mode !== 'Rehearsal').map(c => [c.callId, { task: 'A call', command: `pnpm bluebox call live --id ${c.callId}${c.mode === 'MacContinuity' ? ' --auto-ui' : ''}` }])), lastNotice: '', counter: count },
+    metadata: { transcripts: Object.fromEntries(fake.calls.filter(c => c.turnCount > 0 || !OVER.includes(c.status)).slice(-25).flatMap(c => (fake.transcripts[c.callId] ? [[c.callId, fake.transcripts[c.callId]]] : []))), preparedCalls: Object.fromEntries(fake.calls.filter(c => c.status === 'CallPrepared' && c.mode !== 'Rehearsal').map(c => [c.callId, { task: c.objective ?? 'A call', command: `pnpm bluebox call live --id ${c.callId}${c.mode === 'MacContinuity' ? ' --auto-ui' : ''}` }])), lastNotice: '', counter: count },
   })
   function act(action: string, payload: Record<string, unknown>): [number, unknown] {
     fake.asked.push({ action, payload })
+    if (action === 'saveNumber') {
+      const destination = String(payload.destination ?? '')
+      if (!/^\+[1-9]\d{6,14}$/.test(destination)) return [400, { ok: false, error: 'invalid_phone', message: 'Enter a valid E.164 phone number.' }]
+      if (fake.blockedNumbers.has(destination)) return [400, { ok: false, error: 'invalid_phone', message: 'This number opted out in Bluebox.' }]
+      if (!fake.policy.allowlist.includes(destination)) fake.policy.allowlist.push(destination)
+      return [200, snapshot()]
+    }
     if (action === 'prepareCall') {
-      const destination = String(payload.destination ?? ''), mode = String(payload.mode || 'Rehearsal')
+      const destination = String(payload.destination ?? ''), mode = String(payload.mode || 'Rehearsal'), objective = payload.objective === undefined ? undefined : String(payload.objective)
       if (!['Rehearsal', 'MacContinuity', 'Carrier'].includes(mode)) return [400, { ok: false, error: 'invalid_mode', message: 'Use Rehearsal, MacContinuity, or Carrier.' }]
       if (!/^\+[1-9]\d{6,14}$/.test(destination)) return [400, { ok: false, error: 'invalid_destination', message: 'Enter a valid E.164 phone number.' }]
-      fake.calls.push({ callId: `call-${Date.now()}-${++count}`, destination, mode, voiceId: String(payload.voiceId ?? 'af_heart'), status: 'CallPrepared', turnCount: 0 })
+      if (objective && objective.length > 2_000) return [400, { ok: false, error: 'invalid_payload', message: 'Objective must be at most 2000 characters.' }]
+      fake.calls.push({ callId: `call-${Date.now()}-${++count}`, destination, mode, voiceId: String(payload.voiceId ?? 'af_heart'), ...(objective && { objective }), status: 'CallPrepared', turnCount: 0 })
       return [200, snapshot()]
     }
     if (action === 'approveAndDial') { try { fake.person.approve(String(payload.callId)) } catch (err) { return [409, { ok: false, error: 'policy_denied', message: (err as Error).message }] } return [200, snapshot()] }

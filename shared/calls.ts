@@ -66,7 +66,8 @@ export function readSaid(transcript: string): Said[] | null {
 }
 
 export type CallProviderName = 'twilio' | 'bluebox'
-export type Dialed = { phone: string; contactId: string | null; name: string | null; of?: string | null; connected: boolean; practice: boolean; from: string | null; provider: CallProviderName | null; approve?: { sid: string; url: string; note: string | null; start?: string; unlisted: boolean } }
+export type CallContext = { taskId?: string | null; opportunityId?: string | null; appointmentId?: string | null; goal?: string | null; place?: string | null }
+export type Dialed = { phone: string; contactId: string | null; name: string | null; of?: string | null; connected: boolean; practice: boolean; from: string | null; provider: CallProviderName | null; approve?: { sid: string; url: string; note: string | null; start?: string; unlisted: boolean; live?: boolean; callId?: string | null } }
 
 export const BLUEBOX_MODES = ['Rehearsal', 'MacContinuity', 'Carrier'] as const
 export type BlueboxMode = (typeof BLUEBOX_MODES)[number]
