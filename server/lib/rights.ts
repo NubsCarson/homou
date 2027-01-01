@@ -124,6 +124,7 @@ POST /knowledge/search/disconnect owner prove
 GET /knowledge* any
 * /knowledge* setup
 * /widget/consent/* any
+* /widget/ai-call-consent/* any
 * /widget* setup
 GET /sites* any
 POST /sites/:id/embed any look
