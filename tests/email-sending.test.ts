@@ -85,7 +85,7 @@ beforeAll(async () => {
   const login = { host: '127.0.0.1', port: server.ports.smtp, secure: false, user: server.user }
   db.insert(mailboxes).values({ id: SMTP, email: server.user, provider: 'smtp', config: { smtp: login, imap: { ...login, port: server.ports.imap, mailbox: 'INBOX' } }, rampUp: false, gapMin: 1, gapExtra: 0 }).run()
   saveKeys(SMTP, { smtpPass: password, imapPass: password })
-  db.insert(forms).values({ id: 'form-1', name: 'Quote', kind: 'form', content: {} as never, settings: {} as never }).run()
+  db.insert(forms).values({ id: 'form-1', name: 'Quote', kind: 'form', content: { steps: [], ends: [] } as never, settings: {} as never }).run()
   db.insert(formAnswers).values({ id: 'answer-1', formId: 'form-1', answers: [{ field: 'name', label: 'Name', type: 'name', value: 'Anna' }] }).run()
 })
 afterAll(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); await server.stop() })
