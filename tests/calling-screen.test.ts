@@ -25,7 +25,7 @@ function answer(method: string, path: string, body: any): [number, unknown] {
   if (path === '/me') return [200, { id: 'owner', alone: true, team: [], rights: { calls: true } }]
   if (path === '/connections') return [200, { phone: { connected: line.connected, bluebox: !!bluebox }, google: {} }]
   if (path === '/phone/bluebox/calls/call-1234-1') return [200, method === 'DELETE' ? { ok: true } : bluebox]
-  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line, ...(bluebox && { connected: true, provider: 'bluebox', approve: { sid: 'call-1234-1', url: 'http://127.0.0.1:4290/console', note: null, unlisted: line.practice, ...(!line.practice && { start: 'pnpm bluebox call live --id call-1234-1 --auto-ui' }) } }) }]
+  if (path === '/phone/dial') return refuse[body.taskId] ? [409, { error: 'Left out', code: refuse[body.taskId] }] : [200, { phone: body.phone, contactId: body.contactId, name: null, from: null, ...line, ...(bluebox && { connected: true, provider: 'bluebox', approve: { sid: 'call-1234-1', url: 'http://127.0.0.1:4290/console', note: null, unlisted: line.practice, live: bluebox.state === 'live' } }) }]
   if (path.startsWith('/phone/calls?since')) return [200, dialed().map(id => ({ id: `k_${id}`, contactId: id, outcome: 'answered' }))]
   if (method === 'POST' && path === '/phone/calls') return [200, { id: `k_${body.contactId}`, contactId: body.contactId }]
   if (method === 'PATCH') { rows = rows.filter(r => r.taskId !== body.taskId); return [200, { id: path.split('/').at(-1), contactId: 'c', tasks: [{ id: body.taskId, title: 'Call', dueAt: Date.now(), completedAt: Date.now() }], before: { outcome: null } }] }
@@ -118,16 +118,15 @@ it('does not call by itself without a number of its own', async () => {
   await open([person('Ann', { practice: false })]); await pass(30 * SEC)
   expect([dialed(), timer()]).toEqual([[], expect.stringMatching(/from your own phone/)])
 })
-it('waits for the yes in Bluebox, and goes on to the next one only after that call', async () => {
+it('starts the call directly in Bluebox without a terminal command, and goes on to the next one only after that call', async () => {
   const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'in_progress' as const, startedAt: Date.now(), durationSec: 0 }
   line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, note: null, call: null }
   await open([person('Ann', { practice: false }), person('Ben', { practice: false })])
   await key('Enter'); await pass(60 * SEC)
-  expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('The AI voice of Bluebox makes this call, and only after your yes. Copy this line into a terminal in the Bluebox folder.')])
+  expect([dialed(), box.textContent]).toEqual([['t_Ann'], expect.stringContaining('Starting the call in Bluebox.')])
   expect(box.querySelector('a[href="http://127.0.0.1:4290/console"]')?.textContent).toBe('Open Bluebox')
-  expect(box.querySelector('code')?.textContent).toBe('pnpm bluebox call live --id call-1234-1 --auto-ui')
-  bluebox = { state: 'live', since: Date.now(), note: null, call }; await fresh()
   expect(box.querySelector('code')).toBeNull()
+  bluebox = { state: 'live', since: Date.now(), note: null, call }; await fresh()
   expect(box.textContent).toContain('The call goes on in Bluebox. Hang up there.')
   bluebox = { state: 'over', since: null, note: null, call: { ...call, status: 'completed', durationSec: 65 } }; await fresh()
   expect(box.textContent).toContain('Talked for 1:05')
@@ -149,7 +148,7 @@ it('asks nothing after practice with somebody real, keeps no notes of it, and go
   expect([who(), timer(), dialed()]).toEqual(['Ben Test', 'Paused', ['t_Ann']])
   expect([to('POST', '/phone/calls'), to('PATCH', '/phone/calls')]).toEqual([[], []])
 })
-it('takes a call back that nobody said yes to yet, and hangs up none that goes on in Bluebox', async () => {
+it('takes a call back that has not started yet, and hangs up none that goes on in Bluebox', async () => {
   line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, note: null, call: null }
   await open([person('Ann', { practice: false })])
   await key('Enter'); await key('h')
@@ -158,16 +157,15 @@ it('takes a call back that nobody said yes to yet, and hangs up none that goes o
   bluebox = { state: 'live', since: Date.now(), note: null, call: null }; await fresh(); await key('h')
   expect([to('DELETE', '/phone/bluebox/calls/').length, box.textContent]).toEqual([1, expect.stringContaining('Hang up there.')])
 })
-it('shows the line that starts a call only while nothing is in the way', async () => {
+it('shows any problem in Bluebox while waiting, and clears it when resolved', async () => {
   line = { connected: false, practice: false }; bluebox = { state: 'waiting', since: null, note: null, call: null }
   await open([person('Ann', { practice: false })])
   await key('Enter')
-  expect([!!box.querySelector('code'), box.textContent]).toEqual([true, expect.stringContaining('asks for your fingerprint')])
-  bluebox = { ...bluebox, note: 'Bluebox calls saved numbers without asking right now.' }; await fresh()
-  expect([!!box.querySelector('code'), box.textContent]).toEqual([false, expect.stringContaining('without asking right now')])
-  expect(box.textContent).not.toContain('fingerprint')
+  expect(box.querySelector('code')).toBeNull()
+  bluebox = { ...bluebox, note: 'Bluebox has stopped every call.' }; await fresh()
+  expect(box.textContent).toContain('Bluebox has stopped every call.')
   bluebox = { ...bluebox, note: null }; await fresh()
-  expect([!!box.querySelector('code'), box.textContent]).toEqual([true, expect.stringContaining('asks for your fingerprint')])
+  expect(box.textContent).not.toContain('Bluebox has stopped every call.')
 })
 it('tries a call again the way it went before', async () => {
   const call = { id: 'k_Ann', contactId: 'c_Ann', status: 'failed' as const, startedAt: Date.now(), durationSec: 0 }

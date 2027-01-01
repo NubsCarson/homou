@@ -83,7 +83,7 @@
 - **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
 
 **Calls**
-- **Calls through your iPhone with an AI voice, with [Bluebox](https://blueboxphone.com):** a free app on your Mac whose voice makes the call and says that it is an AI. Connect it under Settings, Connections, next to Twilio. It begins with practice. A real call only starts at your Mac, after your fingerprint or password. Afterwards it is in the call log and in the conversation, with what was said. It only works at your own computer. With Twilio, your calls go on through it until you choose real calls in Bluebox.
+- **Calls through your iPhone with an AI voice, with [Bluebox](https://blueboxphone.com):** a free app on your Mac whose voice makes the call and says that it is an AI. Connect it under Settings, Connections, next to Twilio. It begins with practice. Clicking Call shows a one-click "Call through Bluebox" button, and automations have an AI call step that places the call directly while this computer is on. Bluebox gets up to 2,000 characters of lead context (recent conversations, custom fields, notes and task or step details), and Homou tracks "Agreed to AI calls" on contacts and forms so automations only place AI calls to leads who agreed. Afterwards it is in the call log and in the conversation, with what was said. It only works at your own computer.
 
 ## 1.3.0
 

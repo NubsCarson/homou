@@ -113,7 +113,7 @@ it('calls through Twilio while Bluebox is only there to practice, and the other 
   await show(dialer)
   expect(await call()).toBe('twilio')
   mode = 'MacContinuity'; await fresh()
-  expect([document.body.textContent, await call()]).toEqual([expect.stringContaining('Its AI voice calls once you say yes.'), 'bluebox'])
+  expect([document.body.textContent, await call()]).toEqual([expect.stringContaining('One click starts the AI call.'), 'bluebox'])
   await click('Use your number')
   expect(await call()).toBe('twilio')
   mode = 'Rehearsal'; await fresh()

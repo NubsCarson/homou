@@ -71,7 +71,7 @@ const sams = new RegExp(WORD.sam, 'i')
 /** Which record stands for the parameter of a route. The first one that fits. Without a line it is something everybody has together. */
 const PARAMS: [RegExp, (s: Records) => string][] = [
   [/^\/contacts\/:id\/followers\/:memberId/, s => s.member], [/^\/assign/, s => `given-${s.member}`],
-  [/^\/(contacts\/:id|ai\/brief|ai\/updates|widget\/consent|workflows\/contact)/, s => s.contact], [/^\/companies/, s => s.company], [/^\/opportunities|^\/workflows\/source/, s => s.deal], [/^\/tasks/, s => s.task],
+  [/^\/(contacts\/:id|ai\/brief|ai\/updates|widget\/consent|widget\/ai-call-consent|workflows\/contact)/, s => s.contact], [/^\/companies/, s => s.company], [/^\/opportunities|^\/workflows\/source/, s => s.deal], [/^\/tasks/, s => s.task],
   [/^\/notes/, s => s.note], [/^\/leads\/files/, s => s.export], [/^\/files/, s => s.file], [/^\/conversations/, s => s.conversation], [/^\/messages\/:id\/scheduled/, s => s.planned], [/^\/messages/, s => s.text], [/^\/appointments/, s => s.meeting],
   [/^\/ai\/runs/, s => s.agentRun], [/^\/ai\/threads/, s => s.thread], [/^\/ai\/approvals/, s => s.question], [/^\/phone\/(calls|recordings)/, s => s.call], [/^\/phone\/greetings/, s => s.member], [/^\/lists/, s => s.list], [/^\/dashboards/, s => s.dashboard], [/^\/templates/, s => s.template],
   [/^\/workflows\/runs/, s => s.run], [/^\/mailboxes/, s => s.box], [/^\/calendars\/google/, s => encodeURIComponent(s.googleCalendar)], [/^\/team/, s => s.member], [/^\/forms\/:id\/answers\/:/, s => s.answer],
