@@ -1,5 +1,19 @@
 # What changed
 
+## Next
+
+**Conversations**
+- "Please stop", "wrong number, stop" and other clear ways to say it turn texts off like STOP does, and end emails too. "Remove my number" turns off texts only. When something else is said with it, such as "Stop! That sounds amazing", it is left for you to read. What stands below a reply is not taken for their own words, also when their email program speaks German, French, Spanish, Italian, Dutch or Portuguese.
+- When somebody writes that they are a minor, or that the phone belongs to one, automations end for them and you get a notice. When they also ask to stop, do not disturb goes on.
+
+**Ask AI**
+- Say how hard AI should think in Ask AI: Low, Medium, High or Highest, in the list of models. With an OpenAI API key you can also get faster answers there, for twice the price.
+- GPT-5.3 Codex can be chosen for as long as OpenAI offers it.
+- Have an answer of Ask AI read aloud: the speaker below it.
+
+**Home**
+- While sample data is loaded, Home says so and removes all of it with one button. Notifications about the made-up people go too. Your own contacts and what belongs to them stay. What you added to a made-up contact goes with it.
+
 ## 1.5.0
 
 **AI and what your company knows**

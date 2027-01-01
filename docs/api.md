@@ -679,7 +679,7 @@ A link with `target="_blank"` to an address under `/api` opens in a small window
 ## Ask AI additions (`server/routes/ai.ts`)
 | Route | Returns |
 |---|---|
-| `POST /ai/chat` also takes `model?` (a `ModelChoice`), `fileIds?: string[]`, `replaces?` (the last question, which this one takes the place of) | as before, plus the event `open` `{ path }` when AI takes the owner to a screen |
+| `POST /ai/chat` also takes `model?` (a `ModelChoice`), `fileIds?: string[]`, `replaces?` (the last question, which this one takes the place of), `effort?` (`low`, `medium`, `high`, `xhigh`) and `rush?` (faster, for twice the price) for models that have them in `GET /ai/models` | as before, plus the event `open` `{ path }` when AI takes the owner to a screen |
 | `GET /ai/threads?search=` | `{ id, title, pinned, updatedAt }[]` |
 | `PATCH /ai/threads/:id` `{ title?, pinned? }`, `DELETE /ai/threads/:id` | `{ ok: true }` |
 | `POST /ai/threads/:id/restore` | `{ ok: true }`. Undo for a delete, for 10 minutes |

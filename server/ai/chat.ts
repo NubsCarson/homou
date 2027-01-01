@@ -1,5 +1,5 @@
 import { and, asc, eq, like, sql } from 'drizzle-orm'
-import type { ModelChoice } from '../../shared/models.ts'
+import type { Effort, ModelChoice } from '../../shared/models.ts'
 import type { AiRun, AiStep } from '../../shared/types.ts'
 import { aiRuns, aiThreads, db, files } from '../db/index.ts'
 import { asCrm, changed, currentActor } from '../lib/bus.ts'
@@ -28,6 +28,8 @@ export type ChatInput = {
   /** The address they are looking at. */
   context?: { path?: string }
   model?: ModelChoice
+  effort?: Effort
+  rush?: boolean
   fileIds?: string[]
   /** The last question of the chat, which this one takes the place of. */
   replaces?: string | null
@@ -131,7 +133,7 @@ export async function afterAnswer(run: AiRun) {
 // ---- One question ----
 
 /** One question to Ask AI. The run is returned straight away and keeps going even if the chat is closed. */
-export function startChat({ threadId, message, context = {}, model = 'smart', fileIds = [], replaces }: ChatInput, live: { onText?: (delta: string) => void; onStep?: (step: AiStep) => void } = {}): { run: AiRun; finished: Promise<AiRun> } {
+export function startChat({ threadId, message, context = {}, model = 'smart', effort, rush, fileIds = [], replaces }: ChatInput, live: { onText?: (delta: string) => void; onStep?: (step: AiStep) => void } = {}): { run: AiRun; finished: Promise<AiRun> } {
   assertReady({ model })
   if (!message.trim() && !fileIds.length) throw new AppError('Ask something first')
   assertReadable(fileIds)
@@ -151,7 +153,7 @@ export function startChat({ threadId, message, context = {}, model = 'smart', fi
   const files = [{ fileIds, now: true }, ...split(earlier).recent.toReversed().map(r => ({ fileIds: r.fileIds, now: false }))].filter(q => q.fileIds.length)
   const topics = topicsFor({ said: [message, ...earlier.slice(-3).map(r => r.prompt).toReversed()], path: context.path, used: earlier.slice(-3).flatMap(r => r.steps.flatMap(s => (s.type === 'tool' ? [s.name] : []))) })
   const start = (given: { fileIds: string[]; text: string } | null) => runSession({
-    runId: run.id, agentId: null, contactId: null, by: currentActor().by, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message, !alone()), model: pin(model), maxSteps: 30, fileIds: given?.fileIds, topics,
+    runId: run.id, agentId: null, contactId: null, by: currentActor().by, outside: false, depth: 0, test: false, tools: null, ownerAsked: asksForChange(message, !alone()), model: pin(model), effort, rush, maxSteps: 30, fileIds: given?.fileIds, topics,
     system: [basePrompt(), knowledgeText(), HOW].filter(Boolean).join('\n\n'),
     prompt: [
       rightNow(), history(run.threadId!, earlier), context.path && `The owner is on the screen ${context.path.slice(0, 300)}${seen?.text ? `. On it:\n${seen.text}` : ''}`, given?.text,

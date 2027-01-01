@@ -11,7 +11,9 @@ import { fence, inline } from '../ai/voice.ts'
 import { activities, contacts, db, emailSends, messages, withDeleted, workflowPeople, workflowRuns, workflows } from '../db/index.ts'
 import { changed, currentActor, emit, runAs, type CrmEvent } from '../lib/bus.ts'
 import { AppError } from '../lib/errors.ts'
+import { asksInASentence, onlyAsksToStop, saysMinor } from '../lib/no-more.ts'
 import { getSetting } from '../lib/settings.ts'
+import { withoutQuote } from '../providers/mail-kind.ts'
 import { logActivity, notify, takeBack } from '../services/activity.ts'
 import { findContact, setDnd, updateContact } from '../services/contacts.ts'
 import { noteEvent } from '../services/email-log.ts'
@@ -21,8 +23,8 @@ import { block, domainOf } from '../services/never-email.ts'
 import { createOpportunity, listOpportunities } from '../services/opportunities.ts'
 import { tooManyBack } from '../services/protection.ts'
 import { isDeleted } from '../services/trash.ts'
-import { endRun } from './engine.ts'
-import { addNote, endPerson, resumeHoles, sameCompany } from './people.ts'
+import { endRun, goingRuns } from './engine.ts'
+import { addNote, endPerson, resumeHoles, sameCompany, stillIn } from './people.ts'
 import { DAY, PRACTICE_DAY } from './plan.ts'
 import { engine, findPerson, findWorkflow, getRun, getVersion, getWorkflow, setPerson } from './runs.ts'
 import { BOUNCES, BOUNCES_FROM, pauseWorkflow } from './store.ts'
@@ -30,20 +32,25 @@ import { BOUNCES, BOUNCES_FROM, pauseWorkflow } from './store.ts'
 // ---- What an answer says, by simple rules ----
 
 /** The first things they wrote, without the greeting, the signature and anything below it. */
-function opener(text: string) {
-  const lines = text.replace(/[’‘]/g, "'").split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i.test(l))
+function ownLines(text: string) {
+  const lines = withoutQuote(text).replace(/[’‘]/g, "'").split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^.!?]{0,30}[,.!]?$/i.test(l))
   const end = lines.findIndex((l, i) => i > 0 && /^(--|—|_{3,}|\*{3,}|sent from|get outlook|best|regards|kind regards|warm regards|thanks|thank you|cheers|sincerely|>)/i.test(l))
-  return (end < 0 ? lines : lines.slice(0, end)).slice(0, 4)
+  return end < 0 ? lines : lines.slice(0, end)
 }
+const opener = (text: string) => ownLines(text).slice(0, 4)
 const STOP_ALONE = /^\W*(?:please |pls )?(?:stop|unsubscribe|remove|opt[ -]?out|take me off)(?:[ ,]+(?:me|us|it|this|now|please|pls|thanks|thank you|asap|immediately|emails?|from (?:the|your|this) (?:list|emails?|mailing list)))*\W*$/i
 const STOP_ASKED = /\b(?:(?:please|kindly) unsubscribe|unsubscribe (?:me|us)|remove (?:me|us|my (?:e-?mail|name|address|info))|take (?:me|us|my (?:e-?mail|name)) off|opt(?:ing)? (?:me |us )?out|stop (?:e-?mailing|mailing|sending|contacting|messaging|writing|spamming|bothering)|(?:do not|don't|dont|never) (?:e-?mail|contact|write|message|send|bother)(?: to)? (?:me|us)(?! (?:before|until|till|on|at|during|after|this|next|yet|between|the|an?|any(?! more))\b)|no more e-?mails|leave (?:me|us) alone)\b/i
-/** Whether a short answer asks to be left alone. A long one is for a person to read. */
 export function asksToStop(text: string) {
-  const lines = opener(text), head = lines.join(' ')
+  const all = ownLines(text), lines = all.slice(0, 4), head = lines.join(' ')
+  if ([' ', '\n'].map(by => all.join(by).slice(0, 5000)).some(own => asksInASentence(own, 'email'))) return true
   if (!head || head.split(/\s+/).length > 45) return false
-  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head)
+  return lines.slice(0, 2).some(l => STOP_ALONE.test(l)) || STOP_ASKED.test(head) || onlyAsksToStop(all.join('\n'), 'email')
 }
 engine.asksToStop = asksToStop
+engine.stopFor = (contactId, reason) => {
+  for (const { p } of stillIn(contactId)) endPerson(p, 'stopped', reason)
+  for (const run of goingRuns(eq(workflowRuns.contactId, contactId))) endRun(run, 'stopped', reason)
+}
 const RULES: [Interest, RegExp, sure?: boolean][] = [
   ['wrong_person', /\b(wrong (person|contact|guy)|not the (right|best|correct) (person|contact)|no longer (with|at|works?|working)|(has|have) left the (company|firm|team|business)|doesn't work here|(you should|please|try to) (contact|reach out to|speak (to|with)|talk to|e-?mail) (?!me\b|us\b)|i('ve| have) (forwarded|passed) (this|your|it)|cc'?ing)/i],
   ['later', /\b(not (right )?now|not at (this|the) (time|moment)|maybe (later|next)|(next|early|later|end of|after the) (year|quarter|month|spring|summer|fall|autumn|winter|q[1-4]|new year|holidays)|in (a few|\d+|two|three|six|several|a couple of) (weeks|months)|(check|circle|come|touch|follow|reach) (back|base|up|out)( again)? (in|next|after|later)|too busy (right )?now|bad timing)\b/i],
@@ -166,6 +173,7 @@ async function replied(e: CrmEvent) {
     if (sending?.stopForCompany) stopColleagues(contact, w.practice)
   }
   if (asksToStop(reply.body)) return leave()
+  if (saysMinor(reply.body)) return
   if (contact.type === 'cold') updateContact(contact.id, { type: 'lead' })
   if (!p || !w) return
   copyLabel(p)
