@@ -37,7 +37,7 @@ export function noteTrouble(id: string, way: Trouble['way'], said: Said) {
   }
   patchMailbox(id, { trouble: { ...said, way, since: before?.passes && said.passes ? before.since : Date.now() } })
   changed('mailboxes', 'connections', 'me')
-  if (said.fix === 'credentials') notify(`${row.email} needs its login again`, { group: 'sign_in', who: row.email, body: 'Its email is paused until you update it.', ...toPerson(id), link: row.memberId ? MY_ACCOUNT : `/workflows?tab=mailboxes&box=${id}` })
+  if (said.fix === 'credentials') notify(`${row.email} needs its login again`, { group: 'sign_in', who: row.email, body: said.message, ...toPerson(id), link: row.memberId ? MY_ACCOUNT : `/workflows?tab=mailboxes&box=${id}` })
 }
 export function endTrouble(id: string, way?: Trouble['way']) {
   const { trouble } = mailboxState(id)

@@ -215,6 +215,7 @@ export async function saveGoogleApp(...how: Parameters<typeof saveApp>): Promise
  */
 export function connectAccount({ mine, ...input }: { tag: string; account?: string; email?: string; calendar?: boolean; mine?: boolean; began?: Began }) {
   const me = alone() ? null : acting(), whose = mine || (me && !isAdmin(me)) ? me?.id ?? FIRST_ID : null, own = isTeammate(whose)
+  if (input.account && !isGoogle(input.account)) throw new AppError('This mailbox is not at Google. Change its login under Settings, Connections.', { status: 409 })
   if (input.account && input.calendar) keepPlace(input.account)
   return startSignIn({
     ...input, email: input.account ? getMailbox(input.account).email : input.email?.trim().toLowerCase(), calendar: input.calendar || (own && !input.account),

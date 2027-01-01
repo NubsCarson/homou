@@ -15,7 +15,7 @@ import { parseMime } from './mime.ts'
 import { pollImap, sendSmtp, SMTP_SUPPORTED, verifyImap, verifySmtp, type ImapFetch } from './smtp-imap-transport.ts'
 
 export { SMTP_SUPPORTED }
-export const ONLY_AT_HOME = 'Cloudflare opens no connection to a mail server, so this mailbox only works while your CRM runs on your own computer. Resend works there too.'
+export const ONLY_AT_HOME = 'Cloudflare opens no connection to a mail server, so this mailbox stands still while your CRM runs there. Resend works there.'
 
 type Kind = 'login' | 'unsafe' | 'folder' | 'offline' | 'busy' | 'address' | 'email' | 'refused'
 type MailError = Partial<{ code: string; originalCode: string; responseCode: number; command: string; response: string; message: string; begun: boolean }>
@@ -128,6 +128,7 @@ export async function readMailbox(id: string): Promise<void> {
   return reading.get(id)
 }
 export async function refreshImapMailbox(id: string, maxAgeMs: number): Promise<void> {
+  if (loginRefused(id)) throw new AppError(mailboxState(id).trouble!.message, { status: 502, code: 'imap' })
   if (Date.now() - (readAt.get(id) ?? 0) > maxAgeMs) await readMailbox(id)
 }
 const loginRefused = (id: string) => { const { trouble: t, refused } = mailboxState(id); return !!refused && t?.fix === 'credentials' }
