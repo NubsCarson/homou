@@ -353,14 +353,14 @@ More than 25 at once need the right `bulk`.
 | `DELETE /fields/:id` | `{ usedBy }`. What was filled in is kept |
 
 ## Mailboxes (`server/routes/mailboxes.ts`)
-Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from any Workspace or plain Gmail, or one at another mail server or Resend (`provider`). `config` has the servers of the second kind and never a password. `readsMail`: what people write to it comes in. `main` is the one everyday email to someone new goes out from. Any of them can share its calendar.
+Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from any Workspace or plain Gmail, or one at another mail server or Resend (`provider`). `config` has the servers of the second kind and never a password. `readsMail`: what people write to it comes in. At Cloudflare one at a mail server is not `connected`, and `problem` says why. `main` is the one everyday email to someone new goes out from. Any of them can share its calendar.
 
 | Route | Returns |
 |---|---|
 | `GET /mailboxes` | `MailboxView[]`, main first |
 | `PATCH /mailboxes/:id` `{ name?, signature?, paused?, dailyLimit?, rampUp?, rampStart?, rampStep?, gapMin?, gapExtra?, tags?, replyTo?, skipWords?, knownOnly?, importDays?: 0 \| 30, main?: true, syncMail?, newContactsFromMail?, syncCalendar? }` | `MailboxView`. `paused` is only about automations: writing by hand, incoming email and the calendar go on. `paused: false` also ends a rest and forgives what came back before. `newContactsFromMail` and `knownOnly` are the two answers to whose emails come in, and either one ends `asksWhose`. 409 `sign_in` when Google was never asked for its calendar |
 | `POST /mailboxes/connect` `{ provider: 'smtp' \| 'resend', email, name?, smtp?, smtpPass?, imap?, imapPass?, apiKey?, webhookSecret? }` | `MailboxView`. `smtp` and `imap` are `{ host, port, secure, user }`, `imap` also has `mailbox`, the folder. Tries it first and saves nothing when it fails. 409 when the address is connected already |
-| `PATCH /mailboxes/:id/credentials`, the same without `provider` and `email` | `MailboxView`. What is left out stays as it is. Another server needs its password again. `imap: null`: it only sends. An empty `webhookSecret`: replies stop coming in from Resend |
+| `PATCH /mailboxes/:id/credentials`, the same without `provider` and `email` | `MailboxView`. What is left out stays as it is. Another server needs its password again, also when its name came in from Supabase. `imap: null`: it only sends. An empty `webhookSecret`: replies stop coming in from Resend |
 | `PATCH /mailboxes` `{ ids, patch }` | `MailboxView[]`, all of them. The same change for many. `patch` takes `addTags` and `removeTags` instead of `tags` |
 | `GET /mailboxes/today` | `{ text }`: what holds emails to lists back today, in a sentence or two |
 | `GET /mailboxes/protection`, `PATCH /mailboxes/protection` `{ bounceLimit?, bounceAfter?, perCompany?, firstPlain?, defaults? }` | `Protection`. Counts for every automation and mailbox. `defaults` is what a new list of people starts with, with `windows` for the sending hours |
@@ -966,7 +966,7 @@ Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in w
 | Automation, `assigned` or `member` | that person's, then `otherwise`. The same for texts and emails when they are paused, because they could not read the answer |
 | Agent, a yes to its question | its own choice, not the person who said yes |
 
-Alone whose number it is counts for nothing, so all of it is the rule from before.
+Alone whose number it is counts for nothing, so all of it is the rule from before. What somebody wrote in the chat on a website is no email, so it says nothing about which mailbox they know (`REAL_EMAIL` in `email-compose.ts`).
 
 ### Whose AI pays
 Anthropic does not allow other people's requests to go through somebody's Claude plan ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). So a plan (`mode: 'signin'`, of any company) only ever does what the first person asks at the computer itself, and what their own agents and automations do. Whatever a teammate asks or starts by hand, and every agent or automation a teammate made (`member_id`), needs a key. Without one it is off for them, with one plain line why. Nothing of the first person's stops on the day somebody joins.

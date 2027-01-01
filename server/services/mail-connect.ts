@@ -29,8 +29,8 @@ async function tryLogin({ email, provider }: Box, given: Login, old: MailboxProv
   }
   const smtp = given.smtp ?? old.smtp, imap = given.imap === undefined ? old.imap : given.imap ?? undefined
   if (moved(old.smtp, smtp) && !given.smtpPass) throw new AppError('Type the password again. A saved one only goes to the server it was saved for.')
-  if ((moved(old.imap, imap) || (saved.smtpPass && imap && !old.imap)) && !given.imapPass && !given.smtpPass) throw new AppError('Type the password again. A saved one only goes to the server it was saved for.')
-  const smtpPass = given.smtpPass || saved.smtpPass, imapPass = given.imapPass || given.smtpPass || saved.imapPass || smtpPass
+  if ((moved(old.imap, imap) || (saved.smtpPass && imap && !saved.imapPass)) && !given.imapPass && !given.smtpPass) throw new AppError('Type the password again. A saved one only goes to the server it was saved for.')
+  const smtpPass = given.smtpPass || saved.smtpPass, another = saved.imapPass !== saved.smtpPass && !moved(old.imap, imap) && saved.imapPass, imapPass = given.imapPass || another || given.smtpPass || saved.imapPass || smtpPass
   if (!smtp || !smtpPass || !imapPass) throw new AppError('Type the server and the password')
   const inbox = await tryServers({ smtp, smtpPass, imap, imapPass }), sameInbox = !!old.imap && old.imap.mailbox === imap?.mailbox && !moved(old.imap, imap)
   return { keys: { smtpPass, ...(imap && { imapPass }) }, config: { smtp, imap }, save: id => { if (inbox && !sameInbox) patchMailbox(id, { uidValidity: inbox.uidValidity, lastUid: Math.max(0, inbox.uidNext - 1), aside: {} }) } }
@@ -51,7 +51,7 @@ export async function connectMailbox({ provider, email, name, ...login }: z.infe
   assertHere()
   const here = db.select().from(mailboxes).where(eq(mailboxes.email, email)).get(), { [email]: before, ...others } = removed()
   if (here) throw new AppError(`${email} is connected through ${CALLED[here.provider]} already.${here.provider === provider ? '' : ' Disconnect it first.'}`, { status: 409 })
-  const tried = await tryLogin({ email, provider }, login), id = before?.id ?? crypto.randomUUID()
+  const tried = await tryLogin({ email, provider }, login), id = before && !mailboxRow(before.id) ? before.id : crypto.randomUUID()
   db.insert(mailboxes).values({ ...before, id, email, provider, config: tried.config, name: name || before?.name || '', knownOnly: true, memberId: null, othersSend: false }).run()
   if (before) setSetting('old_mailboxes', others)
   if (wanted().includes(email)) setWanted(wanted())

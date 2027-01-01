@@ -12,7 +12,8 @@ import { firstMidnight } from '../lib/day.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
-import { checkMailServer, disconnectAnyMailbox, isProviderConnected, mailboxHealth, mainEmailAccount, readsMail } from '../providers/email-adapter.ts'
+import { checkMailServer, disconnectAnyMailbox, isProviderConnected, mailboxHealth, mainEmailAccount, readsMail, SMTP_SUPPORTED } from '../providers/email-adapter.ts'
+import { REAL_EMAIL } from '../providers/email-compose.ts'
 import { accountIds, inAccount, isConnected, isSomebodys, MAIN, patchState, saveApp, startSignIn, state, toPerson, type Began } from '../providers/google-auth.ts'
 import { checkSoon, googleConnected, useAccountFor } from '../providers/google-sync.ts'
 import { forgetMailbox, mailboxState, patchMailbox } from '../providers/mailbox-keys.ts'
@@ -37,6 +38,7 @@ function remember(id: string, memberId?: string | null) {
   db.insert(mailboxes).values({ ...before, provider: 'google', config: null, knownOnly: true, id, email, ...(memberId !== undefined && { memberId, othersSend: before?.memberId === memberId && before.othersSend }), ...(isTeammate(memberId) && { importDays: 0 }) })
     // While somebody works alone, one that was only for automations can become their own that way.
     .onConflictDoUpdate({ target: mailboxes.id, set: { email, provider: 'google', config: null, ...(memberId && alone() && { memberId }) } }).run()
+  db.update(mailboxes).set({ dailyLimit: sql`min(${mailboxes.dailyLimit}, ${MOST_AT_GOOGLE})`, rampStart: sql`min(${mailboxes.rampStart}, ${MOST_AT_GOOGLE})` }).where(eq(mailboxes.id, id)).run()
   forgetMailbox(id)
   if (before) setSetting('old_mailboxes', others)
   if (wanted().includes(email)) setWanted(wanted())
@@ -218,9 +220,9 @@ export function connectAccount({ mine, ...input }: { tag: string; account?: stri
     ...input, email: input.account ? getMailbox(input.account).email : input.email?.trim().toLowerCase(), calendar: input.calendar || (own && !input.account),
     // The first one with a calendar gets the place that an older copy of the CRM knows as the main one. Never a teammate's.
     slotFor: address => {
-      const here = db.select().from(mailboxes).where(eq(mailboxes.email, address)).get(), known = here ?? removed()[address], free = !accountIds().includes(MAIN)
+      const here = db.select().from(mailboxes).where(eq(mailboxes.email, address)).get(), before = removed()[address], free = !accountIds().includes(MAIN) && isGoogle(MAIN)
       if (me && here && here.memberId !== me.id && !(here.memberId === null && !whose)) return null
-      return known && (known.id !== MAIN || !free) ? known.id : input.calendar && free && !own ? MAIN : crypto.randomUUID()
+      return here?.id ?? (before && before.id !== MAIN ? before.id : input.calendar && free && !own ? MAIN : crypto.randomUUID())
     },
     connected: (id, news) => { remember(id, me ? whose : whose ?? undefined); googleConnected(news); if (news.isNew) note('connected', { detail: { name: getMailbox(id).email } }); void lookUp(id) },
   })
@@ -252,7 +254,7 @@ export function mailboxOf(memberId: string): { id: string; email: string } | nul
 /** The mailbox somebody knows, in this thread or at all: the one they wrote to, or the one you wrote to them from since. Failing that the one any other email went out from. */
 export function knownBox(contactId: string, threadId?: string): string | undefined {
   const last = (any: boolean) => db.select({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages)
-    .where(and(eq(messages.contactId, contactId), eq(messages.channel, 'email'), ne(messages.provider, 'practice'), ne(messages.status, 'failed'), threadId ? eq(messages.threadId, threadId) : undefined, any ? undefined : or(eq(messages.direction, 'in'), eq(messages.source, 'me'))))
+    .where(and(eq(messages.contactId, contactId), REAL_EMAIL, ne(messages.status, 'failed'), threadId ? eq(messages.threadId, threadId) : undefined, any ? undefined : or(eq(messages.direction, 'in'), eq(messages.source, 'me'))))
     .orderBy(desc(messages.createdAt)).limit(1).get()?.id
   return last(false) ?? last(true)
 }
@@ -303,6 +305,7 @@ export async function checkMailbox(id: string): Promise<MailboxView> {
 
 export function startMailboxes() {
   sweepUnsent()
+  if (!SMTP_SUPPORTED && db.select().from(mailboxes).where(eq(mailboxes.provider, 'smtp')).get()) setSetting('practice_mode', false)
   void every(3_600_000, 'mailbox health', async () => {
     for (const m of listMailboxes()) {
       if ((m.dns?.checkedAt ?? 0) < Date.now() - DAY) await lookUp(m.id)

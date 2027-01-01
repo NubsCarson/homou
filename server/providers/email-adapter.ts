@@ -23,15 +23,13 @@ export const providerOf = (id: string): EmailProvider => mailboxRow(id)?.provide
 export function isProviderConnected(m: Pick<Mailbox, 'id' | 'provider' | 'config'>): boolean {
   if (m.provider === 'google') return inAccount(m.id, isConnected)
   const { apiKey, smtpPass } = keysOf(m.id)
-  return m.provider === 'resend' ? !!apiKey : !!smtpPass && !!m.config?.smtp
+  return m.provider === 'resend' ? !!apiKey : SMTP_SUPPORTED && !!smtpPass && !!m.config?.smtp
 }
 const notAtGoogle = () => db.select().from(mailboxes).where(ne(mailboxes.provider, 'google')).orderBy(mailboxes.createdAt).all().filter(isProviderConnected).map(m => m.id)
 export const connectedMailboxIds = (): string[] => [...accountIds(), ...notAtGoogle()]
 export function mainEmailAccount(): string {
-  const elsewhere = notAtGoogle()
-  if (!elsewhere.length) return mainAccount()
-  const others = teammates(), chosen = getSetting<string>('main_account'), [first, ...more] = elsewhere.filter(id => !others.has(id))
-  return chosen && [first, ...more].includes(chosen) ? chosen : accountIds().some(id => !others.has(id)) ? mainAccount() : first ?? MAIN
+  const others = teammates(), [atGoogle, elsewhere] = [accountIds(), notAtGoogle()].map(ids => ids.filter(id => !others.has(id)))
+  return [getSetting<string>('main_account'), MAIN].find(id => id != null && [...atGoogle, ...elsewhere].includes(id)) ?? (atGoogle.length ? mainAccount() : elsewhere[0] ?? MAIN)
 }
 export function providerMailbox(id: string): MessageProvider {
   const row = mailboxRow(id)

@@ -98,7 +98,8 @@ Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has
 - A 429 is two things. `rate_limit_exceeded` is over in a second, so the same request is made again. The quota of a day or a month is used up, and then the mailbox rests.
 
 ## Mail servers
-- **Proton Mail Bridge** listens on this computer with a certificate it made itself. That one is taken here and nowhere else.
+- **Proton Mail Bridge** listens on this computer with a certificate it made itself. That one is taken here and nowhere else. Online, `127.0.0.1` is another machine, so a mailbox through Bridge stays behind. The list before the move to Vercel says so.
+- **Cloudflare opens no connection to a mail server.** Such a mailbox counts as not connected there, and its people wait. Practice mode goes off with it, or what used to go out for real would quietly turn into practice.
 - **A server elsewhere has to encrypt** before the password goes out, also when it says that it cannot.
 - Reading asks for the folder with `EXAMINE`, so nothing is marked as read over there. How far it got is the number of the last email (`UID`). When a server counts anew (`UIDVALIDITY`), the last week is read again, and the Message-ID keeps out what is here.
 - **One bad email must not hold up the others.** Each one is marked before it is asked for, so whatever happens to it, the next look goes on behind it. It is tried again after 1, 2, 4 and more minutes, seven times in all. When the whole of it does not come, only the first 500 KB are asked for: who wrote and a "stop" are in there, and files are left out. After about two hours the bell says that one could not be read.

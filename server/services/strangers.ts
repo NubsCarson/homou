@@ -1,6 +1,6 @@
 import { TZDate } from '@date-fns/tz'
 import { startOfDay } from 'date-fns'
-import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { ConditionGroup, Contact, ContactView } from '../../shared/types.ts'
 import type { LeftOut, LeftOutView } from '../../shared/views.ts'
 import { activities, companies, contacts, db, mailboxes, messages, notifications } from '../db/index.ts'
@@ -8,6 +8,7 @@ import { changed, currentActor, runAs, type CrmEvent } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
+import { REAL_EMAIL } from '../providers/email-compose.ts'
 import { accountIds, currentAccount, MAIN } from '../providers/google-auth.ts'
 import { domainOf, isFreeMail, type Codes } from '../providers/mail-kind.ts'
 import { takeBack } from './activity.ts'
@@ -89,7 +90,7 @@ export async function letStrangersGo(now = Date.now()) {
 function remove(contactId: string, why: LeftOut['why']) {
   const contact = findContact(contactId)
   if (!contact) return
-  const mail = db.select().from(messages).where(and(eq(messages.contactId, contactId), eq(messages.channel, 'email'), ne(messages.provider, 'practice'))).orderBy(desc(messages.createdAt)).all()
+  const mail = db.select().from(messages).where(and(eq(messages.contactId, contactId), eq(messages.provider, 'gmail'))).orderBy(desc(messages.createdAt)).all()
   for (const m of why === 'not_contact' ? mail.filter(m => m.direction === 'in').slice(0, 1) : mail) {
     const mailbox = m.mailboxId ?? MAIN, sent = m.direction === 'out'
     leaveOut({ mailbox, gmailId: m.providerId!.split('/').at(-1)!, threadId: m.threadId ?? '', rfcId: m.rfcMessageId ?? undefined, from: (sent ? m.toAddress : m.fromAddress) ?? '', name: contact.name.includes('@') ? '' : contact.name, subject: m.subject ?? '', at: m.createdAt, why, sent })
@@ -152,7 +153,7 @@ const whoIs = (address: string) => (isFreeMail(address) ? address : domainOf(add
 const has = (code: string) => sql`(instr(lower(coalesce(${messages.subject}, '')), ${code.toLowerCase()}) > 0 or instr(lower(${messages.body}), ${code.toLowerCase()}) > 0)`
 /** What came in from strangers with this code in it. */
 const letIn = (code: string) => db.select({ contactId: messages.contactId, address: sql<string | null>`iif(${messages.direction} = 'in', ${messages.fromAddress}, ${messages.toAddress})` }).from(messages).innerJoin(contacts, eq(contacts.id, messages.contactId))
-  .where(and(eq(messages.channel, 'email'), ne(messages.provider, 'practice'), eq(contacts.type, 'other'), addedItself, has(code))).all()
+  .where(and(REAL_EMAIL, eq(contacts.type, 'other'), addedItself, has(code))).all()
 const strangersWith = (code: string) => new Set([...allEntries().filter(e => e.codes?.some(same(code))).map(e => e.from), ...letIn(code).map(m => m.address ?? '')].map(whoIs)).size
 const BY_US = and(eq(messages.direction, 'out'), inArray(messages.source, ['me', 'campaign', 'workflow', 'agent']))
 /** The business wrote it itself, so it is a product or an order and no code of a tool. */
