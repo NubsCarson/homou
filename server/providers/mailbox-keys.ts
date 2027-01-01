@@ -1,5 +1,5 @@
 import { MY_ACCOUNT } from '../../shared/connections.ts'
-import type { MailboxView } from '../../shared/campaigns.ts'
+import type { MailboxView, SmtpConfig } from '../../shared/campaigns.ts'
 import { changed } from '../lib/bus.ts'
 import { getSetting, removeSetting, setQuietly, setSecret } from '../lib/settings.ts'
 import { notify } from '../services/activity.ts'
@@ -8,8 +8,13 @@ import { toPerson } from './google-auth.ts'
 
 export type MailboxKeys = { apiKey?: string; webhookSecret?: string; smtpPass?: string; imapPass?: string }
 const keysName = (id: string) => `mailbox_secret_${id}`, stateName = (id: string) => `mailbox_state_${id}`
-export const keysOf = (id: string): MailboxKeys => getSetting<MailboxKeys>(keysName(id)) ?? {}
-export const saveKeys = (id: string, keys: MailboxKeys) => setSecret(keysName(id), keys)
+const placeOf = (s: SmtpConfig | undefined) => s && JSON.stringify([s.host, s.port, s.user])
+const placesOf = (id: string) => { const { smtp, imap } = mailboxRow(id)?.config ?? {}; return { smtpAt: placeOf(smtp), imapAt: placeOf(imap) } }
+export function keysOf(id: string): MailboxKeys {
+  const { smtpAt, imapAt, smtpPass, imapPass, ...keys } = getSetting<MailboxKeys & ReturnType<typeof placesOf>>(keysName(id)) ?? {}, now = placesOf(id)
+  return { ...keys, ...(smtpAt === now.smtpAt && { smtpPass }), ...(imapAt === now.imapAt && { imapPass }) }
+}
+export const saveKeys = (id: string, keys: MailboxKeys) => setSecret(keysName(id), { ...keys, ...placesOf(id) })
 
 type Said = { message: string; fix: MailboxView['fix']; passes?: boolean }
 export type Trouble = Said & { way: 'in' | 'out'; since: number }

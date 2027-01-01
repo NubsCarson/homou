@@ -101,7 +101,7 @@ export function fromWire(t: Table, row: Wire): Wire {
 const globs = LOCAL_SETTINGS.map(g => new RegExp(`^${g.replaceAll('*', '.*')}$`))
 export const isLocalSetting = (key: string) => globs.some(g => g.test(key))
 /** Sign-ins are saved with setSecret. This catches one that was saved as a plain setting by mistake. */
-export const looksSecret = (value: unknown) => /\b(sk-ant-|(?:sk-|xai-|gsk_|pplx-|re_|whsec_)[\w-]{20}|sbp_|sb_secret_|gh[opsur]_|github_pat_|GOCSPX-|ya29\.|1\/\/0[\w-]{20}|cfut_|SK[0-9a-f]{32}|eyJ[\w-]{10,}\.eyJ)/.test(JSON.stringify(value) ?? '')
+export const looksSecret = (value: unknown) => /\b(sk-ant-|(?:sk-|xai-|gsk_|pplx-|whsec_)[\w-]{20}|re_[A-Za-z0-9]{8}_[A-Za-z0-9]{20}|sbp_|sb_secret_|gh[opsur]_|github_pat_|GOCSPX-|ya29\.|1\/\/0[\w-]{20}|cfut_|SK[0-9a-f]{32}|eyJ[\w-]{10,}\.eyJ)/.test(JSON.stringify(value) ?? '')
 /** What of a setting may leave, or null when all of it stays. */
 export function shareSetting(row: Wire): Wire | null {
   const key = String(row.key), mine = LOCAL_FIELDS[key]

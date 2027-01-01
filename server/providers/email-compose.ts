@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm'
 import MailComposer from 'nodemailer/lib/mail-composer'
 import type { Mailbox } from '../../shared/campaigns.ts'
 import type { Message } from '../../shared/types.ts'
@@ -18,16 +18,17 @@ const asText = (s: string) => s.replace(/<br\s*\/?>|<\/(p|div|li)>/gi, '\n').rep
 const plainSubject = (s: string | null) => (s ?? '').replace(/^(\s*(re|fwd?|aw)\s*:)+/i, '').trim().toLowerCase()
 
 export const mailboxRow = (id: string) => db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()
+export const REAL_EMAIL = inArray(messages.provider, ['gmail', 'resend', 'smtp', 'imap', 'webhook'])
 export const inMailbox = (mailboxId: string) => sql`coalesce(${messages.mailboxId}, ${MAIN}) = ${mailboxId}`
 
 export function threadOf(m: Message, mailboxId: string) {
-  const mail = and(eq(messages.contactId, m.contactId), eq(messages.channel, 'email'), ne(messages.provider, 'practice'), ne(messages.id, m.id), ne(messages.status, 'failed'))
+  const mail = and(eq(messages.contactId, m.contactId), REAL_EMAIL, ne(messages.id, m.id), ne(messages.status, 'failed'))
   const subject = plainSubject(m.subject)
   const threadId = m.threadId ?? (subject === '(no subject)' ? null : db.select().from(messages).where(and(mail, inMailbox(mailboxId))).orderBy(desc(messages.createdAt)).limit(200).all().find(o => o.threadId && plainSubject(o.subject) === subject)?.threadId)
   if (!threadId) return null
   const earlier = db.select().from(messages).where(and(mail, eq(messages.threadId, threadId))).orderBy(asc(messages.createdAt)).all()
   const here = earlier.some(e => (e.mailboxId ?? MAIN) === mailboxId)
-  return earlier.length ? { threadId: here ? threadId : undefined, allThreadId: threadId, references: earlier.map(e => e.rfcMessageId).filter(r => r != null) } : null
+  return earlier.length ? { threadId: here && !/[</]/.test(threadId) ? threadId : undefined, allThreadId: threadId, references: earlier.map(e => e.rfcMessageId).filter(r => r != null) } : null
 }
 
 export function senderOf(mailboxId: string | null, memberId?: string | null) {
