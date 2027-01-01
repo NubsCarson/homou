@@ -17,7 +17,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
-import { LIST, mayEdit, patchMailbox, useAsking } from '@/features/mailboxes/data'
+import { isLookedInto, LIST, mayEdit, patchMailbox, useAsking } from '@/features/mailboxes/data'
 import { AskWhose, WhoseMail } from '@/features/mailboxes/whose-mail'
 import { api } from '@/lib/api'
 import { ago, plural } from '@/lib/format'
@@ -212,9 +212,10 @@ export function AccountRow({ account: m, mine = false, several, main, open, onOp
           <AccountUses account={m} />
           <MailboxPeople account={m} />
           <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-            <p className="w-full text-[13px] text-muted-foreground sm:mr-auto sm:w-auto">{m.lastSyncAt ? `Last checked ${ago(m.lastSyncAt)}` : 'Not checked yet'}</p>
+            <p className="w-full text-[13px] text-muted-foreground max-sm:empty:hidden sm:mr-auto sm:w-auto">{isLookedInto(m) && (m.lastSyncAt ? `Last checked ${ago(m.lastSyncAt)}` : 'Not checked yet')}</p>
             {several && !main && <Button size="sm" variant="ghost" title={own ? 'Your email to someone new goes out from the main one' : 'Email to someone new goes out from the main one'} disabled={prefer.isPending} onClick={() => prefer.mutate()}>Make it the main one</Button>}
             <Button size="sm" variant="outline" disabled={test.isPending} onClick={() => test.mutate()}>{test.isPending && <Spinner />}Test it</Button>
+            {m.provider !== 'google' && m.fix !== 'credentials' && <UpdateLogin id={m.id} label="Change the login" />}
             <Disconnect account={m} />
           </div>
         </div>

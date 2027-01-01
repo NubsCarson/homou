@@ -387,7 +387,7 @@ Someone who is not here yet becomes a contact of the type `other` with the sourc
 | `GET /conversations/:id` | also `stranger`: got in touch by themselves, and nobody has said yet who it is |
 | `POST /conversations/:id/keep` `{ as: 'lead' \| 'other' }` | `{ ok }`. The bar for new people goes |
 | `POST /conversations/:id/not-a-contact`, `DELETE` takes it back | `{ ok }`. Out of sight at once, removed after 10 seconds. They are among what was deleted, and what they write stays out until you bring them back |
-| `GET /conversations/left-out` | `{ today, list: LeftOut[] }`: the last week of what no person seems to have written |
+| `GET /conversations/left-out` | `{ today, list: LeftOut[] }`: the last week of what no person seems to have written, from the mailboxes at Google |
 | `POST /conversations/left-out/person` `{ id }` | `{ conversationId }`. Brings in everything from that address that was left out, and whatever comes next, under the name on the list unless it clearly is a company's |
 | `GET /messages?contactId=` | also what others here wrote in the same email threads, with `writer`. `listMessages` without `threads` leaves those out, which is what AI and automations read. `openedAt`: when somebody first opened an email of ours that tracks opens, and `lastOpened` of a conversation in a list says so of the last thing said |
 

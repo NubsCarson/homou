@@ -18,10 +18,12 @@ import { formatPhone, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSecret, setSetting } from '../lib/settings.ts'
 import { liveCalendar, onPulled, onPush } from '../providers/cloud-hooks.ts'
 import { cloudReady, cloudUrl, customerAddress, hasWorkerSecret, queuePush, setWorkerSecret } from '../providers/cloud.ts'
+import { providerOf, SMTP_SUPPORTED } from '../providers/email-adapter.ts'
 import { accountIds, call, GoogleError, inAccount, isConnected, MAIN, mainAccount, signInLink, state, urls } from '../providers/google-auth.ts'
 import { homeCalendar, homeFor } from '../providers/google-calendar.ts'
 import { goesLater } from '../providers/google.ts'
-import { emailProvider, smsProvider } from '../providers/index.ts'
+import { emailProvider, everyday, mailSender, smsProvider } from '../providers/index.ts'
+import { mailboxState } from '../providers/mailbox-keys.ts'
 import { testProvider } from '../providers/test.ts'
 import { setFields } from '../workflows/fields.ts'
 import { notify } from './activity.ts'
@@ -98,9 +100,14 @@ const googleTells = (memberId: string | null = FIRST_ID) => !!homeCalendar(membe
 const placeFor = (a: Pick<Appointment, 'location' | 'assignedId'>) => (waitsForMeet(a.location) && !googleTells(a.assignedId) ? '' : a.location ?? '')
 /** Nothing is promised while Google waits for the owner to sign in again. */
 const signedIn = (id: string) => !inAccount(id, state).problem
+function sendsEmail() {
+  const id = everyday(), at = providerOf(id), { trouble } = mailboxState(id)
+  if (at === 'google') return accountIds().length > 0 && signedIn(mainAccount())
+  return (at !== 'smtp' || SMTP_SUPPORTED) && mailSender(id).connected() && !(trouble?.way === 'out' && trouble.fix)
+}
 const confirms = (ids: string[] = [FIRST_ID]): BookingDoc['confirms'] => {
   const homes = ids.map(id => homeCalendar(id)?.accountId)
-  return homes.every(id => id !== undefined) ? (homes.every(id => (liveCalendar.on() && id === liveAccount()) || signedIn(id)) ? 'google' : null) : accountIds().length && signedIn(mainAccount()) ? 'email' : null
+  return homes.every(id => id !== undefined) ? (homes.every(id => (liveCalendar.on() && id === liveAccount()) || signedIn(id)) ? 'google' : null) : sendsEmail() ? 'email' : null
 }
 
 const CONTACT_TAG = /(\{\{\s*contact\.(?:name|first_name|last_name|email|phone)\s*(?:\|[^}]*)?\}\})/
