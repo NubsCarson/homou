@@ -8,7 +8,7 @@ import { requestApproval } from '../ai/approvals.ts'
 import { db, emailSends, files, messages, workflowPeople, workflowRuns } from '../db/index.ts'
 import { asSeen, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
-import { senderOf, WAITING } from '../providers/google.ts'
+import { goesLater, senderOf } from '../providers/google.ts'
 import { emailProvider } from '../providers/index.ts'
 import { findAppointment } from '../services/calendars.ts'
 import { everybodyAt, findContact } from '../services/contacts.ts'
@@ -28,7 +28,7 @@ import { locate } from './graph.ts'
 import { addressNo, companyKeys, gate, HOLE, isAddress, tagInWords, takesMail } from './people.ts'
 import { HOUR, isOpen, MINUTE, pickWording, startOfDay, usable } from './plan.ts'
 import { alertOnce, findPerson, getWorkflow, setPerson } from './runs.ts'
-import { aboutNothing, aboutVisit, afterApproval, asks, assertFilled, assertUnderCap, attached, firstName, goesLater, LATER, notThere, outOfHours, plain, resumed, short, skip, text, untilSetUp, waitsFor, waitsForLink, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
+import { aboutNothing, aboutVisit, afterApproval, asks, assertFilled, assertUnderCap, attached, firstName, notThere, outOfHours, plain, resumed, short, skip, text, untilItGoes, untilSetUp, waitsFor, waitsForLink, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
 import { keepers, yesOf } from './team.ts'
 import { sayWhen } from './time.ts'
 
@@ -225,7 +225,7 @@ export function writtenBefore(c: Visit, texts: (string | undefined)[], box?: { i
 /** How often the email of a run was tried in a row, since the CRM started. */
 const tries = new Map<string, number>()
 export const forgetTries = (runId: string) => { tries.delete(runId) }
-const TOO_MANY = /too many emails/i, GMAIL_OFF = /turned off in your Google project|domain is not verified|did not accept the (username|API key)/i, REFUSED = /did not accept one of the email addresses|is not an email address/i, MAILBOX_OFF = /not connected|connection dropped|did not answer|could not reach/i
+const TOO_MANY = /too many emails/i, GMAIL_OFF = /turned off in your Google project/i, REFUSED = /did not accept one of the email addresses|is not an email address/i, MAILBOX_OFF = /not connected|connection dropped|did not answer/i
 
 async function goOut(c: Visit, shown: string, note: string, output: Record<string, unknown>, send: () => Promise<MessageView>): Promise<Outcome | Hold> {
   const { run, turn } = c, contactId = run.contactId!
@@ -246,13 +246,13 @@ async function goOut(c: Visit, shown: string, note: string, output: Record<strin
   }
   error ||= m?.error ?? ''
   if (turn) return putBack(c, error, messageId(run.id, c.step.id, c.vars.laps))
-  if (m && goesLater(error)) return { detail: `${LATER}: ${shown}`, output, vars: { sentAt: m.createdAt } }
+  if (m && goesLater(error)) return { detail: `${untilItGoes(error)}: ${shown}`, output, vars: { sentAt: m.createdAt } }
   if (REFUSED.test(error)) return cannot(c, `${error.includes('Gmail') ? 'Gmail' : 'The mail server'} does not take their address`)
   throw new AppError(error || 'It could not be sent')
 }
 /** It did not go out in its turn. Either the mailbox is the trouble, and then nobody loses their place, or it is this person. */
 function putBack(c: Visit, error: string, id: string): Outcome | Hold {
-  const { run, w } = c, turn = c.turn!, waiting = Object.values(WAITING).some(why => error.includes(why)), refused = TOO_MANY.test(error) || GMAIL_OFF.test(error), person = findPerson(w.id, run.contactId)
+  const { run, w } = c, turn = c.turn!, waiting = goesLater(error), refused = TOO_MANY.test(error) || GMAIL_OFF.test(error), person = findPerson(w.id, run.contactId)
   // This try or an earlier one may have worked after all, and then what is written stays.
   const tried = !!db.select({ id: messages.rfcMessageId }).from(messages).where(eq(messages.id, id)).get()?.id
   // Google never took it, so it is written again when its time comes, from any mailbox. Left here, it would go out by itself at any hour as soon as Google is back.

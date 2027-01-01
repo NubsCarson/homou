@@ -106,10 +106,10 @@ export function readyToSend(m: Outgoing, box: Mailbox) {
     db.update(messages).set({ fromAddress: box.email }).where(eq(messages.id, m.id)).run()
     throw new Error(`This was written to go out from ${m.fromAddress}, which is not the address here any more. Retry to send it from ${box.email}.`)
   }
-  const messageId = m.rfcMessageId ?? `<${crypto.randomUUID()}@${domainOf(box.email)}>`, thread = threadOf(m, box.id)
-  db.update(messages).set({ rfcMessageId: messageId }).where(eq(messages.id, m.id)).run()
+  const messageId = m.rfcMessageId ?? `<${box.provider === 'resend' ? `${Date.now()}.` : ''}${crypto.randomUUID()}@${domainOf(box.email)}>`, thread = threadOf(m, box.id)
+  const { changes } = db.update(messages).set({ rfcMessageId: messageId }).where(eq(messages.id, m.id)).run()
   return {
-    prepared: prepareOutgoing(m, box.id, box.email, messageId, thread?.references ?? []), messageId, threadId: thread?.allThreadId ?? messageId,
+    prepared: prepareOutgoing(m, box.id, box.email, messageId, thread?.references ?? []), messageId, threadId: thread?.allThreadId ?? messageId, isStored: changes > 0,
     neverLeft: () => { if (!m.rfcMessageId) db.update(messages).set({ rfcMessageId: null }).where(eq(messages.id, m.id)).run() },
   }
 }

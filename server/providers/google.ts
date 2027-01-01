@@ -8,11 +8,12 @@ import type { MessageProvider, SendResult } from './index.ts'
 
 export { senderOf, TRACK_HEADER }
 
-/** Emails that failed for one of these reasons go out by themselves once Google can be reached. */
 export const WAITING = {
   sign_in: 'Google needs you to sign in again. This email goes out by itself once you do.',
   offline: 'No connection to Google. This email goes out by itself once you are back online.',
+  mailbox: 'This email goes out by itself once the mailbox works again.',
 }
+export const goesLater = (said: string | null | undefined) => Object.values(WAITING).some(why => said?.includes(why))
 /** Put together, an email needs several times its size in memory, and an object at Cloudflare has 128 MB for everything. */
 const MAX_BYTES = (process.env.CRM_HOST === 'cloudflare' ? 25 : 35) * 1024 * 1024
 

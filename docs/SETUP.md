@@ -165,7 +165,7 @@ Email without Google: Proton, Fastmail, Zoho and every mail server that knows SM
 
 New mail is looked for every two minutes, and right before a follow-up of an automation goes out. What came in before you connected it stays where it is, and nothing is marked, moved or deleted there. What you send from another mail app does not show up in Homou.
 
-Your password stays on this computer, locked up, and is only ever sent to the server it was saved for, over an encrypted line. These mailboxes work while your CRM runs on your own computer. Microsoft takes no passwords any more, so Outlook does not work this way.
+Your password stays on this computer, locked up, and is only ever sent to the server it was saved for, over an encrypted line. While your CRM runs at Cloudflare these mailboxes stand still, because Cloudflare opens no connection to a mail server. Microsoft takes no passwords any more, so Outlook does not work this way.
 
 ## Resend
 

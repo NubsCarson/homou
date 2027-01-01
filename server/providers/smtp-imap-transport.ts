@@ -1,5 +1,6 @@
 import { once } from 'node:events'
 import net from 'node:net'
+import { Readable } from 'node:stream'
 import tls from 'node:tls'
 import nodemailer from 'nodemailer'
 import type { ImapConfig, SmtpConfig } from '../../shared/campaigns.ts'
@@ -12,6 +13,7 @@ export type SmtpSendInput = { from: string; to: string[]; raw: Buffer }
 
 const CONNECT_TIMEOUT = 15_000
 const IDLE_TIMEOUT = 30_000
+const SEND_TIMEOUT = 120_000
 const FIRST_LOOK = 50
 const START = 500_000
 const MOST_BYTES = 100 * 1024 * 1024
@@ -20,19 +22,26 @@ const WEEK = 7 * 86_400_000
 const isThisComputer = (host: string) => /^(localhost|127(\.\d{1,3}){3}|::1)$/i.test(host)
 const failed = (code: string, message: string) => Object.assign(new Error(message), { code })
 
-const smtpTransport = (cfg: SmtpConfig, pass: string) => nodemailer.createTransport({
+const smtpTransport = (cfg: SmtpConfig, pass: string, socketTimeout = IDLE_TIMEOUT) => nodemailer.createTransport({
   host: cfg.host, port: cfg.port, secure: cfg.secure, requireTLS: !cfg.secure && !isThisComputer(cfg.host),
   auth: { user: cfg.user, pass },
   tls: { rejectUnauthorized: !isThisComputer(cfg.host) },
-  connectionTimeout: CONNECT_TIMEOUT, greetingTimeout: CONNECT_TIMEOUT, socketTimeout: IDLE_TIMEOUT,
+  connectionTimeout: CONNECT_TIMEOUT, greetingTimeout: CONNECT_TIMEOUT, socketTimeout,
 })
 export async function verifySmtp(cfg: SmtpConfig, pass: string): Promise<void> {
   const transport = smtpTransport(cfg, pass)
   try { await transport.verify() } finally { transport.close() }
 }
+export const leaving: { before: () => Promise<void> } = { before: async () => {} }
 export async function sendSmtp(cfg: SmtpConfig, pass: string, { from, to, raw }: SmtpSendInput): Promise<void> {
-  const transport = smtpTransport(cfg, pass)
-  try { await transport.sendMail({ envelope: { from, to }, raw }) } finally { transport.close() }
+  await leaving.before()
+  const transport = smtpTransport(cfg, pass, SEND_TIMEOUT)
+  let begun = false
+  const content = Readable.from((function* () { begun = true; yield raw })())
+  try {
+    const { envelope, rejected } = await transport.sendMail({ envelope: { from, to }, raw: content })
+    if (rejected.includes(envelope.to[0])) throw failed('EADDRESS', 'Only the copies were accepted')
+  } catch (err) { throw Object.assign(err as Error, { begun }) } finally { transport.close() }
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']

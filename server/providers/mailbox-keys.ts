@@ -25,7 +25,11 @@ const HOUR = 3_600_000
 export const passesSoon = ({ passes, since }: Trouble) => !!passes && Date.now() - since < HOUR
 export function noteTrouble(id: string, way: Trouble['way'], said: Said) {
   const row = mailboxRow(id), before = mailboxState(id).trouble
-  if (!row || before?.message === said.message) return
+  if (!row) return
+  if (before?.message === said.message) {
+    if (way === 'out' && before.way === 'in') patchMailbox(id, { trouble: { ...before, way } })
+    return
+  }
   patchMailbox(id, { trouble: { ...said, way, since: before?.passes && said.passes ? before.since : Date.now() } })
   changed('mailboxes', 'connections', 'me')
   if (said.fix === 'credentials') notify(`${row.email} needs its login again`, { group: 'sign_in', who: row.email, body: 'Its email is paused until you update it.', ...toPerson(id), link: row.memberId ? MY_ACCOUNT : `/workflows?tab=mailboxes&box=${id}` })

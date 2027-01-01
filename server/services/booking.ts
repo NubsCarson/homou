@@ -20,6 +20,7 @@ import { liveCalendar, onPulled, onPush } from '../providers/cloud-hooks.ts'
 import { cloudReady, cloudUrl, customerAddress, hasWorkerSecret, queuePush, setWorkerSecret } from '../providers/cloud.ts'
 import { accountIds, call, GoogleError, inAccount, isConnected, MAIN, mainAccount, signInLink, state, urls } from '../providers/google-auth.ts'
 import { homeCalendar, homeFor } from '../providers/google-calendar.ts'
+import { goesLater } from '../providers/google.ts'
 import { emailProvider, smsProvider } from '../providers/index.ts'
 import { testProvider } from '../providers/test.ts'
 import { setFields } from '../workflows/fields.ts'
@@ -306,10 +307,11 @@ export async function confirmByEmail(a: AppointmentView, moved = false) {
     page.thanks, url && guestText(url, page),
   ].filter(l => !!l) as string[]
   try {
-    await runAs({ actor: 'workflow', depth: 1 }, () => sendMessage({
+    const m = await runAs({ actor: 'workflow', depth: 1 }, () => sendMessage({
       contactId: a.contactId!, channel: 'email', to: guestEmail(a), subject: `${moved ? 'New time' : 'Booked'}: ${page.name}, ${format(start, 'EEE, MMM d')} at ${format(start, 'h:mm a')}`,
       body: lines.join('\n\n'), html: asLinkedHtml(lines.join('\n\n')), ...(a.assignedId && !alone() && { as: { kind: 'member', id: a.assignedId, otherwise: 'usual' } as const }),
     }))
+    if (m.status === 'failed' && !goesLater(m.error)) tell(`${contact.name} did not get a confirmation`, a, m.error)
   } catch (err) {
     // Without a connection the page already said that no email comes.
     if (!(err instanceof AppError)) throw err

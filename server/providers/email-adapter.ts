@@ -5,8 +5,10 @@ import { teamAddress } from '../lib/address.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
 import { getSetting, removeSetting } from '../lib/settings.ts'
+import { every } from '../lib/ticker.ts'
 import { mailboxRow } from './email-compose.ts'
 import { accountIds, inAccount, isConnected, MAIN, mainAccount, state, teammates } from './google-auth.ts'
+import { boxesThatWait, sendWaiting } from './google-mail.ts'
 import { accountHealth, checkGoogle, deleteMailOf, disconnectAccount, mailCount, mailReadSince as gmailReadSince, refreshMailbox } from './google-sync.ts'
 import { google, mailbox as googleMailbox } from './google.ts'
 import type { MessageProvider } from './index.ts'
@@ -60,13 +62,30 @@ export async function checkMailServer(m: Mailbox): Promise<void> {
     } else await tryServers({ smtp: m.config!.smtp!, smtpPass: keys.smtpPass!, imap: m.config!.imap, imapPass: keys.imapPass ?? '' })
   } catch (err) {
     if (!(err instanceof AppError)) throw err
-    return noteTrouble(m.id, 'out', { message: err.message, fix: err.status === 400 ? 'credentials' : null, passes: err.status !== 400 })
+    return noteTrouble(m.id, err.code === 'imap' ? 'in' : 'out', { message: err.message, fix: err.status === 400 ? 'credentials' : null, passes: err.status !== 400 })
   }
   endTrouble(m.id)
   await readMailbox(m.id).catch(() => {})
 }
 export const refreshAnyMailbox = (id: string, maxAgeMs: number): Promise<void> => (providerOf(id) === 'google' ? refreshMailbox(id, maxAgeMs) : refreshImapMailbox(id, maxAgeMs))
 export const mailReadSince = (at: number) => gmailReadSince(at) && imapReadSince(at)
+
+export function cannotSend(id: string): boolean {
+  const m = mailboxRow(id), { trouble } = mailboxState(id)
+  return !!m && m.provider !== 'google' && (!isProviderConnected(m) || (m.provider === 'smtp' && !SMTP_SUPPORTED) || (trouble?.way === 'out' && !!trouble.fix))
+}
+const MINUTE = 60_000, notBefore = new Map<string, number>()
+export async function sendWaitingElsewhere(): Promise<void> {
+  for (const id of boxesThatWait()) {
+    const m = mailboxRow(id)
+    if (!m || m.provider === 'google' || cannotSend(id) || mailboxState(id).trouble?.fix || Date.now() < (notBefore.get(id) ?? 0)) continue
+    await checkMailServer(m)
+    if (mailboxState(id).trouble) continue
+    await sendWaiting(id)
+    if (boxesThatWait().includes(id)) notBefore.set(id, Date.now() + 10 * MINUTE)
+  }
+}
+export const startWaiting = () => { every(MINUTE, 'waiting email', sendWaitingElsewhere) }
 
 const cameFrom = (id: string) => and(eq(messages.channel, 'email'), eq(messages.mailboxId, id), inArray(messages.source, ['contact', 'sync']))
 export const mailCountAny = (id: string): number => (providerOf(id) === 'google' ? mailCount(id) : withDeleted(() => db.select({ n: count() }).from(messages).where(cameFrom(id)).get()!.n))

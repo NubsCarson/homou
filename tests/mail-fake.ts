@@ -58,7 +58,7 @@ export class FakeMailServer {
       this.heard.push(line)
       if (step === 'login') { step = 'commands'; return login(line, talk) }
       const no = this.smtpSays?.(line)
-      if (no) return talk.say(no)
+      if (no) return no === 'HANG UP' ? talk.end() : talk.say(no)
       if (/^EHLO/i.test(line)) return talk.say(`250-mail.example.com\r\n${this.startTls && !safe ? '250-STARTTLS\r\n' : ''}250 AUTH PLAIN\r\n`)
       if (/^STARTTLS/i.test(line) && !this.startTls) return talk.say('502 Not here\r\n')
       if (/^STARTTLS/i.test(line)) { safe = true; talk.say('220 Go on\r\n'); return talk.toTls() }
