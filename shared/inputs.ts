@@ -219,3 +219,10 @@ export const assignInput = z.object({
 })
 /** Who rings on a number, one group after the other. */
 export const ringInput = z.array(z.union([z.literal('everyone'), z.array(id.refine(v => !isPhone(v) || /^\+[1-9]\d{7,14}(@[\w-]+)?$/.test(v), 'Write the whole phone number')).min(1).max(10)])).min(1).max(5).nullable()
+
+const mailServer = z.object({ host: z.string().trim().toLowerCase().max(255).regex(/^[a-z0-9.:-]+$/, 'Write only the name of the server, such as smtp.example.com'), port: between(1, 65_535, 'A port is a number from 1 to 65535', 'A port is a number from 1 to 65535'), secure: z.boolean(), user: z.string().trim().min(1, 'Type the username').max(320) })
+export const mailboxLoginInput = z.object({
+  apiKey: z.string().trim().max(500), webhookSecret: z.union([z.literal(''), z.string().trim().min(16, 'A signing secret has at least 16 characters').max(500)]),
+  smtp: mailServer, smtpPass: z.string().max(500), imap: mailServer.extend({ mailbox: z.string().trim().min(1).max(200).default('INBOX') }).nullable(), imapPass: z.string().max(500),
+}).partial()
+export const connectMailboxInput = mailboxLoginInput.extend({ provider: z.enum(['resend', 'smtp']), email: z.string().trim().toLowerCase().max(320).pipe(z.email('That is not an email address')), name: z.string().trim().max(200).optional() })

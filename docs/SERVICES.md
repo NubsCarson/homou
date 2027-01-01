@@ -87,6 +87,34 @@ Signed-in sites are read in a window that is never shown (`desktop/pages.ts`). T
 - An email that waited for Google asks again before it goes out by itself: a reply since, the never-email list, a pause, the hours, and whether the automation is over for them.
 - After waking up nothing goes on until every mailbox was read, or 10 minutes have passed.
 
+## Resend
+Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has tried it with a real account yet.
+- **It gives every email another Message-ID** than the one it was sent with. So our own ID also stands in `References`, and a reply carries it back. The inbox check cannot find such an email, so it is not offered.
+- **The webhook `email.received` has no text in it.** The email is fetched with its ID, which needs a key with full access. A webhook hears of the whole account, so what went to another address is left alone.
+- An answer that is not a 200 makes them send the same event again. The ID of the email keeps it from coming in twice. When the whole email cannot be fetched, the answer is a 502, so no file gets lost.
+- **`email.bounced` names in `to` whom it was about.** When that is only somebody in copy, the person it was written to got it: you hear of it, and nobody is blocked.
+- The same `Idempotency-Key` sends an email once, for 24 hours, and the same key with another text is a 409. So the key is our Message-ID. A try that may have worked keeps it and is made again with it. Whatever Resend dropped or sent back gets a new one, or nothing would go out. The time of the first try stands in front of the ID: after 23 hours only a person sends it again.
+- An email may have 40 MB with its files written as base64, which makes them a third bigger. Handing it over has two minutes.
+- A wrong key is a 400, 401 or 403, depending on what was asked. Only the words say which it is.
+- A 429 is two things. `rate_limit_exceeded` is over in a second, so the same request is made again. The quota of a day or a month is used up, and then the mailbox rests.
+
+## Mail servers
+- **Proton Mail Bridge** listens on this computer with a certificate it made itself. That one is taken here and nowhere else. Online, `127.0.0.1` is another machine, so a mailbox through Bridge stays behind. The list before the move to Vercel says so.
+- **Cloudflare opens no connection to a mail server.** Such a mailbox counts as not connected there, and its people wait. Practice mode goes off with it, or what used to go out for real would quietly turn into practice.
+- **A server elsewhere has to encrypt** before the password goes out, also when it says that it cannot.
+- Reading asks for the folder with `EXAMINE`, so nothing is marked as read over there. How far it got is the number of the last email (`UID`). When a server counts anew (`UIDVALIDITY`), everything since a week before the last complete look is read again, and from there it goes on by the new numbers. What is here already is known by its Message-ID, or by a fingerprint of the email itself (`id` in `ImapFetched`), never by its number.
+- After such a move a server may say that every old email came in today. So emails whose own date is more than two weeks before the last look are left out that one time.
+- The name of a folder goes out in a spelling of its own (modified UTF-7): "Büro" is `B&APw-ro` and "&" is `&-`.
+- **One bad email must not hold up the others.** Each one is marked before it is asked for, so whatever happens to it, the next look goes on behind it. It is tried again after 1, 2, 4 and more minutes, seven times in all. When the whole of it does not come, only the first 500 KB are asked for: who wrote and a "stop" are in there, and files are left out. After about two hours the bell says that one could not be read.
+- A list writes its own lines below an email that is encoded as base64. Only what is above them is decoded, or a "stop" up there turns into nonsense.
+- Gmail reads the Bcc line of an email and takes it out. Other servers pass it on to everybody, so it is not written at all.
+- **Whatever goes wrong before an email is handed over has nothing to do with that email.** So it waits, as with Google, here and at Resend (`WAITING.mailbox`). Once a minute the CRM looks whether the mailbox works again, reads what came in and sends what waited (`sendWaitingElsewhere`). It does not look while only you can help, such as with a refused login.
+- A server can refuse the person and still take the copies. nodemailer calls that sent, so `sendSmtp` looks at who was refused. The copies are out by then, so it is not tried again by itself.
+- Some servers give an email another Message-ID, such as Amazon SES. So our own stands in `References` here too.
+- When the connection breaks right after the email was handed over, nobody knows whether it went out, and there is no Sent folder to look in. An automation does not send that one again, only a person does.
+- A login that was refused is not tried again by itself, because some providers lock the account. Everything else is: a certificate that ran out, a folder that is not there, or a server with an error of its own (`SERVERBUG`), also when it says so to the login.
+- qmail tells of a bounce in one plain text, with the address as `<name@example.com>:` and a copy of the email below. So both are looked for in the text too.
+
 ## Twilio
 - **No public address needed.** Incoming texts can be listed even when no webhook is set. Calls connect from the browser outwards. What happens while the CRM is closed (ringing, voicemail) is a small script in the owner's own Twilio account.
 - **A trial account does not work.** It blocks recording, calling a browser and texts in your own words.
@@ -206,7 +234,7 @@ Read on 2026-12-25. The CRM runs there in one [Sandbox](https://vercel.com/docs/
 4. **It lives for 24 hours at most.** So the next one takes over every night: it brings everything along while the old one still works, asks it to stop, and the old one sends late visitors on. Nobody notices.
 5. **Its disk is gone with it, and a [Drive](https://vercel.com/docs/drives/files) is not safe for a database.** Changes there wait to be saved, and are lost when the drive stops. So what SQLite writes goes to Supabase, and nothing leaves the CRM before it is there (`keep.ts`).
 6. **Two at once cannot both save.** One note in Supabase (`crm._online`) names the pieces of the database. It is only replaced by whoever read the last one, in one step. Tried with 24 connections at once on a real Postgres.
-7. **A machine that was frozen may not know that it was replaced.** So it asks once more right before anything leaves, and an answer older than five seconds does not count.
+7. **A machine that was frozen may not know that it was replaced.** So it asks once more right before anything leaves, and an answer older than five seconds does not count. An email through a mail server opens a connection of its own, so `sendSmtp` asks by itself (`leaving`).
 8. **The door has no token of the owner.** Vercel gives each call a pass for this one project. The token stays on the owner's computer.
 9. **The free plan does not do.** It is for personal use only, a machine stops after 45 minutes, and the clock that looks after it runs once a day.
 10. **Vercel recommends Functions for apps, and Sandboxes for code nobody trusts,** because a session ends. That is answered by 4. No rule against it was found in the terms or the fair use page.

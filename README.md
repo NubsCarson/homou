@@ -98,6 +98,8 @@ Nothing has to be connected to start. Each one adds something, and the CRM shows
 | **Any other AI** | The same, instead of Claude or next to it: ChatGPT, Gemini, Grok, OpenRouter, Mistral, DeepSeek, Groq, Perplexity | An API key, or your ChatGPT plan | Part of your ChatGPT plan, or pay per use |
 | **Ollama** | AI models that run on your own computer | A strong computer | Free |
 | **Google** | Email and calendar, any number of inboxes | A Google account and 15 minutes for the setup, or an AI agent that does the clicking | Free |
+| **Other mailboxes** | Email with Proton, Fastmail, Zoho or any mail server. Not while the CRM runs at Cloudflare | The password, or an app password | Free |
+| **Resend** | Sends email from your own domain. Replies come in once the CRM runs online | A Resend account and a domain | Free to start |
 | **Twilio** | Texts, calls, voicemail | A Twilio account that is not on trial | About $1.15 a month for a number, 1 cent a text, 1 to 2 cents a minute. US texting needs a registration: $19.50 once and $1.50 a month for most businesses, $2 a month without a tax ID |
 | **Cloudflare** | Puts your websites, forms, booking links, website chat and email open tracking online, with one-click unsubscribe. Sells domains. Can run your whole CRM | A Cloudflare account. To buy a domain, a card on it | Free to start. A domain costs what Cloudflare pays for it, for each year |
 | **Vercel** | Can run your whole CRM, with your data in your Supabase | A Vercel account on the Pro plan, and Supabase | From about $34 a month. An estimate, Vercel sets the prices |

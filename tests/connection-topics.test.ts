@@ -42,7 +42,7 @@ afterEach(() => { act(() => root.unmount()); box.remove(); history.replaceState(
 describe('the list of connections', () => {
   it('has every connection once, and keeps the addresses that are already out there', () => {
     const keys: string[] = TOPICS.flatMap(t => t.cards.map(c => c.key))
-    expect([...keys].sort()).toEqual([...COMPANIES, 'cloud', 'vercel', 'github', 'google', 'phone', 'supabase'].sort())
+    expect([...keys].sort()).toEqual([...COMPANIES, 'cloud', 'vercel', 'github', 'google', 'phone', 'resend', 'smtp', 'supabase'].sort())
     // Topics and cards are both places on the same page.
     const ids = [...TOPICS.map(t => t.key), ...keys]
     expect(new Set(ids).size).toBe(ids.length)

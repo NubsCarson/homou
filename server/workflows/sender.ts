@@ -8,7 +8,7 @@ import { emit, onEvent, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 import { every } from '../lib/ticker.ts'
-import { refreshMailbox } from '../providers/google-sync.ts'
+import { refreshAnyMailbox } from '../providers/email-adapter.ts'
 import { notify } from '../services/activity.ts'
 import { statsByVariant } from '../services/email-report.ts'
 import { accountFor, listMailboxes } from '../services/mailboxes.ts'
@@ -51,7 +51,7 @@ async function takeTurn(w: Workflow, from: Box, all: MailboxView[] = []): Promis
   const read = async () => {
     if (w.practice) return true
     const replyTo = all.find(m => m.id === from.id)?.replyTo
-    try { for (const id of new Set([from.id, (replyTo && accountFor(replyTo)) || from.id])) await refreshMailbox(id, FRESH); await heard(); return true } catch { resting.set(from.id, Date.now() + 5 * MINUTE); return false }
+    try { for (const id of new Set([from.id, (replyTo && accountFor(replyTo)) || from.id])) await refreshAnyMailbox(id, FRESH); await heard(); return true } catch { resting.set(from.id, Date.now() + 5 * MINUTE); return false }
   }
   for (const [kind, find] of (s.followUpsFirst ? [['next', next], ['fresh', fresh]] : [['fresh', fresh], ['next', next]]) as ['next' | 'fresh', () => string[]][]) {
     const people = find()

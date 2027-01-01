@@ -353,17 +353,19 @@ More than 25 at once need the right `bulk`.
 | `DELETE /fields/:id` | `{ usedBy }`. What was filled in is kept |
 
 ## Mailboxes (`server/routes/mailboxes.ts`)
-Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from any Workspace or plain Gmail. `main` is the one everyday email to someone new goes out from. Any of them can share its calendar.
+Types in `shared/campaigns.ts`. A mailbox is a connected Google account, from any Workspace or plain Gmail, or one at another mail server or Resend (`provider`). `config` has the servers of the second kind and never a password. `readsMail`: what people write to it comes in. At Cloudflare one at a mail server is not `connected`, and `problem` says why. `main` is the one everyday email to someone new goes out from. Any of them can share its calendar.
 
 | Route | Returns |
 |---|---|
 | `GET /mailboxes` | `MailboxView[]`, main first |
 | `PATCH /mailboxes/:id` `{ name?, signature?, paused?, dailyLimit?, rampUp?, rampStart?, rampStep?, gapMin?, gapExtra?, tags?, replyTo?, skipWords?, knownOnly?, importDays?: 0 \| 30, main?: true, syncMail?, newContactsFromMail?, syncCalendar? }` | `MailboxView`. `paused` is only about automations: writing by hand, incoming email and the calendar go on. `paused: false` also ends a rest and forgives what came back before. `newContactsFromMail` and `knownOnly` are the two answers to whose emails come in, and either one ends `asksWhose`. 409 `sign_in` when Google was never asked for its calendar |
+| `POST /mailboxes/connect` `{ provider: 'smtp' \| 'resend', email, name?, smtp?, smtpPass?, imap?, imapPass?, apiKey?, webhookSecret? }` | `MailboxView`. `smtp` and `imap` are `{ host, port, secure, user }`, `imap` also has `mailbox`, the folder. Tries it first and saves nothing when it fails. 409 when the address is connected already |
+| `PATCH /mailboxes/:id/credentials`, the same without `provider` and `email` | `MailboxView`. What is left out stays as it is. Another server needs its password again, also when its name came in from Supabase. `imap: null`: it only sends. An empty `webhookSecret`: replies stop coming in from Resend |
 | `PATCH /mailboxes` `{ ids, patch }` | `MailboxView[]`, all of them. The same change for many. `patch` takes `addTags` and `removeTags` instead of `tags` |
 | `GET /mailboxes/today` | `{ text }`: what holds emails to lists back today, in a sentence or two |
 | `GET /mailboxes/protection`, `PATCH /mailboxes/protection` `{ bounceLimit?, bounceAfter?, perCompany?, firstPlain?, defaults? }` | `Protection`. Counts for every automation and mailbox. `defaults` is what a new list of people starts with, with `windows` for the sending hours |
 | `POST /mailboxes/:id/inbox-check` `{ workflowId, stepId, wordingId }` | `MailboxView`. Sends that email for real to the owner's other mailboxes. Where each landed comes into `inboxCheck` by itself. 429 after 3 on a day. Counted nowhere |
-| `POST /mailboxes/:id/check` | `MailboxView` after looking up SPF, DKIM, DMARC and MX |
+| `POST /mailboxes/:id/check` | `MailboxView` after looking up SPF, DKIM, DMARC and MX and signing in |
 | `DELETE /mailboxes/:id?deleteMail=true` | `{ ok: true }`. Signs out at Google. Its numbers stay |
 | `GET /mailboxes/:id/mail` | `{ count }` of emails here that came from it, which `deleteMail` takes out |
 | `GET /mailboxes/wanted`, `PUT /mailboxes/wanted` `{ emails }` | `string[]` addresses that still have to be connected |
@@ -385,7 +387,7 @@ Someone who is not here yet becomes a contact of the type `other` with the sourc
 | `GET /conversations/:id` | also `stranger`: got in touch by themselves, and nobody has said yet who it is |
 | `POST /conversations/:id/keep` `{ as: 'lead' \| 'other' }` | `{ ok }`. The bar for new people goes |
 | `POST /conversations/:id/not-a-contact`, `DELETE` takes it back | `{ ok }`. Out of sight at once, removed after 10 seconds. They are among what was deleted, and what they write stays out until you bring them back |
-| `GET /conversations/left-out` | `{ today, list: LeftOut[] }`: the last week of what no person seems to have written |
+| `GET /conversations/left-out` | `{ today, list: LeftOut[] }`: the last week of what no person seems to have written, from the mailboxes at Google |
 | `POST /conversations/left-out/person` `{ id }` | `{ conversationId }`. Brings in everything from that address that was left out, and whatever comes next, under the name on the list unless it clearly is a company's |
 | `GET /messages?contactId=` | also what others here wrote in the same email threads, with `writer`. `listMessages` without `threads` leaves those out, which is what AI and automations read. `openedAt`: when somebody first opened an email of ours that tracks opens, and `lastOpened` of a conversation in a list says so of the last thing said |
 
@@ -724,7 +726,7 @@ What to know when you change something:
 
 | Route | Returns |
 |---|---|
-| `GET /connections` | what is connected, for every screen that needs to know |
+| `GET /connections` | what is connected, for every screen that needs to know. `google.connected` and `google.email` are the mailbox that email goes out from, also one that is not at Google |
 | `GET /connections/cards` | `ConnectionCard[]`, in the order of `TOPICS`. Topic `connections`, which `changed()` adds to everything that can change a card. From what is known already, nobody is asked. A `problem` shows as a bar above every screen (`connection-banner.tsx`), unless it is `quiet`: it passes by itself, or was never set up. A new one only has to be returned from `NOW` in `connection-tests.ts` |
 | `GET /connections/needs` | `NeedStates`: `on`, `soon` or `off` for everything in `shared/needs.ts`. Topic `needs`, which only changes when one of them does |
 | `POST /connections/:key/test` `{ kind?, account?, phone? }` | the cards, at once. How it goes shows up in `test`, step by step. `kind`: `check` is free. `text` and `call` go to the owner's own phone and cost money, so only a button with the price on it may ask for them |
@@ -904,6 +906,7 @@ In front of every route, so no service has to think of it. Two ports: `home` (47
 | `POST /in/link` `{ token }` | `{ kind, name, business, email }`, without using it up. When they have a login in another workspace also `has: true`, `signedIn` (this browser is signed in as them) and `by`, whom to ask when they do not know the password. 410 `used` when it does not work any more, with `data.by`, whom to ask |
 | `POST /in/accept` `{ token, password?, email? }` | `{ ok }` with a session. `email` when `/in/link` had none. After `has` without `password`, once they signed in with `/in/password` and `/in/code`: they are in here with the login they have. 401 `sign_in` before that, 403 `other` when somebody else is signed in, 409 `has_login` for a new password. Online every route but `GET /me`, `POST /me/code` and `POST /me/prove` answers 403 `no_code` until the six digits are set up |
 | `POST /in/lost` | Only at the computer itself: `{ file }`, a page in the data folder that leads to a new password for the first person |
+| `POST /in/email/:mailboxId` | For Resend and an Email Worker at Cloudflare. The body is the email as `message/rfc822`, JSON `{ from, to?, cc?, subject?, text?, html?, message_id?, headers? }`, or an event of Resend. Needs the signing secret of the mailbox, as `X-Homou-Webhook-Secret`, `Authorization: Bearer` or the signature of Resend. `{ ok, status }`: stored, partly (its files could not be saved), duplicate, bounced, unsubscribed, noted or ignored. The Email Worker forwards everything that is not `stored`, because Cloudflare keeps no email. 401 without the secret, 404 when the mailbox has none, 502 when the email cannot be fetched at Resend, which then sends the event again |
 | `POST /in/out` | `{ ok }`, signed out of every workspace, and the browser forgets what it kept |
 
 Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in which order.
@@ -963,7 +966,7 @@ Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in w
 | Automation, `assigned` or `member` | that person's, then `otherwise`. The same for texts and emails when they are paused, because they could not read the answer |
 | Agent, a yes to its question | its own choice, not the person who said yes |
 
-Alone whose number it is counts for nothing, so all of it is the rule from before.
+Alone whose number it is counts for nothing, so all of it is the rule from before. What somebody wrote in the chat on a website is no email, so it says nothing about which mailbox they know (`REAL_EMAIL` in `email-compose.ts`).
 
 ### Whose AI pays
 Anthropic does not allow other people's requests to go through somebody's Claude plan ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). So a plan (`mode: 'signin'`, of any company) only ever does what the first person asks at the computer itself, and what their own agents and automations do. Whatever a teammate asks or starts by hand, and every agent or automation a teammate made (`member_id`), needs a key. Without one it is off for them, with one plain line why. Nothing of the first person's stops on the day somebody joins.

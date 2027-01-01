@@ -10,6 +10,8 @@ const LIST = [
   { key: 'ai', name: 'AI models', about: 'Writes, answers and runs your agents. One is enough.', cards: AI_CARDS },
   { key: 'email', name: 'Email and calendar', about: 'Your inbox and your meetings in here.', cards: [
     { key: 'google', name: 'Google', gives: 'Gmail and Google Workspace, with email and calendar.', costs: 'Free', words: 'email gmail calendar mailbox inbox workspace two-way sync' },
+    { key: 'resend', name: 'Resend', gives: 'Sends email from your own domain.', costs: 'Free to start', words: 'email mailbox domain api sending cold email', more: true },
+    { key: 'smtp', name: 'Other mailboxes', gives: 'Proton, Fastmail, Zoho or any mail server.', costs: 'Free', words: 'email mailbox inbox smtp imap proton bridge fastmail zoho mail server host', more: true },
   ] },
   { key: 'texts', name: 'Texts and calls', about: 'A phone number of your own.', cards: [
     { key: 'phone', name: 'Twilio', gives: 'Texts, calls and voicemail, on one number or many.', costs: 'About $1.15 a month, plus use', words: 'phone sms texts calls voicemail numbers' },
@@ -38,7 +40,7 @@ export const cardLink = (key: ConnectionKey) => `/settings/connections#${key}`
 export const MY_ACCOUNT = '/settings/profile#connections'
 
 /** What solves something. Without `url` it is solved inside the card. */
-export type Fix = { label: string; url?: string; /** Sign this Google account in again. */ account?: { id: string; email: string } }
+export type Fix = { label: string; url?: string; /** Sign this Google account in again. */ account?: { id: string; email: string }; mailbox?: string }
 export type ConnectionCard = {
   key: ConnectionKey
   /** started: signed in, but something is left to do before it works. busy: connected and still getting ready. */

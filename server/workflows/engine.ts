@@ -5,7 +5,7 @@ import { aiRuns, approvals, db, messages, withDeleted, workflowPeople, workflowR
 import { changed, currentActor, eventsSettled, runAs } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
-import { mailReadSince } from '../providers/google-sync.ts'
+import { mailReadSince } from '../providers/email-adapter.ts'
 import { connectionStatus } from '../providers/index.ts'
 import { findAppointment } from '../services/calendars.ts'
 import { findContact } from '../services/contacts.ts'

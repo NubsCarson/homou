@@ -7,6 +7,8 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 - [Claude](#claude)
 - [Supabase](#supabase)
 - [Google, with one or many inboxes](#google-with-one-or-many-inboxes)
+- [Other mailboxes](#other-mailboxes)
+- [Resend](#resend)
 - [Cloudflare](#cloudflare)
 - [Vercel](#vercel)
 - [Booking links](#booking-links)
@@ -34,7 +36,7 @@ You can use the CRM right away. Everything below is optional, in any order. The 
 |---|---|
 | Contacts, companies, opportunities, tasks, your calendar, files, reports, templates, import, export, backups | right here, with nothing connected |
 | Automations and planned messages | right here as [practice](#practice-mode). For real once what they send with is connected, and while this computer is on |
-| Email, Google Calendar, Meet links, invitations | with [Google](#google-with-one-or-many-inboxes) |
+| Email, Google Calendar, Meet links, invitations | with [Google](#google-with-one-or-many-inboxes). Email alone also with [any other mailbox](#other-mailboxes) or [Resend](#resend) |
 | Texts, calls in the CRM, voicemail | with [Twilio](#twilio) and a phone number. Texts to US phones also need a registration, which takes a few days |
 | Building websites and forms, and looking at them | right here, with nothing connected |
 | Putting them online, booking links, website chat, unsubscribe links, who opened or clicked | with [Cloudflare](#cloudflare). It puts small pages online, and the CRM stays on your computer |
@@ -151,6 +153,31 @@ Only your own Gmail? Choose the shorter way at the top.
 An app that Google has not checked itself takes 100 accounts in total. Need more? Make a second app.
 
 It brings in the last 90 days of email with people who are already in your contacts. Whoever else writes comes in from then on, if you chose everybody. A teammate's own account brings in nothing from before.
+
+## Other mailboxes
+
+Email without Google: Proton, Fastmail, Zoho and every mail server that knows SMTP and IMAP. Go to **Settings > Connections > Other mailboxes**, choose where your mailbox is and type the password.
+
+- **Proton Mail:** install Proton Mail Bridge on the same computer and sign in there. Bridge comes with the paid plans. It shows a password of its own for your mailbox, and that one goes into Homou.
+- **Fastmail:** make an app password in the settings, under Privacy & Security.
+- **Zoho Mail:** switch IMAP on in the settings of Zoho Mail first. With your own domain its servers can have other names. Zoho shows them, and you change them under **More options**.
+- **Another mail server:** type the SMTP server and the IMAP server with their ports, as the help pages of your provider name them. Ports 465 and 993 use SSL/TLS, any other one STARTTLS, and you can change that under **More options**. Without an IMAP server it only sends.
+
+To change the password or a server later, open the mailbox and choose **Change the login**.
+
+New mail is looked for every two minutes, and right before a follow-up of an automation goes out. What came in before you connected it stays where it is, and nothing is marked, moved or deleted there. What you send from another mail app does not show up in Homou.
+
+Your password stays on this computer, locked up, and is only ever sent to the server it was saved for, over an encrypted line. These mailboxes do not work while your CRM runs at Cloudflare, which opens no connection to a mail server. Microsoft takes no passwords any more, so Outlook does not work this way.
+
+## Resend
+
+Sends email from your own domain, for people who have an account there. Go to **Settings > Connections > Resend**.
+
+1. Add your domain at Resend, put its records where you bought the domain, and wait until it says "Verified".
+2. Make an API key with **Full access** and paste it here, with the address you write from.
+3. **Replies and bounces** come in once your CRM [runs online](#run-it-online), because Resend has to reach it. The card shows the address and the events for a webhook at Resend. Paste the signing secret that Resend shows for it. Until then, choose another mailbox of yours under **Replies go to**.
+
+Does the email of your domain come in at Cloudflare? Under **More options** the card has the code for an Email Worker that passes it on. What does not come in at Homou, it forwards to an inbox of yours, such as an email from somebody who is not in your contacts.
 
 ## Cloudflare
 
@@ -408,6 +435,7 @@ Every card under **Settings > Connections** has a **Test it** button. It does wh
 | Claude | One short question | Far less than a cent, or part of your plan |
 | Supabase | Writes a record and a file, reads them and deletes them | Free |
 | Google | Sends yourself an email and adds an event, then removes both | Free |
+| Other mailboxes, Resend | Signs in and sends you one email | Free |
 | Twilio | Your numbers, what answers your calls, your balance and your registration. Nothing rings | Free |
 | Cloudflare | Opens your page, tracks an open, books a time and cancels it | Free |
 | GitHub | Reads one file | Free |

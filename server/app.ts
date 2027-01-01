@@ -62,7 +62,8 @@ app.use('*', async (c, next) => {
     if (['cross-site', 'same-site'].includes(c.req.header('sec-fetch-site') ?? '')) return c.text('Forbidden', 403)
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
       const origin = c.req.header('origin')
-      if (c.req.header('x-crm') !== '1' || (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:'))))) return c.text('Forbidden', 403)
+      const inboundWebhook = /^\/api\/in\/email\/[^/]+$/.test(c.req.path) && !origin
+      if ((!inboundWebhook && c.req.header('x-crm') !== '1') || (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:'))))) return c.text('Forbidden', 403)
       if ((c.req.header('x-crm-in') ?? WORKSPACE) !== WORKSPACE) return c.json({ error: 'This page belongs to another of your workspaces. Load it again, then try once more.', code: 'other_workspace' }, 409)
     }
   }
@@ -87,7 +88,7 @@ const api = new Hono(), started = Date.now()
 api.route('/inside', insideRoutes)
 /** The CRM is somewhere else, or on its way (host/work.ts). What is here is old by then, so nothing is shown and nothing changed, only how the move goes. */
 api.use('*', async (c, next) => {
-  if (/^\/api\/(health|host|in|leads\/app)(\/|$)/.test(c.req.path) || (c.req.path === '/api/me' && c.req.method === 'GET') || c.req.path === '/api/me/prove') return next()
+  if (/^\/api\/(health|host|in(?!\/email\/)|leads\/app)(\/|$)/.test(c.req.path) || (c.req.path === '/api/me' && c.req.method === 'GET') || c.req.path === '/api/me/prove') return next()
   if (duty.closing || duty.asleep()) return c.json({ error: process.env.CRM_HOST ? 'Your CRM is stopped right now' : 'Your CRM is not on this computer right now', code: 'away' }, 503)
   if (c.req.method === 'GET') return next()
   // One that has begun is brought to its end first (start.ts).

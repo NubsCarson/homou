@@ -1,6 +1,8 @@
 import { startBooking } from '../services/booking.ts'
 import { startPhone } from './twilio-sync.ts'
 import { startGoogle } from './google-sync.ts'
+import { startImap } from './smtp-imap.ts'
+import { startWaiting } from './email-adapter.ts'
 import { startCloud } from './cloud.ts'
 import { startMailboxes } from '../services/mailboxes.ts'
 import { startWidget } from '../services/widget.ts'
@@ -13,6 +15,8 @@ import { onDuty } from '../lib/duty.ts'
 export function startProviders() {
   startPhone()
   startGoogle()
+  startImap()
+  startWaiting()
   startBooking()
   startMailboxes()
   startWidget()
