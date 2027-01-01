@@ -22,6 +22,7 @@ import { createField } from '../server/services/fields.ts'
 import { draftDoc, listAnswers, makeForm, takeForm } from '../server/services/forms.ts'
 import { receiveMessage } from '../server/services/messages.ts'
 import { createNote } from '../server/services/tasks.ts'
+import { deleteContacts } from '../server/services/trash.ts'
 import { checkWorkflow } from '../server/workflows/check.ts'
 import { workflowsSettled } from '../server/workflows/engine.ts'
 import { writableFields } from '../server/workflows/fields.ts'
@@ -257,5 +258,23 @@ describe('automation AI call action', () => {
     expect(db.select().from(workflowRuns).where(eq(workflowRuns.id, waitingRun.id)).get()!.status).toBe('waiting')
     expect(db.select().from(workflowLogs).where(eq(workflowLogs.runId, waitingRun.id)).all()).toMatchObject([{ status: 'waiting', detail: expect.stringContaining('Waiting for Bluebox to be running') }])
     bluebox = await startFakeBluebox()
+  })
+
+  it('skips calling a number when a deleted contact with the same phone asked not to be called', async () => {
+    atNoon()
+    await connect('MacContinuity')
+    const shared = phone()
+    const gone = createContact({ firstName: 'Old', lastName: 'Owner', phone: shared, dnd: { call: true } })
+    deleteContacts([gone.id])
+    const fresh = createContact({ firstName: 'New', lastName: 'Contact' })
+    db.update(contacts).set({ phone: shared }).where(eq(contacts.id, fresh.id)).run()
+    noteAiCallConsent(fresh.id, { how: 'you', phone: shared, agreed: true, note: 'Form box' })
+
+    const { wf } = makeFlow()
+    publish(wf.id)
+    const run = enroll(wf.id, { contactId: fresh.id })!
+    await workflowsSettled()
+    expect(db.select().from(workflowLogs).where(eq(workflowLogs.runId, run.id)).all()).toMatchObject([{ type: 'ai_call', status: 'skipped', detail: expect.stringContaining('asked not to be called') }])
+    expect(bluebox.asked).toEqual([])
   })
 })

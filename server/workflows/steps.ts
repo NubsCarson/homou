@@ -37,7 +37,7 @@ import { dayEnd, hasTime, listResults, resultHeld, sayResult } from '../services
 import { bookAppointment, changeHeld, findAppointment, freeSlots, getCalendar, listAppointments, listCalendars, updateAppointment } from '../services/calendars.ts'
 import { aiCallHeldBack, heldBack } from '../services/consent.ts'
 import { buildContext, inWords } from '../services/context.ts'
-import { createContact, DELETED_THEM, findByAddress, findContact, setDnd } from '../services/contacts.ts'
+import { askedBefore, createContact, DELETED_THEM, findByAddress, findContact, setDnd, silentNumbers } from '../services/contacts.ts'
 import { ensureConversation, getMessage, updateConversation } from '../services/conversations.ts'
 import { listValues, updateValue } from '../services/fields.ts'
 import { getActiveLock, UNTIL_UNLOCKED } from '../services/locks.ts'
@@ -730,6 +730,7 @@ function blueboxCall(visit: Visit): Plan {
   if (!ctx.contact.phone) return skip(`${firstName(c)} has no phone number${notTheirs(c)}`)
   const phone = normalizePhone(ctx.contact.phone)
   if (!phone) return skip(`${firstName(c)} has no usable phone number`)
+  if (silentNumbers('call').has(phone) || askedBefore([phone])?.all || askedBefore([phone])?.call) return skip('somebody at this number asked not to be called')
   if (EMERGENCY_NUMBERS.has(phone.replace(/\D/g, ''))) return skip('emergency numbers cannot be called')
   const globalPractice = getSetting('practice_mode') === true
   const held = run.contactId ? aiCallHeldBack(run.contactId, phone, { really: !c.practice && !globalPractice }) : null
