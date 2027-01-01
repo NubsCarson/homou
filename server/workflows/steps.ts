@@ -23,7 +23,7 @@ import { missingTags, render } from '../lib/merge.ts'
 import { formatPhone, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
 import { undoWindow } from '../lib/undo.ts'
-import { WAITING } from '../providers/google.ts'
+import { goesLater, WAITING } from '../providers/google.ts'
 import { homeCalendar } from '../providers/google-calendar.ts'
 import { searchStatus } from '../providers/perplexity.ts'
 import { listAccounts } from '../services/accounts.ts'
@@ -247,7 +247,7 @@ function message(visit: Visit, channel: 'sms' | 'email'): Plan {
       if (!c.practice) assertUnderCap(run.contactId!, firstName(c))
       const sent = await (before && 'send' in before ? before.send() : sendMessage({ id, channel, practice: c.practice, ...args })).catch(err => { if (err instanceof AppError && (err.code === 'not_registered' || notThere(err, through))) return err; throw err })
       if (sent instanceof AppError) return sent.code === 'not_registered' ? skip(sent.message) : untilSetUp(c, through)
-      if (goesLater(sent.error)) return { detail: `${LATER}: ${shown}`, output, vars: { sentAt: sent.createdAt } }
+      if (goesLater(sent.error)) return { detail: `${untilItGoes(sent.error)}: ${shown}`, output, vars: { sentAt: sent.createdAt } }
       if (sent.status === 'failed') throw new AppError(sent.error ?? 'It could not be sent')
       return { detail: `Sent ${words.what}${memberId ? ` as ${nameOf(memberId)}` : ''}: ${shown}${sent.simulated ? ' (practice, not really sent)' : ''}${note}`, output, vars: { sentAt: sent.createdAt } }
     },
@@ -258,9 +258,7 @@ export function attached({ config }: Visit): string[] | undefined {
   if (fileIds && db.select({ id: files.id }).from(files).where(inArray(files.id, fileIds)).all().length < fileIds.length) throw new AppError('A file it attaches was deleted. Pick another one in this step.')
   return fileIds
 }
-/** Held back because Google cannot be reached. That is no failure: trying the step again would send it a second time. */
-export const goesLater = (said: string | null) => Object.values(WAITING).some(why => said?.includes(why))
-export const LATER = 'Waiting for the connection to Google, then this email goes out by itself'
+export const untilItGoes = (said: string | null) => `Waiting for ${said?.includes(WAITING.mailbox) ? 'the mailbox' : 'the connection to Google'}, then this email goes out by itself`
 export const plain = (html: string) => html.replace(/<br\s*\/?>|<\/(p|div|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim()
 
 export function afterApproval(c: Visit, channel: 'sms' | 'email'): Outcome | Hold {
@@ -275,7 +273,7 @@ export function afterApproval(c: Visit, channel: 'sms' | 'email'): Outcome | Hol
   const later = goesLater(asked.result)
   if (asked.status === 'failed' && !later) throw new AppError(asked.result ?? 'It could not be sent')
   if (asked.result == null) throw new AppError(MAYBE_SENT)
-  return { detail: later ? `${LATER}: ${shown}` : `Sent ${what} after ${alone() ? 'your' : `${nameOf(asked.decidedId ?? asked.askedId)}'s`} yes: ${shown}`, output: channel === 'sms' ? { body: args.body } : { subject: args.subject }, vars: { sentAt: asked.decidedAt ?? c.now } }
+  return { detail: later ? `${untilItGoes(asked.result)}: ${shown}` : `Sent ${what} after ${alone() ? 'your' : `${nameOf(asked.decidedId ?? asked.askedId)}'s`} yes: ${shown}`, output: channel === 'sms' ? { body: args.body } : { subject: args.subject }, vars: { sentAt: asked.decidedAt ?? c.now } }
 }
 export const MAYBE_SENT = 'The CRM closed while this was going out, so it may have been sent. Check before you try again.'
 

@@ -235,7 +235,7 @@ function mailServer(provider: 'resend' | 'smtp', account?: string): Check[] {
       return `Signed in as ${box.email}`
     } },
     { title: 'Sending yourself an email', run: async () => {
-      await mailSender(box.id).send(testEmail(to, 'It works.')).catch(err => { throw new Stuck((err as Error).message) })
+      await mailSender(box.id).send(testEmail(to, 'It works.')).catch(err => { throw new Stuck((err as Error).message.replace(/ This email goes out by itself.*$/, '')) })
       return `Sent to ${to}. Look whether it is in your inbox, and not in spam.`
     } },
   ]

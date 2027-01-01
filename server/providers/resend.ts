@@ -12,33 +12,42 @@ import { noteEvent } from '../services/email-log.ts'
 import { bounce, takeInEmail, whyBounced, type Taken } from '../services/mail-inbound.ts'
 import { setDeliveryStatus } from '../services/messages.ts'
 import { mailboxRow, readyToSend, splitAddresses } from './email-compose.ts'
+import { neverLeft as neverReached } from './google-auth.ts'
+import { WAITING } from './google.ts'
 import type { SendResult } from './index.ts'
 import { domainOf, header } from './mail-kind.ts'
 import { endTrouble, keysOf, noteTrouble } from './mailbox-keys.ts'
 import { parseMime, type MimePart } from './mime.ts'
 
 export const resendUrls = { api: 'https://api.resend.com' }
-const TIMEOUT = 30_000, SVIX_TOLERANCE = 300
+const TIMEOUT = 30_000, SEND_TIMEOUT = 120_000, SVIX_TOLERANCE = 300
+const MB = 1024 * 1024, MOST_FILES = (process.env.CRM_HOST === 'cloudflare' ? 18 : 28) * MB
+const KEY_HOLDS = 23 * 3_600_000
+export const UNSURE = 'The connection to Resend broke while this email went out, so it may have arrived. Look there before you send it again.'
 
 class ResendError extends Error {
   status: number
   only: 'sends' | 'key' | 'domain' | null
   tooFast: boolean
-  constructor(status: number, name: string, message: string) {
+  keyInUse: boolean
+  neverLeft: boolean
+  constructor(status: number, name: string, message: string, cause?: unknown) {
     super(message || `status ${status}`)
     this.status = status
     this.tooFast = name === 'rate_limit_exceeded'
+    this.keyInUse = name === 'invalid_idempotent_request'
+    this.neverLeft = status ? status < 500 && status !== 409 : neverReached(cause)
     this.only = /restricted to only send/i.test(message) ? 'sends' : status === 401 || /api_key$/.test(name) || /API key/i.test(message) ? 'key' : /domain is not verified|verify a domain|testing emails/i.test(message) ? 'domain' : null
   }
 }
-async function ask<T>(key: string, path: string, init: RequestInit = {}, tries = 4): Promise<T> {
-  const res = await fetch(`${resendUrls.api}${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...init.headers }, signal: AbortSignal.timeout(TIMEOUT) }).catch(() => { throw new ResendError(0, '', 'Could not reach Resend. Check your internet connection and try again.') })
+async function ask<T>(key: string, path: string, init: RequestInit = {}, timeout = TIMEOUT, tries = 4): Promise<T> {
+  const res = await fetch(`${resendUrls.api}${path}`, { ...init, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...init.headers }, signal: AbortSignal.timeout(timeout) }).catch(err => { throw new ResendError(0, '', 'Could not reach Resend. Check your internet connection and try again.', err) })
   const json = await res.json().catch(() => ({})) as T & { name?: string; message?: string }
   if (res.ok) return json
   const err = new ResendError(res.status, String(json.name ?? ''), String(json.message ?? ''))
   if (!err.tooFast || tries === 1) throw err
   await sleep(Math.min(Number(res.headers.get('retry-after') ?? 1), 5) * 1_000)
-  return ask(key, path, init, tries - 1)
+  return ask(key, path, init, timeout, tries - 1)
 }
 
 export const VERIFY_DOMAIN = (domain: string) => ({ message: `Your domain is not verified at Resend yet, so nothing goes out from ${domain}. Add the records that Resend shows for it.`, fix: { label: 'Open Resend', url: 'https://resend.com/domains' } })
@@ -60,27 +69,30 @@ const named = ({ name, address }: { name: string; address: string }) => { const 
 export async function sendResend(mailboxId: string, m: Outgoing): Promise<SendResult> {
   const box = mailboxRow(mailboxId), { apiKey } = keysOf(mailboxId)
   if (!box || !apiKey) throw new Error('This mailbox is not connected any more. Paste its API key again under Mailboxes.')
-  const { prepared: p, messageId, threadId, neverLeft } = readyToSend(m, box), cc = splitAddresses(p.cc), bcc = splitAddresses(p.bcc)
+  if (m.files.reduce((sum, f) => sum + f.size, 0) > MOST_FILES) throw new Error(`The attachments are too big. Resend takes up to ${MOST_FILES / MB} MB of files per email.`)
+  if (m.rfcMessageId && !(Date.now() - Number.parseInt(m.rfcMessageId.slice(1)) < KEY_HOLDS)) throw new Error(UNSURE)
+  const { prepared: p, messageId, threadId, isStored, neverLeft } = readyToSend(m, box), oneLine = (ids: string) => ids.replace(/[\r\n]+/g, ' '), cc = splitAddresses(p.cc), bcc = splitAddresses(p.bcc)
   const attachments = [
     ...p.files.map(f => ({ filename: f.filename, content: fs.readFileSync(f.path).toString('base64'), content_type: f.contentType })),
     ...p.pictures.map(({ cid, contentType, content }) => ({ filename: `${cid}.${contentType.split('/')[1]}`, content: content.toString('base64'), content_type: contentType, content_id: cid })),
   ]
   const email = {
     from: named(p.from), to: splitAddresses(p.to), ...(cc.length && { cc }), ...(bcc.length && { bcc }), ...(p.replyTo && { reply_to: p.replyTo }), subject: p.subject, text: p.text, ...(p.html && { html: p.html }), ...(attachments.length && { attachments }),
-    headers: { ...p.headers, ...(p.inReplyTo && { 'In-Reply-To': p.inReplyTo }), References: [...p.references, messageId].join(' ') },
+    headers: { ...p.headers, ...(p.inReplyTo && { 'In-Reply-To': oneLine(p.inReplyTo) }), References: oneLine([...p.references, messageId].join(' ')) },
   }
   try {
-    const { id } = await ask<{ id: string }>(apiKey, '/emails', { method: 'POST', headers: { 'Idempotency-Key': m.id }, body: JSON.stringify(email) })
+    const { id } = await ask<{ id: string }>(apiKey, '/emails', { method: 'POST', headers: { 'Idempotency-Key': messageId }, body: JSON.stringify(email) }, SEND_TIMEOUT)
     endTrouble(mailboxId, 'out')
     return { providerId: id, threadId, rfcMessageId: messageId }
   } catch (err) {
     if (!(err instanceof ResendError)) throw err
-    if (err.status >= 400 && err.status < 500 && err.status !== 409) neverLeft()
+    if (err.neverLeft) neverLeft()
     const lost = err.only === 'key' ? { message: 'Resend did not accept the API key any more. Paste a new one, and email goes out again.', fix: 'credentials' as const } : err.only === 'domain' ? VERIFY_DOMAIN(domainOf(box.email)) : null
     if (lost) noteTrouble(mailboxId, 'out', lost)
-    throw new Error(lost?.message ?? (!err.status ? err.message : err.status === 429 && !err.tooFast ? 'Resend says too many emails were sent for now. Try again later.'
-      : err.status >= 500 || err.status === 409 || err.tooFast ? 'Could not reach Resend properly. Try again in a moment.'
-        : /\b(to|cc|bcc|recipient)\b.*(invalid|format)|invalid.*\b(to|cc|bcc|recipient|email address)\b/i.test(err.message) ? 'Resend did not accept one of the email addresses. Check them and try again.' : `Resend said no: ${err.message.slice(0, 200)}`))
+    if (err.keyInUse || !(err.neverLeft || isStored)) throw new Error(UNSURE)
+    if (lost || !err.neverLeft || !err.status || err.tooFast) throw new Error(`${lost?.message ?? (err.status ? 'Resend cannot take this email right now.' : 'Could not reach Resend.')} ${WAITING.mailbox}`)
+    throw new Error(err.status === 429 ? 'Resend says too many emails were sent for now. Try again later.'
+      : /\b(to|cc|bcc|recipient)\b.*(invalid|format)|invalid.*\b(to|cc|bcc|recipient|email address)\b/i.test(err.message) ? 'Resend did not accept one of the email addresses. Check them and try again.' : `Resend said no: ${err.message.slice(0, 200)}`)
   }
 }
 

@@ -95,6 +95,7 @@ function take(mailboxId: string, provider: Provider, mail: Inbound): Taken {
   if (handleUnsubscribe(`${provider}:${providerId}`, mail)) return 'unsubscribed'
   if (handleBounce(mailboxId, `${provider}:${providerId}`, mail)) return 'bounced'
   if (!from) { noteUnread(mailboxId); return 'ignored' }
+  if (isMine(from.address) && header(payload, TRACK_HEADER)) return 'ignored'
 
   const [rfcMessageId] = idsUnder(payload, 'Message-ID'), refs = [...new Set([...idsUnder(payload, 'In-Reply-To'), ...idsUnder(payload, 'References').toReversed()])].slice(0, 100), ids = [rfcMessageId, ...refs].filter(id => id != null)
   const here = ids.length ? withDeleted(() => db.select().from(messages).where(and(sql`+${messages.channel} = 'email'`, ne(messages.provider, 'practice'), inArray(messages.rfcMessageId, ids))).orderBy(desc(messages.createdAt)).all()) : []

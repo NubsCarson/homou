@@ -16,6 +16,7 @@ import { MAIN } from '../providers/google-auth.ts'
 import { TwilioError } from '../providers/twilio-api.ts'
 import { checkFirst, triedAt } from '../providers/twilio.ts'
 import { emailProvider, providerFor, smsProvider, type MessageProvider, type SendResult } from '../providers/index.ts'
+import { UNSURE } from '../providers/resend.ts'
 import { logActivity, markSeen, notify } from './activity.ts'
 import { listAppointments } from './calendars.ts'
 import { wrongNumbers, wrongNumberText } from './call-list.ts'
@@ -341,8 +342,8 @@ export const toWriter = (m: Pick<Message, 'source' | 'memberId'>) => { const id 
 export const asWriter = (m: Pick<Message, 'source' | 'memberId' | 'runId'>) => ({ actor: m.source, runId: m.runId ?? undefined, depth: 0, by: m.source === 'me' || m.source === 'agent' ? m.memberId : null })
 export const BOUNCED = 'This email bounced.', hasBounced = (error?: string | null) => /^This email (bounced|came back)\./.test(error ?? '')
 export async function retryMessage(id: string) {
-  const was = db.select().from(messages).where(eq(messages.id, id)).get()
-  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(hasBounced(was?.error) && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
+  const was = db.select().from(messages).where(eq(messages.id, id)).get(), sendsAnew = !!was?.providerId || hasBounced(was?.error) || (was?.error === UNSURE && currentActor().actor === 'me')
+  const { changes } = db.update(messages).set({ status: 'queued', providerId: null, ...(sendsAnew && { rfcMessageId: null }) }).where(and(eq(messages.id, id), eq(messages.status, 'failed'))).run()
   if (!changes) throw new AppError('Only failed messages can be sent again')
   // Twilio may have it all the same, also when the CRM was closed since and forgot that it tried.
   if (was?.provider === 'twilio' && !was.providerId && !triedAt(id)) checkFirst(id, was.createdAt)

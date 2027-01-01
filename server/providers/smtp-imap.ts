@@ -1,12 +1,14 @@
 import { eq } from 'drizzle-orm'
 import type { ImapConfig, SmtpConfig } from '../../shared/campaigns.ts'
 import { db, mailboxes } from '../db/index.ts'
+import { currentActor } from '../lib/bus.ts'
 import { duty } from '../lib/duty.ts'
 import { AppError } from '../lib/errors.ts'
 import { every } from '../lib/ticker.ts'
 import type { Outgoing } from '../services/email-dress.ts'
 import { noteUnread, takeInEmail } from '../services/mail-inbound.ts'
 import { composeMime, mailboxRow, readyToSend, splitAddresses } from './email-compose.ts'
+import { WAITING } from './google.ts'
 import type { SendResult } from './index.ts'
 import { endTrouble, keysOf, noteTrouble, patchMailbox, mailboxState } from './mailbox-keys.ts'
 import { parseMime } from './mime.ts'
@@ -16,18 +18,19 @@ export { SMTP_SUPPORTED }
 export const ONLY_AT_HOME = 'Cloudflare opens no connection to a mail server, so this mailbox only works while your CRM runs on your own computer. Resend works there too.'
 
 type Kind = 'login' | 'unsafe' | 'folder' | 'offline' | 'busy' | 'address' | 'email' | 'refused'
-type MailError = Partial<{ code: string; originalCode: string; responseCode: number; command: string; response: string; message: string; timeoutType: string }>
+type MailError = Partial<{ code: string; originalCode: string; responseCode: number; command: string; response: string; message: string; begun: boolean }>
 const OFFLINE = ['ECONNREFUSED', 'ECONNRESET', 'ECONNECTION', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EDNS', 'EHOSTUNREACH', 'ENETUNREACH', 'ESOCKET', 'EPIPE', 'ABORT_ERR']
-function kindOf({ code = '', originalCode = '', responseCode = 0, command, message = '' }: MailError): Kind {
-  if (code === 'EAUTH' || [530, 534, 535].includes(responseCode)) return 'login'
-  if (code === 'ETLS' || /cert|self.signed|altname|unable to verify|ssl routines|wrong version number/i.test(`${code} ${originalCode} ${message}`)) return 'unsafe'
+function kindOf({ code = '', originalCode = '', responseCode = 0, command, message = '', begun }: MailError): Kind {
+  if ((code === 'EAUTH' && !(responseCode >= 400 && responseCode < 500)) || [530, 534, 535].includes(responseCode)) return 'login'
+  if (code === 'ETLS' || (!responseCode && !begun && /cert|self.signed|altname|unable to verify|ssl routines|wrong version number/i.test(`${code} ${originalCode} ${message}`))) return 'unsafe'
   if (code === 'EFOLDER') return 'folder'
   if (code === 'EEMAIL') return 'email'
-  if (code === 'EBUSY' || responseCode === 421 || /too many|throttl|rate.?limit|(sending|daily|hourly) (limit|quota)/i.test(message)) return 'busy'
+  if (code === 'EBUSY' || (begun !== false && (responseCode === 421 || /too many|throttl|rate.?limit|(sending|daily|hourly) (limit|quota)/i.test(message)))) return 'busy'
+  if (code === 'EADDRESS') return 'address'
   if (command === 'RCPT TO' && responseCode >= 500 && !/\b5\.7\./.test(message)) return 'address'
   return !responseCode && [code, originalCode].some(c => OFFLINE.includes(c)) ? 'offline' : 'refused'
 }
-const mayHaveLeft = ({ code = '', originalCode = '', timeoutType }: MailError) => timeoutType === 'SOCKET_TIMEOUT' || code === 'ECONNECTION' || ['ECONNRESET', 'EPIPE'].includes(originalCode)
+const mayHaveLeft = ({ begun, code, responseCode }: MailError) => !!begun && !responseCode && code !== 'EENVELOPE'
 const MAYBE = 'The connection to your mail server broke while this email went out, so it may have arrived. Look there before you send it again.'
 
 const withoutPassword = (text: string, pass: string, user: string) => [pass, Buffer.from(pass).toString('base64'), Buffer.from(`\0${user}\0${pass}`).toString('base64')].filter(s => s).reduce((t, secret) => t.replaceAll(secret, '…'), text)
@@ -51,26 +54,28 @@ export type MailServers = { smtp: SmtpConfig; smtpPass: string; imap?: ImapConfi
 export async function tryServers({ smtp, smtpPass, imap, imapPass }: MailServers): Promise<{ uidValidity: number; uidNext: number } | null> {
   if (!SMTP_SUPPORTED) throw new AppError(ONLY_AT_HOME)
   const attempt = async <T>(cfg: SmtpConfig | ImapConfig, pass: string, job: Promise<T>, before = '') => {
-    try { return await job } catch (err) { const kind = kindOf(err as MailError); throw new AppError(before + say(kind, err as MailError, cfg, pass), { status: fixOf(kind) ? 400 : 502 }) }
+    try { return await job } catch (err) { const kind = kindOf(err as MailError); throw new AppError(before + say(kind, err as MailError, cfg, pass), { status: fixOf(kind) ? 400 : 502, ...(before && { code: 'imap' }) }) }
   }
   await attempt(smtp, smtpPass, verifySmtp(smtp, smtpPass))
   return imap ? attempt(imap, imapPass, verifyImap(imap, imapPass), 'Sending works, but reading does not. ') : null
 }
 
 export async function sendViaSmtp(mailboxId: string, m: Outgoing): Promise<SendResult> {
-  if (!SMTP_SUPPORTED) throw new Error(ONLY_AT_HOME)
+  if (!SMTP_SUPPORTED) throw new Error(`${ONLY_AT_HOME} ${WAITING.mailbox}`)
   const box = mailboxRow(mailboxId), smtp = box?.config?.smtp, { smtpPass } = keysOf(mailboxId)
   if (!box || !smtp || !smtpPass) throw new Error('This mailbox is not connected any more. Update its login under Mailboxes.')
-  if (m.rfcMessageId && m.source !== 'me') throw new Error(MAYBE)
+  if (m.rfcMessageId && currentActor().actor !== 'me') throw new Error(MAYBE)
+  const known = mailboxState(mailboxId).trouble, byHand = m.source === 'me' && !m.runId
+  if (known?.way === 'out' && known.fix && !byHand) throw new Error(`${known.message} ${WAITING.mailbox}`)
   const { prepared, messageId, threadId, neverLeft } = readyToSend(m, box)
   const to = [...new Set([prepared.to, prepared.cc, prepared.bcc].flatMap(splitAddresses).map(a => /<([^<>]+)>/.exec(a)?.[1] ?? a))]
   try {
-    await sendSmtp(smtp, smtpPass, { from: box.email, to, raw: await composeMime(prepared) })
+    await sendSmtp(smtp, smtpPass, { from: box.email, to, raw: await composeMime({ ...prepared, references: [...prepared.references, messageId] }) })
   } catch (err) {
-    const kind = kindOf(err as MailError), message = say(kind, err as MailError, smtp, smtpPass), maybe = kind === 'offline' && mayHaveLeft(err as MailError)
+    const kind = kindOf(err as MailError), message = say(kind, err as MailError, smtp, smtpPass), maybe = mayHaveLeft(err as MailError), waits = (err as MailError).begun === false && !m.rfcMessageId
     if (!maybe) neverLeft()
     if (fixOf(kind) || kind === 'offline') noteTrouble(mailboxId, 'out', trouble(kind, message))
-    throw new Error(maybe ? MAYBE : message)
+    throw new Error(maybe && kind !== 'address' ? MAYBE : waits ? `${message} ${WAITING.mailbox}` : message)
   }
   endTrouble(mailboxId, 'out')
   return { providerId: `${mailboxId}/${messageId}`, threadId, rfcMessageId: messageId }

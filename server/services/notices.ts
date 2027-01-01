@@ -9,7 +9,8 @@ import { teamAddress } from '../lib/address.ts'
 import { changed, runAs, tabsOpen } from '../lib/bus.ts'
 import { startOf } from '../lib/day.ts'
 import { getAccount, getPref, getSetting, setSetting } from '../lib/settings.ts'
-import { WAITING } from '../providers/google.ts'
+import { cannotSend } from '../providers/email-adapter.ts'
+import { goesLater } from '../providers/google.ts'
 import { everyday, mailSender, myNumbers, smsProvider } from '../providers/index.ts'
 import { notify } from './activity.ts'
 import { listAppointments } from './calendars.ts'
@@ -66,14 +67,14 @@ async function byEmail(p: Person, now: number) {
   const due = db.select().from(notifications).where(and(eq(notifications.memberId, p.id), eq(notifications.mail, 'due'), unread(), gt(notifications.createdAt, now - DAY))).orderBy(notifications.createdAt).all(), noise = due.filter(forEverybody), rows = due.filter(n => !noise.includes(n))
   if (noise.length) mark(noise, null)
   const box = everyday(), from = mailSender(box)
-  if (!rows.length || !p.email || !from.connected() || now - (mailed.get(p.id) ?? 0) < PATIENCE || (now - rows[0].createdAt < PATIENCE && isLooking(p, now))) return
+  if (!rows.length || !p.email || !from.connected() || cannotSend(box) || now - (mailed.get(p.id) ?? 0) < PATIENCE || (now - rows[0].createdAt < PATIENCE && isLooking(p, now))) return
   // Written down before it leaves. After a crash one is missing, and none comes twice.
   mark(rows, 'sent')
   mailed.set(p.id, now)
   const { subject, body, html } = mailOf(rows)
   try { await from.send({ ...blank(now), channel: 'email', subject, body, html, fromAddress: null, toAddress: p.email, threadId: '', provider: from.name, mailboxId: box === 'main' ? null : box, headers: { 'Auto-Submitted': 'auto-generated' } }) } catch (err) {
     // Without a connection it never left, so it goes with the next one.
-    mark(rows, Object.values(WAITING).includes((err as Error).message) ? 'due' : 'failed')
+    mark(rows, goesLater((err as Error).message) ? 'due' : 'failed')
   }
 }
 
@@ -85,7 +86,7 @@ export function mailAnswer(id: string, link: string) {
 }
 async function mailAnswers(now: number) {
   const ids = waiting(), { email } = firstPerson(), box = everyday(), from = mailSender(box)
-  if (!ids.length || !email || !from.connected()) return
+  if (!ids.length || !email || !from.connected() || cannotSend(box)) return
   setSetting(ANSWERS, [])
   const rows = db.select({ id: formAnswers.id, formId: forms.id, form: forms.name, answers: formAnswers.answers, result: formAnswers.result, score: formAnswers.score }).from(formAnswers).innerJoin(forms, eq(forms.id, formAnswers.formId)).where(inArray(formAnswers.id, ids)).orderBy(formAnswers.createdAt).all()
   if (!rows.length) return
@@ -94,7 +95,7 @@ async function mailAnswers(now: number) {
     return { title: `${said('name', 'first_name', 'last_name') || said('email') || said('phone') || 'Somebody'} filled in "${r.form}"`, body: [...r.answers.map(a => `${a.label.replace(/[:?]+$/, '')}: ${sayAnswer(a) || 'left empty'}`), r.result && `Result: ${r.result}`, r.score !== null && `Points: ${r.score}`].filter(Boolean).join(LINE), link: `/forms/${r.formId}?tab=answers&answer=${r.id}` }
   }), 'Forms, the settings of the form')
   try { await from.send({ ...blank(now), channel: 'email', subject, body, html, fromAddress: null, toAddress: email, threadId: '', provider: from.name, mailboxId: box === 'main' ? null : box, headers: { 'Auto-Submitted': 'auto-generated' } }) } catch (err) {
-    if (Object.values(WAITING).includes((err as Error).message)) setSetting(ANSWERS, [...ids, ...waiting()])
+    if (goesLater((err as Error).message)) setSetting(ANSWERS, [...ids, ...waiting()])
     else console.error('[answers by email]', (err as Error).message)
   }
 }

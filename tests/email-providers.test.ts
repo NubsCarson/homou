@@ -380,7 +380,7 @@ describe('any mail server', () => {
     const out = await campaign(person().id, id)
     expect(out).toMatchObject({ status: 'failed', error: expect.stringContaining('may have arrived') })
     server.smtpSays = null
-    expect(await retryMessage(out.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('may have arrived') })
+    expect(await runAs({ actor: 'campaign', depth: 0 }, () => retryMessage(out.id))).toMatchObject({ status: 'failed', error: expect.stringContaining('may have arrived') })
     expect(server.sent).toHaveLength(1)
     server.imapSays = c => (/^EXAMINE/.test(c) ? 'NO [UNAVAILABLE] Try again later' : undefined)
     await readMailbox(id).catch(() => {})
@@ -428,7 +428,7 @@ describe('Resend', () => {
   })
   it('sends with the thread in it, and once however often it is tried', async () => {
     const sent = taking(), maya = person('maya2@client.test'), first = await write(maya.id, id), next = await write(maya.id, id, { subject: 'Re: Hello', threadId: first.threadId, bcc: 'kim@client.test' })
-    expect(sent[0]).toMatchObject({ from: '"Robin Test" <alex@sales.example.com>', to: ['maya2@client.test'], key: `Bearer ${KEY}`, once: first.id, headers: { 'X-CRM-ID': first.rfcMessageId, References: first.rfcMessageId } })
+    expect(sent[0]).toMatchObject({ from: '"Robin Test" <alex@sales.example.com>', to: ['maya2@client.test'], key: `Bearer ${KEY}`, once: first.rfcMessageId, headers: { 'X-CRM-ID': first.rfcMessageId, References: first.rfcMessageId } })
     expect(sent[1]).toMatchObject({ bcc: ['kim@client.test'], headers: { 'In-Reply-To': first.rfcMessageId, References: `${first.rfcMessageId} ${next.rfcMessageId}` } })
     expect(next.threadId).toBe(first.threadId)
   })
@@ -437,7 +437,7 @@ describe('Resend', () => {
     resend = (path, _, headers) => { if (path !== '/emails') return [200, DOMAINS]; return keys.push(headers.get('idempotency-key')) < 3 ? [429, { name: 'rate_limit_exceeded', message: 'Too many requests.' }] : [200, { id: `re_${++n}` }] }
     const out = await write(maya.id, id)
     expect(out.status).toBe('sent')
-    expect(keys).toEqual([out.id, out.id, out.id])
+    expect(keys).toEqual([out.rfcMessageId, out.rfcMessageId, out.rfcMessageId])
   })
   it('names no address for unsubscribing where nobody reads', async () => {
     const sent = taking(), header = async () => { await campaign(person().id, id); return sent.at(-1).headers['List-Unsubscribe'] }
@@ -457,7 +457,7 @@ describe('Resend', () => {
   it('shows a key that stopped working in the bar, and tells a full day from a wrong address', async () => {
     const failing = async (status: number, name: string, message: string) => { resend = () => [status, { name, message }]; return (await write(person().id, id)).error }
     expect(await failing(429, 'daily_quota_exceeded', 'You have exceeded your daily email sending quota.')).toContain('too many emails')
-    expect(await failing(429, 'rate_limit_exceeded', 'Too many requests. You can only make 2 requests per second.')).toBe('Could not reach Resend properly. Try again in a moment.')
+    expect(await failing(429, 'rate_limit_exceeded', 'Too many requests. You can only make 2 requests per second.')).toBe('Resend cannot take this email right now. This email goes out by itself once the mailbox works again.')
     expect(await failing(422, 'validation_error', 'Invalid `to` field. The email address needs to follow the format')).toContain('did not accept one of the email addresses')
     expect(box(id).problem).toBeNull()
     expect(await failing(403, 'validation_error', 'The sales.example.com domain is not verified. Please, add and verify your domain.')).toContain('domain is not verified')

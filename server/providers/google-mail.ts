@@ -17,7 +17,8 @@ import { bringBack } from '../services/trash.ts'
 import { findWorkflow, getRun } from '../workflows/runs.ts'
 import { nextOpening } from '../workflows/time.ts'
 import { accountIds, call, currentAccount, GoogleError, inAccount, isConnected, MAIN, patchState, state, timing, urls } from './google-auth.ts'
-import { inbox, inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
+import { inMailbox } from './email-compose.ts'
+import { goesLater, inbox, inThisMailbox, refOf, TRACK_HEADER, WAITING } from './google.ts'
 import { decodeWords, domainOf, header, isAutomatic, isBulk, isFreeMail, isMachine, notAPerson, people, personName, pieces, saidName, warmupCodes, withoutQuote, type Codes, type Mail, type Part, type Person } from './mail-kind.ts'
 
 const DAY = 86_400_000
@@ -476,15 +477,16 @@ function tooLate(m: Message): string | null {
   if (blockedAs(m.toAddress ?? '')) return 'They are on your never-email list now, so it was held back.'
   return m.runId && (getRun(m.runId)?.status ?? 'removed') === 'removed' ? 'The automation was over for them before this could go out, so it was held back.' : null
 }
-/** Sends the emails that were held back while Google could not be reached. */
-export async function sendWaiting() {
-  const held = db.select().from(messages).where(and(eq(messages.channel, 'email'), eq(messages.provider, 'gmail'), inThisMailbox(), eq(messages.status, 'failed'), inArray(messages.error, Object.values(WAITING)))).orderBy(asc(messages.createdAt)).all()
+const isHeld = () => and(eq(messages.channel, 'email'), eq(messages.status, 'failed'), or(...Object.values(WAITING).map(why => sql`instr(${messages.error}, ${why}) > 0`)))
+export const boxesThatWait = () => db.selectDistinct({ id: sql<string>`coalesce(${messages.mailboxId}, ${MAIN})` }).from(messages).where(isHeld()).all().map(m => m.id)
+export async function sendWaiting(mailboxId = currentAccount()) {
+  const held = db.select().from(messages).where(and(isHeld(), inMailbox(mailboxId))).orderBy(asc(messages.createdAt)).all()
   for (const m of held) {
     const why = tooLate(m), w = m.workflowId ? findWorkflow(m.workflowId) : undefined
     if (why) db.update(messages).set({ error: why }).where(eq(messages.id, m.id)).run()
     // It goes on waiting while its automation is paused or keeps to hours that are not now.
     else if (w && (w.status === 'paused' || nextOpening(Date.now(), w.settings.window) > Date.now())) continue
-    else await runAs(asWriter(m), () => retryMessage(m.id))
+    else if (goesLater((await runAs(asWriter(m), () => retryMessage(m.id))).error)) break
   }
   if (held.length) changed('messages')
 }
