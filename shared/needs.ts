@@ -143,6 +143,7 @@ export const USES = {
   move_links: { what: 'Links to move or cancel', many: true, need: 'cloud', without: 'You move and cancel appointments here yourself.' },
   texts: { what: 'Texts', many: true, need: 'phone', why: `${NEEDS.phone.why} For texts to US phones you also register your business there, because phone companies stop texts from strangers.`, costs: `${NEEDS.phone.costs}. For US phones also ${NEEDS.us_texts.costs}`, takes: 'About 10 minutes. Texts to US phones start a few days later' },
   calls: { what: 'Calls', many: true, need: 'phone', without: 'You can still call through your own phone, and write down how it went.' },
+  ai_calls: { what: 'AI calls', many: true, need: 'bluebox', without: 'You can still call contacts yourself through Twilio or your own phone.' },
   voicemail: { what: 'Voicemail', need: 'phone' },
   agents: { what: 'Your agents', many: true, need: 'ai', without: 'You can set them up already. They start by themselves once an AI is connected.' },
   knowledge: { what: 'Answering from this', need: 'ai', without: 'You can add everything already. It is used as soon as an AI is connected.' },
