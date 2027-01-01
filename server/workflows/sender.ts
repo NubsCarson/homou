@@ -11,6 +11,7 @@ import { every } from '../lib/ticker.ts'
 import { refreshAnyMailbox } from '../providers/email-adapter.ts'
 import { notify } from '../services/activity.ts'
 import { statsByVariant } from '../services/email-report.ts'
+import { lockedContactIds } from '../services/locks.ts'
 import { accountFor, listMailboxes } from '../services/mailboxes.ts'
 import { canSendNow, freeAt, resting } from '../services/protection.ts'
 import { onAnswer } from './answers.ts'
@@ -42,7 +43,7 @@ async function takeTurn(w: Workflow, from: Box, all: MailboxView[] = []): Promis
   const today = sentToday(w), s = w.settings.sending!
   if (!w.practice && today.all >= s.dailyLimit) return 'next'
   const inLine = (which: SQL) => db.all<{ id: string }>(sql`select r.id from workflow_runs r join workflow_people p on p.workflow_id = r.workflow_id and p.contact_id = r.contact_id
-    where r.workflow_id = ${w.id} and r.status = 'waiting' and r.turn_at <= ${Date.now()} and r.test = 0 and p.paused_at is null and ${which} order by r.turn_at, r.created_at, r.rowid limit 50`).map(r => r.id)
+    where r.workflow_id = ${w.id} and r.status = 'waiting' and r.turn_at <= ${Date.now()} and r.test = 0 and p.paused_at is null and r.contact_id not in ${lockedContactIds()} and ${which} order by r.turn_at, r.created_at, r.rowid limit 50`).map(r => r.id)
   // A mailbox that was taken out still finishes the people it wrote to.
   const takes = boxesOf(w.settings.email, all).includes(from.id) && !w.settings.email?.shares && !sendsAs(w.settings.email)
   const next = () => inLine(sql`p.last_email_at >= r.created_at ${w.practice ? (sendsAs(w.settings.email) ? sql`and coalesce(p.mailbox_id, ${from.id}) = ${from.id}` : sql``) : sql`and p.mailbox_id = ${from.id}`}`)

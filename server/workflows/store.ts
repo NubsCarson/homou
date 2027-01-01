@@ -136,7 +136,7 @@ export function createWorkflow(input: WorkflowInput, was?: Workflow): Workflow {
   assertOurs({ draft, settings }, was)
   const row = db.insert(workflows).values({ memberId: currentActor().by, name: input.name, description: input.description, folder: input.folder || null, draft, settings, wordingsOff: input.wordingsOff ?? [] }).returning().get()
   openLists(draft)
-  changed('workflows', 'tags', 'mailboxes')
+  changed('workflows', 'tags', 'projects', 'segments', 'mailboxes')
   return row
 }
 const rhythm = ({ sending: s }: WorkflowSettings) => (s ? JSON.stringify([s.windows, s.timezone, s.startDate, s.endDate]) : null)
@@ -160,7 +160,7 @@ export function saveWorkflow(id: string, { graph, settings: change, list: _list,
     if (rhythm(settings) !== rhythm(before.settings)) rewait(id)
     if (settings.email?.sharesSince !== before.settings.email?.sharesSince) dealAgain(getWorkflow(id))
   }
-  changed('workflows', 'tags', ...(settings ? ['mailboxes', 'workflow-runs'] : []))
+  changed('workflows', 'tags', 'projects', 'segments', ...(settings ? ['mailboxes', 'workflow-runs'] : []))
   return getWorkflow(id)
 }
 export function duplicateWorkflow(id: string) {
@@ -212,7 +212,7 @@ function newShares(id: string, before: WorkflowGraph | undefined, now: WorkflowG
 /** From practice to real: everyone starts over, and nobody pays for an answer the owner made up. */
 function forgetPractice(w: Workflow) {
   withDeleted(() => { for (const { contactId, outcome, email } of db.select({ contactId: contacts.id, email: contacts.email, outcome: workflowRuns.outcome }).from(workflowPeople).innerJoin(contacts, eq(contacts.id, workflowPeople.contactId)).innerJoin(workflowRuns, eq(workflowRuns.id, workflowPeople.runId)).where(and(eq(workflowPeople.workflowId, w.id), inArray(workflowRuns.outcome, ['unsubscribed', 'bounced']))).all()) {
-    db.delete(blocklist).where(and(eq(blocklist.value, email ?? ''), sql`${blocklist.reason} <> 'manual'`, sql`${blocklist.createdAt} >= ${w.launchedAt ?? 0}`)).run()
+    db.delete(blocklist).where(and(eq(blocklist.value, email ?? ''), sql`${blocklist.reason} <> 'manual'`, eq(blocklist.sticky, 0), sql`${blocklist.createdAt} >= ${w.launchedAt ?? 0}`)).run()
     if (outcome === 'bounced') db.update(contacts).set({ emailStatus: null }).where(eq(contacts.id, contactId)).run()
     else setDnd(contactId, { email: false }, 'Emails turned back on. It was only practice')
   } })
@@ -244,7 +244,7 @@ export function deleteWorkflow(id: string) {
   db.delete(workflows).where(eq(workflows.id, id)).run()
   removeSetting(dripKey(id))
   db.delete(turns).where(sql`${turns.listId} like ${`${id}/%`}`).run()
-  changed('workflows', 'workflow-runs', 'tags')
+  changed('workflows', 'workflow-runs', 'tags', 'projects', 'segments')
 }
 
 /** Tags, stages, calendars and so on that a workflow still points to after they were deleted. */

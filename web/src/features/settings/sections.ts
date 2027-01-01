@@ -1,4 +1,4 @@
-import { BookOpen, Braces, Building2, CalendarDays, Database, FileText, KanbanSquare, MessageCircle, Palette, Phone, Plug, Sparkles, Tag, TextCursorInput, UserRound, UsersRound, type LucideIcon } from 'lucide-react'
+import { BookOpen, Braces, Building2, CalendarDays, Database, FileText, KanbanSquare, KeyRound, MessageCircle, Palette, Phone, Plug, Sparkles, Tag, TextCursorInput, UserRound, UsersRound, type LucideIcon } from 'lucide-react'
 import type { Me, Right } from '@shared/team'
 import { useMe } from '@/lib/queries'
 
@@ -20,6 +20,7 @@ export const SETTINGS_SECTIONS: Section[] = [
   { key: 'templates', group: 'Messages and AI', label: 'Templates', description: 'Texts and emails you send often.', icon: FileText, words: 'snippets texts emails' },
   { key: 'ai', group: 'Messages and AI', label: 'AI', description: 'Which model does what, what it may cost, and how it behaves.', icon: Sparkles, words: 'model models default claude chatgpt gemini grok spending limit cost budget pause suggested replies disclosure', for: 'owner' },
   { key: 'knowledge', group: 'Messages and AI', label: 'Company knowledge', description: 'What AI knows about your business.', icon: BookOpen, words: 'ai faq facts answers notes links files github code help center', for: 'setup' },
+  { key: 'api-mcp', group: 'System', label: 'API & MCP', description: 'Let an AI app such as Claude, or a script of your own, work with your CRM.', icon: KeyRound, words: 'api token key bearer mcp claude codex cursor vs code connect ai app script developer' },
   { key: 'data', group: 'System', label: 'Data', description: 'What you deleted, practice mode, sample data and backups.', icon: Database, words: 'deleted trash bin bring back undelete recover practice mode sample backup restore storage', for: 'delete' },
 ]
 const PROFILE: Section = { key: 'profile', group: 'You', label: 'My profile', description: 'Your name, your accounts, your hours, and how you sign in.', icon: UserRound, words: 'me you name email phone account picture photo signature gmail google mailbox calendar two-way sync working hours away vacation notices notifications alerts desktop password code two-step devices sign out' }

@@ -17,7 +17,18 @@ const LINES = `
 * /in/* open
 GET /google/callback open
 GET /google/go open
+GET /events/stream any
 GET /events any
+POST /tokens any prove
+* /tokens* any
+GET /locks* any
+* /locks* write
+GET /projects* any
+* /projects* setup
+GET /segments* any
+* /segments* setup
+POST /mcp any look
+GET /mcp any
 * /me* any
 GET /team any
 * /team* admin
@@ -137,6 +148,8 @@ POST /opportunities/many/check any look
 POST /contacts/pick any look
 POST /contacts/message/check bulk look
 * /contacts/message* bulk
+POST /contacts/import-csv import raw
+GET /contacts/export.csv export
 POST /contacts/import import
 POST /contacts/delete delete
 POST /contacts/:id/merge delete
@@ -144,6 +157,8 @@ POST /contacts/duplicates/dismiss delete
 DELETE /companies/:id delete
 DELETE /opportunities/:id delete
 POST /conversations/:id/not-a-contact delete
+POST /companies/import-csv import raw
+GET /companies/export.csv export
 POST /companies/query any look
 POST /opportunities/query any look
 POST /opportunities/counts any look
@@ -255,10 +270,10 @@ const WHOSE: Record<string, string> = {
   '/calendars/google/:id': 'select m.member_id from google_calendars g join mailboxes m on m.id = g.account_id where g.id = ?',
   '/calendars/:id': ONLY_THEIRS, '/calendars/:id/reminders': ONLY_THEIRS,
 }
+const idIn = (c: Context) => { try { return decodeURIComponent(c.req.path.split('/')[routeOf(c)!.path.split('/').findIndex(p => p.startsWith(':'))]) } catch { return '' } }
 /** The id of whom it belongs to. Null: the team. Undefined: there is no such thing. */
 function belongsTo(rule: Rule, c: Context): string | null | undefined {
-  const id = c.req.path.split('/')[routeOf(c)!.path.split('/').findIndex(p => p.startsWith(':'))]
-  try { return sqlite.prepare(WHOSE[rule.path]).pluck().get(decodeURIComponent(id)) as string | null | undefined } catch { return undefined }
+  try { return sqlite.prepare(WHOSE[rule.path]).pluck().get(idIn(c)) as string | null | undefined } catch { return undefined }
 }
 export const owns = (who: Pick<Person, 'id'>, rule: Rule, c: Context): boolean => belongsTo(rule, c) === who.id
 
@@ -278,7 +293,7 @@ const accountOf = (googleCalendar: string) => googleCalendar.split('/')[0]
 /** Whether these Google calendars are their own or the team's. */
 const mayUse = (who: Pick<Person, 'id' | 'role'>, calendars: unknown[]) => isAdmin(who) || calendars.filter(c => typeof c === 'string').every(c => { const whose = sqlite.prepare('select member_id from mailboxes where id = ?').pluck().get(accountOf(c)); return whose === null || whose === who.id })
 /** Their profile, their bell, what a screen remembers for them, and their chats with AI. What such a chat changes goes by its tools. */
-const THEIR_OWN = /^\/(me|prefs|notifications|ai\/threads|ai\/runs)(\/|$)/
+const THEIR_OWN = /^\/(me|prefs|notifications|tokens|ai\/threads|ai\/runs)(\/|$)/
 export const TEAM_PREFS = new Map<string, Right | 'owner'>([['file_folders', 'write'], ['automation_folders', 'automations'], ['contact_folders', 'setup'], ['company_folders', 'setup'], ['opportunity_folders', 'setup'], ['setup_dismissed', 'owner']])
 /** Whether it changes something of the CRM, and not only of whoever does it: having read a conversation or putting it aside, a picture of themselves, a file they show to AI. */
 function changes(method: string, path: string, rule: Rule, c: Context, json: Record<string, any>): boolean {
@@ -329,6 +344,40 @@ export function lacks(who: Person, rule: Rule, c: Context, body: unknown): Right
 }
 /** Signing in again is for whoever it belongs to, and for the team's own ones an admin. */
 const isOwnBox = (who: Pick<Person, 'id' | 'role'>, id: string) => { const whose = sqlite.prepare('select member_id from mailboxes where id = ?').pluck().get(id); return whose === who.id || (whose === null && isAdmin(who)) }
+
+const linesOf = (text: string) => text.trim().split('\n').flatMap(line => { const [method, ...paths] = line.split(' '); return paths.map(path => ({ method, fits: pattern(path) })) })
+const ONLY_BY_HAND = linesOf(`
+GET /phone/token /google/open*
+POST /google/open /phone/dial /phone/buy /phone/lines/:sid/give-back /phone/registration/* /domains/buy /supabase/projects/new
+PATCH /domains/:id
+DELETE /domains/:id
+CHANGE /me* /team* /tokens* /workspaces* /host* /backups*`)
+const WITHOUT_ASKING = linesOf(`
+POST /contacts /contacts/tags /contacts/type /contacts/many /contacts/import
+POST /companies /companies/many /companies/import-csv /opportunities /opportunities/many /tasks /tasks/many /notes
+PATCH /contacts/:id /companies/:id /opportunities/:id /tasks/:id /notes/:id
+POST /projects /segments /segments/:id/status /locks/acquire /locks/renew /locks/release /blocklist
+PATCH /projects/:id /segments/:id
+POST /workflows /messages /ai/approvals
+PATCH /workflows/:id`)
+const NOT_ON = `select 1 from workflows w where id = ? and status = 'draft' and not exists (select 1 from workflow_runs r where r.workflow_id = w.id and r.status in ('active', 'waiting'))`
+function loosens(json: Record<string, any>, id: string): boolean {
+  if (json.dnd === undefined && json.aiMode === undefined) return false
+  const was = sqlite.prepare('select dnd, ai_mode from contacts where id = ?').get(id) as { dnd: string; ai_mode: string } | undefined
+  return !was || (json.dnd !== undefined && Object.entries(JSON.parse(was.dnd) as Record<string, boolean>).some(([way, off]) => off && !json.dnd?.[way])) || (json.aiMode !== undefined && json.aiMode !== 'off' && was.ai_mode === 'off')
+}
+const STILL_ASKS: Record<string, (json: Record<string, any>, id: string) => boolean> = {
+  '/messages': json => json.channel !== 'comment',
+  '/workflows/:id': (_, id) => !sqlite.prepare(NOT_ON).get(id),
+  '/contacts/:id': (json, id) => loosens(json, id),
+  '/contacts/import': json => ['dnd', 'aiMode', 'texts'].some(name => under(name, json).length > 0),
+}
+export function tokenLacks(asks: boolean, rule: Rule, c: Context, body: unknown): 'hand' | 'yes' | null {
+  const method = routeOf(c)!.method, path = routeOf(c)!.path.slice(4), on = (list: typeof ONLY_BY_HAND) => list.some(l => (l.method === method || (l.method === 'CHANGE' && method !== 'GET')) && l.fits.test(path))
+  if (rule.mark === 'prove' || on(ONLY_BY_HAND)) return 'hand'
+  if (!asks || method === 'GET' || rule.mark === 'look') return null
+  return on(WITHOUT_ASKING) && !STILL_ASKS[path]?.((body ?? {}) as Record<string, any>, idIn(c)) ? null : 'yes'
+}
 
 // ---- AI tools ----
 

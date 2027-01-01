@@ -5,7 +5,7 @@ import type { KnowledgeView } from '@shared/ai'
 import type { MailboxView } from '@shared/campaigns'
 import type { ConnectionCard } from '@shared/connections'
 import type { Me, MemberLite, Whose } from '@shared/team'
-import type { AccountSettings, Calendar, ContactView, CustomField, CustomValue, PipelineView, Tag } from '@shared/types'
+import type { AccountSettings, Calendar, ContactView, CustomField, CustomValue, PipelineView, ProjectView, SegmentView, Tag } from '@shared/types'
 import type { FieldSources } from '@shared/fields'
 import type { NeedStates } from '@shared/needs'
 import type { PhoneChoice, SetupView } from '@shared/views'
@@ -100,6 +100,8 @@ export const KNOWLEDGE = ['knowledge', 'list']
 export const useKnowledgeList = () => useQuery({ queryKey: KNOWLEDGE, queryFn: () => api.get<KnowledgeView[]>('/knowledge') })
 export const useValues = () => useQuery({ queryKey: ['values'], queryFn: () => api.get<CustomValue[]>('/values') })
 export const usePipelines = () => useQuery({ queryKey: ['pipelines'], queryFn: () => api.get<PipelineView[]>('/pipelines') })
+export const useProjects = () => useQuery({ queryKey: ['projects'], queryFn: () => api.get<ProjectView[]>('/projects') })
+export const useSegments = () => { const some = !!useMe()?.groups?.segments; return useQuery({ queryKey: ['segments'], queryFn: () => api.get<SegmentView[]>('/segments?includeIgnored=true'), enabled: some }) }
 export const useCalendars = () => useQuery({ queryKey: ['calendars'], queryFn: () => api.get<Calendar[]>('/calendars') })
 /** The same record in a list that is loaded already, so opening it shows it at once while the rest comes in. */
 export function known<T extends { id: string }>(topic: string, id: string | null | undefined): T | undefined {
@@ -113,8 +115,8 @@ export const useContactSearch = (search: string) => useQuery({ queryKey: ['conta
 
 /** Everything the filter builder and merge tag menu need to list fields. */
 export function useFieldSources(): FieldSources {
-  const fields = useFields(), tags = useTags(), pipelines = usePipelines(), calendars = useCalendars(), team = useTeamOrMe()
-  return { customFields: fields.data ?? [], tags: tags.data ?? [], pipelines: pipelines.data ?? [], calendars: calendars.data ?? [], team }
+  const fields = useFields(), tags = useTags(), pipelines = usePipelines(), calendars = useCalendars(), team = useTeamOrMe(), projects = useMe()?.groups?.projects, segments = useSegments()
+  return { customFields: fields.data ?? [], tags: tags.data ?? [], pipelines: pipelines.data ?? [], calendars: calendars.data ?? [], team, projects, segments: segments.data }
 }
 
 export type Connections = {
@@ -140,6 +142,11 @@ export function usePref<T>(key: string, fallback: T): [T, (value: T) => void, bo
   return [(data?.[key] as T | null | undefined) ?? fallback, save.mutate, isPending]
 }
 
+const NO_PROJECTS: NonNullable<Me['groups']>['projects'] = []
+export function useActiveProject() {
+  const projects = useMe()?.groups?.projects ?? NO_PROJECTS, [saved, setProjectId] = usePref<string | null>('active_project', null), project = projects.find(p => p.id === saved && !p.archived) ?? null
+  return { projects, project, projectId: project?.id ?? null, setProjectId }
+}
 export function useWhose(screen: string, preset: Whose) {
   const me = useMe(), alone = me?.alone !== false, usual = alone ? 'all' : preset, [saved, setValue] = usePref<Whose>(`whose_${alone ? 'alone_' : ''}${screen}`, usual), team = me?.team ?? NOBODY
   // Somebody who left has nothing any more, so it is back to how it was before anybody chose.

@@ -1,6 +1,6 @@
 import type {
   activities, agents, aiRuns, appointments, approvals, calendars, calls, companies, contacts, conversations, customFields,
-  customValues, files, googleEvents, knowledge, knowledgeChunks, messages, notes, notifications, opportunities, pipelines, smartLists, stages,
+  customValues, files, googleEvents, knowledge, knowledgeChunks, messages, notes, notifications, opportunities, pipelines, projects, segments, smartLists, stages,
   tags, tasks, templates, workflowLogs, workflowRuns, workflows, workflowVersions,
 } from '../server/db/schema.ts'
 
@@ -128,6 +128,8 @@ export type KnowledgeConfig = { url?: string; pages?: boolean; fileId?: string; 
 /** One thing the AI did during a run, kept so every run can be reviewed. */
 export type AiStep = { type: 'text'; text: string; at: number } | { type: 'tool'; name: string; label: string; input: Record<string, any>; result: string; status: 'done' | 'waiting' | 'failed'; approvalId?: string; at: number }
 
+export type Project = typeof projects.$inferSelect
+export type Segment = typeof segments.$inferSelect
 export type Contact = typeof contacts.$inferSelect
 export type Company = typeof companies.$inferSelect
 export type Tag = typeof tags.$inferSelect
@@ -162,6 +164,9 @@ export type KnowledgeChunk = typeof knowledgeChunks.$inferSelect
 export type Notification = typeof notifications.$inferSelect
 
 /** What list and detail endpoints return: the row plus the related names the UI always needs. */
+type Uses = { workflowCount: number; listCount: number }
+export type ProjectView = Project & Uses & { pipelineCount: number; segmentCount: number; activeSegmentCount: number; companyCount: number; contactCount: number; opportunityCount: number }
+export type SegmentView = Segment & Uses & { projectName: string | null; pipelineName: string | null; companyCount: number; contactCount: number; opportunityCount: number }
 export type ContactView = Contact & { name: string; companyName: string | null; tags: Tag[] }
 export type CompanyView = Company & { contactCount: number; openValueCents: number }
 export type OpportunityView = Opportunity & { contactName: string | null; contactEmail: string | null; contactPhone: string | null; contactAssignedId: string | null; companyName: string | null; stageName: string; stageColor: string; pipelineName: string }
@@ -182,6 +187,7 @@ export type NoteView = Note & { contactName: string | null }
 export type FileView = FileRow & { contactName: string | null }
 export type AppointmentView = Appointment & { contactName: string | null; /** Google can only write to somebody with an email address. */ hasEmail: boolean; calendarName: string; calendarColor: string }
 export type ActivityView = Activity & { contactName: string | null }
+export type ContactLockView = { targetKey: string; ownerId: string; ownerName: string; canUnlock: boolean; fencingToken: number; expiresAt: number; createdAt: number; updatedAt: number }
 
 export type AccountSettings = {
   businessName: string

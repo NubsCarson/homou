@@ -15,6 +15,7 @@ import { heldBack } from '../services/consent.ts'
 import { findContact } from '../services/contacts.ts'
 import { listMessages } from '../services/conversations.ts'
 import { namesCode } from '../services/knowledge.ts'
+import { getActiveLock, sayLocked } from '../services/locks.ts'
 import { alone, can, memberOf, noRight } from '../services/members.ts'
 import { missingForAi } from '../services/needs.ts'
 import { neverEmail } from '../services/never-email.ts'
@@ -121,6 +122,8 @@ export function decide(s: Session, t: Tool, args: Record<string, any>): 'auto' |
   if (s.outside && s.contactId && args.companyId && args.companyId !== findContact(s.contactId)?.companyId) return { no: 'This run is about one contact. It cannot change a company that is not theirs' }
   if (s.outside && t.risk === 'outbound' && args.contactId !== s.contactId) return { no: 'This run may only message the contact it is about' }
   if (s.agentId && args.fileIds?.some((f: string) => !shareableFiles(s.agentId!).includes(f))) return { no: 'You may only attach what is on your list of things to share. Get it with the share tool' }
+  const lock = SENDS.includes(t.name) ? getActiveLock(args.contactId) : null
+  if (lock) return { no: `This contact is ${sayLocked(lock)}, so no AI writes to them before that` }
   if (t.risk === 'destructive' || t.careful?.(args)) return 'ask'
   if (!s.tools) return t.risk === 'write' && (s.ownerAsked || t.light) ? 'auto' : 'ask'
   // Another agent may welcome whoever is new, so an outsider could have it write to a stranger.

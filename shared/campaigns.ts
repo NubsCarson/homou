@@ -103,6 +103,10 @@ export type EmailSend = typeof emailSends.$inferSelect
 export type EmailEvent = typeof emailEvents.$inferSelect
 export type Mailbox = typeof mailboxes.$inferSelect
 export type Blocked = typeof blocklist.$inferSelect
+export const HASHED = 'sha256:'
+export const isHashed = (b: Blocked) => b.value.startsWith(HASHED)
+export const blockedName = (b: Blocked) => (isHashed(b) ? 'Hidden address or domain' : b.value)
+export const blockAgain = (b: Blocked) => ({ ...(isHashed(b) ? { digests: [b.value.slice(HASHED.length)] } : { values: [b.value] }), reason: b.reason })
 
 // ---- Numbers ----
 

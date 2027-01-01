@@ -173,6 +173,7 @@ function SigningIn({ me }: { me: MeNow }) {
       {!!devices?.length && (
         <div className="mt-6">
           <div className="mb-1.5 flex h-7 items-center justify-between"><p className="text-[13px] font-medium">Where you are signed in</p>{devices.length > 1 && <Button variant="ghost" size="xs" className="-mr-1.5 text-muted-foreground" onClick={() => void end('others')}>Sign out everywhere else</Button>}</div>
+          {devices.length > 1 && <p className="mb-2 text-[13px] text-pretty text-muted-foreground">Signing out everywhere else also cuts off the apps you connected under API & MCP.</p>}
           <ul className="divide-y rounded-lg border">{devices.map(d => <li key={d.id} className="flex items-center gap-3 px-4 py-2.5"><span className="min-w-0 flex-1 truncate">{d.device ?? 'A browser'}<span className="ml-2 text-[13px] text-muted-foreground">{d.here ? 'This one' : ago(d.seenAt)}</span></span><Button variant="ghost" size="xs" onClick={() => void (d.here ? signOut() : end(d.id))}>Sign out</Button></li>)}</ul>
         </div>
       )}

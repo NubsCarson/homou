@@ -32,17 +32,17 @@ export const conditionGroup = z.object({
 export const dndInput = z.object({ all: z.boolean(), sms: z.boolean(), email: z.boolean(), call: z.boolean() }).partial()
 export const contactInput = z.object({
   name: short, firstName: short, lastName: short, email: maybe, phone: maybe, additionalEmails: z.array(short).max(20), additionalPhones: z.array(short).max(20),
-  companyId: maybeId, companyName: short, jobTitle: maybe, emailStatus: z.enum(EMAIL_STATUSES).nullish(), type: z.enum(['lead', 'customer', 'cold', 'other']), source: maybe, website: maybe,
+  companyId: maybeId, companyName: short, projectId: maybeId, segmentId: maybeId, jobTitle: maybe, emailStatus: z.enum(EMAIL_STATUSES).nullish(), type: z.enum(['lead', 'customer', 'cold', 'other']), source: maybe, website: maybe,
   address1: maybe, city: maybe, state: maybe, postalCode: maybe, country: maybe, timezone: maybe, dateOfBirth: maybe,
   dnd: dndInput, aiMode: z.enum(['off', 'suggest']), custom, tags: z.array(short).max(100), assignedId,
 }).partial()
 /** A line of an imported file. `texts` is what it says about agreeing to texts: which kind, when, where and for which number. */
 export const importRow = contactInput.extend({ texts: z.object({ info: z.boolean(), marketing: z.boolean(), stopped: z.boolean(), at: z.number().int(), where: short, phone: short }).partial({ stopped: true, at: true, where: true, phone: true }).optional() })
 export const contactQuery = z.object({
-  search: short, filters: conditionGroup, sort: short, dir: z.enum(['asc', 'desc']), limit: z.number().int().min(1).max(500), offset: z.number().int().min(0), companyId: id, who: whose,
+  search: short, filters: conditionGroup, sort: short, dir: z.enum(['asc', 'desc']), limit: z.number().int().min(1).max(500), offset: z.number().int().min(0), companyId: id, projectId: id, segmentId: id, who: whose,
 }).partial()
 export const companyInput = z.object({
-  name: short, website: maybe, phone: maybe, email: maybe, industry: maybe, description: text.nullish(), address1: maybe, city: maybe, state: maybe, postalCode: maybe, country: maybe, custom, assignedId,
+  name: short, website: maybe, domain: maybe, phone: maybe, email: maybe, industry: maybe, description: text.nullish(), address1: maybe, city: maybe, state: maybe, postalCode: maybe, country: maybe, projectId: maybeId, segmentId: maybeId, custom, assignedId,
 }).partial()
 export const tagInput = z.object({ name: short.min(1), color, description: maybe }).partial()
 
@@ -54,14 +54,18 @@ export const fieldInput = z.object({
 export const valueInput = z.object({ name: short.min(1), value: text, key: short.optional() })
 
 export const pipelineInput = z.object({
-  name: short.min(1), position: z.number().int(),
+  name: short.min(1), projectId: maybeId, position: z.number().int(),
   stages: z.array(z.object({ id: id.optional(), name: short, color: color.optional(), probability: z.number().int().min(0).max(100).optional(), staleDays: z.number().int().min(1).max(365).nullish() })).min(1).max(50),
   /** Where the opportunities of a removed stage go: removed stage id to new stage id. */
   moveTo: z.record(id, id), openedAt, /** Who of the team sees it. Null: everybody. */ people: z.array(id).max(500).nullable(),
 }).partial()
 export const opportunityInput = z.object({
-  name: short, contactId: maybeId, companyId: maybeId, pipelineId: id, stageId: id, status: z.enum(['open', 'won', 'lost', 'abandoned']), valueCents: z.number().int().min(0),
+  name: short, contactId: maybeId, companyId: maybeId, projectId: maybeId, segmentId: maybeId, pipelineId: id, stageId: id, status: z.enum(['open', 'won', 'lost', 'abandoned']), valueCents: z.number().int().min(0),
   source: maybe, lostReason: maybe, expectedCloseAt: ms.nullish(), position: z.number(), custom, assignedId,
+}).partial()
+export const opportunityQuery = z.object({
+  pipelineId: id, contactId: id, companyId: id, projectId: id, segmentId: id, status: z.enum(['open', 'won', 'lost', 'abandoned']),
+  search: short, filters: conditionGroup, who: whose, limit: z.number().int().min(1).max(1000), offset: z.number().int().min(0),
 }).partial()
 export const taskInput = z.object({
   title: short, description: text.nullish(), type: z.enum(['todo', 'call', 'sms', 'email']), priority: z.enum(['none', 'low', 'medium', 'high']), dueAt: ms.nullish(), completedAt: ms.nullish(),
@@ -71,9 +75,9 @@ export const taskInput = z.object({
 /** Several at once, each with its own values, so Undo can put every one of them back. */
 export const taskChanges = z.object({ changes: z.array(taskInput.extend({ id })).min(1).max(5000) })
 const many = <T extends z.ZodType>(own: T) => z.object({ ids: z.array(id).max(100_000), values: z.record(short, z.unknown()), changes: z.array(own).max(100_000), undo: z.string().max(5_000_000), automations: z.boolean() }).partial()
-export const manyContacts = many(contactInput.pick({ companyId: true, jobTitle: true, type: true, source: true, website: true, address1: true, city: true, state: true, postalCode: true, country: true, timezone: true, dateOfBirth: true, custom: true }).extend({ id }))
-export const manyCompanies = many(companyInput.pick({ website: true, industry: true, city: true, state: true, custom: true }).extend({ id }))
-export const manyOpportunities = many(opportunityInput.pick({ stageId: true, position: true, status: true, lostReason: true, valueCents: true, source: true, expectedCloseAt: true, custom: true }).extend({ id, dates: short.optional() }))
+export const manyContacts = many(contactInput.pick({ companyId: true, projectId: true, segmentId: true, jobTitle: true, type: true, source: true, website: true, address1: true, city: true, state: true, postalCode: true, country: true, timezone: true, dateOfBirth: true, custom: true }).extend({ id }))
+export const manyCompanies = many(companyInput.pick({ projectId: true, segmentId: true, website: true, industry: true, city: true, state: true, custom: true }).extend({ id }))
+export const manyOpportunities = many(opportunityInput.pick({ projectId: true, segmentId: true, stageId: true, position: true, status: true, lostReason: true, valueCents: true, source: true, expectedCloseAt: true, custom: true }).extend({ id, dates: short.optional() }))
 /** Whom it names with @. They hear of it, if they see what it is about. */
 const mentionIds = z.array(id).max(20)
 export const noteInput = z.object({ body: text, pinned: z.boolean(), mentionIds, contactId: maybeId, companyId: maybeId, opportunityId: maybeId }).partial()
@@ -220,6 +224,63 @@ export const assignInput = z.object({
 /** Who rings on a number, one group after the other. */
 export const ringInput = z.array(z.union([z.literal('everyone'), z.array(id.refine(v => !isPhone(v) || /^\+[1-9]\d{7,14}(@[\w-]+)?$/.test(v), 'Write the whole phone number')).min(1).max(10)])).min(1).max(5).nullable()
 
+export const tokenCreateInput = z.object({
+  name: z.string().trim().min(1, 'Give the token a name').max(120),
+  scopes: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+  outboundMode: z.enum(['always_ask', 'follow_user']).optional(),
+})
+
+export const approvalStageInput = z.object({
+  tool: z.string().trim().min(1).max(80),
+  input: z.record(z.string(), z.unknown()).optional(),
+  args: z.record(z.string(), z.unknown()).optional(),
+  contactId: maybeId,
+}).refine(v => v.input !== undefined || v.args !== undefined, 'Provide input for the action')
+
+export const lockAcquireInput = z.object({
+  targetKey: z.string().trim().min(1).max(200),
+  ttlMs: z.number().int().min(1_000).max(86_400_000).optional(),
+  ttlSeconds: z.number().int().min(1).max(86_400).optional(),
+})
+
+export const lockRenewInput = z.object({
+  targetKey: z.string().trim().min(1).max(200),
+  fencingToken: z.number().int().min(1).optional(),
+  ttlMs: z.number().int().min(1_000).max(86_400_000).optional(),
+  ttlSeconds: z.number().int().min(1).max(86_400).optional(),
+})
+
+export const lockReleaseInput = z.object({
+  targetKey: z.string().trim().min(1).max(200),
+  fencingToken: z.number().int().min(1).optional(),
+})
+
+export const projectInput = z.object({
+  slug: short,
+  name: short.min(1, 'Project needs a name'),
+  domain: maybe,
+  description: text.nullish(),
+  status: z.enum(['active', 'paused', 'archived']),
+}).partial()
+
+export const segmentInput = z.object({
+  projectId: maybeId,
+  pipelineId: maybeId,
+  slug: short,
+  name: short.min(1, 'Segment needs a name'),
+  status: z.enum(['active', 'testing', 'paused', 'ignored']),
+  ignoredReason: maybe,
+  icpSummary: text.nullish(),
+  disqualifiers: text.nullish(),
+  demandScore: z.number().int().min(0).max(100).nullish(),
+  aeoScore: z.number().int().min(0).max(100).nullish(),
+  notes: text.nullish(),
+}).partial()
+
+export const segmentStatusInput = z.object({
+  status: z.enum(['active', 'testing', 'paused', 'ignored']),
+  ignoredReason: maybe,
+})
 const mailServer = z.object({ host: z.string().trim().toLowerCase().max(255).regex(/^[a-z0-9.:-]+$/, 'Write only the name of the server, such as smtp.example.com'), port: between(1, 65_535, 'A port is a number from 1 to 65535', 'A port is a number from 1 to 65535'), secure: z.boolean(), user: z.string().trim().min(1, 'Type the username').max(320) })
 export const mailboxLoginInput = z.object({
   apiKey: z.string().trim().max(500), webhookSecret: z.union([z.literal(''), z.string().trim().min(16, 'A signing secret has at least 16 characters').max(500)]),

@@ -1,6 +1,6 @@
 import { and, desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
-import { EMAIL_STATUS_LABELS, INTEREST_LABELS, INTERESTS, ONLY_INTERESTED, boxesOf, type AutomationStats, type EmailReport, type EmailStats, type PeopleStats, type PersonView } from '../../shared/campaigns.ts'
+import { EMAIL_STATUS_LABELS, INTEREST_LABELS, INTERESTS, ONLY_INTERESTED, blockedName, boxesOf, type AutomationStats, type EmailReport, type EmailStats, type PeopleStats, type PersonView } from '../../shared/campaigns.ts'
 import { settingsPatchInput } from '../../shared/inputs.ts'
 import { ALL_TIME, isRange, resolveRange } from '../../shared/metrics.ts'
 import type { SettingsPatch, Workflow, WorkflowGraph, WorkflowSettings, WorkflowStep } from '../../shared/types.ts'
@@ -348,7 +348,7 @@ add({
 const MAX = 6000
 const TABS: Record<string, () => { label: string; text: string; ideas?: string[] }> = {
   mailboxes: () => ({ label: 'Mailboxes', ideas: ['Which mailbox gets the most replies?', 'Is anything wrong with my mailboxes?'], text: `Mailboxes that automations send from:\n${lines(listMailboxes().map(m => `${m.email}: ${m.pausedReason ?? (canSendNow(m).why || 'can send now')}. ${m.sentToday} of ${m.limitToday} sent today. Last 30 days: ${m.stats30d.sent} sent, ${m.stats30d.replied} people replied, ${m.stats30d.bounced} bounced.${m.healthNote ? ` ${m.healthNote}` : ''}`), 'None connected yet.')}` }),
-  'never-email': () => { const all = listBlocked(); return { label: 'Never email', text: `The never-email list: ${all.length} addresses and domains that no automation and no agent may write to.\n${lines(all.slice(0, 30).map(b => `${inline(b.value)}, ${{ manual: 'added by the owner', unsubscribed: 'unsubscribed', bounced: 'bounced' }[b.reason]}`), 'Empty.')}` } },
+  'never-email': () => { const all = listBlocked(); return { label: 'Never email', text: `The never-email list: ${all.length} addresses and domains that no automation and no agent may write to.\n${lines(all.slice(0, 30).map(b => `${inline(blockedName(b))}, ${{ manual: 'added by the owner', unsubscribed: 'unsubscribed', bounced: 'bounced', competitor_conflict: 'competitor conflict' }[b.reason]}`), 'Empty.')}` } },
   'email-stats': () => ({ label: 'Email stats', ideas: ['Which email campaign gets the most replies?', 'How is this month compared with last month?'], text: `The numbers of all email campaigns, all time: ${emailNumbers(reportAll().totals)}.\n\nOne by one:\n${lines(listSummaries().filter(w => w.campaign && w.people.total).map(line), 'None yet.', 25)}` }),
 }
 describe('/workflows', (_, query) => {

@@ -70,6 +70,27 @@ export function guess(text: string): Interest | null {
 }
 const IS_AWAY = /out of (the )?office|vacation|holiday|on (annual |parental |maternity |paternity |sick |medical )?leave|\baway\b|\booo\b|\b(back|return\w*) (on|in|to)\b|limited access/i
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], MONTH = `((?:${MONTHS.join('|')})[a-z]*)\\.?`
+const A_DATE = `(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\\.?,? )?(?:the )?(?:(\\d{4})-(\\d\\d)-(\\d\\d)|${MONTH} (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4}))?|(\\d{1,2})(?:st|nd|rd|th)? (?:of )?${MONTH}(?:,? (\\d{4}))?|(?!24/7)(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d\\d))?)(?![\\d/-])`
+const BACK_ON = new RegExp(`\\b(?:back|return|returning|resume|resumes|resuming)(?: (?:date|to|in|at|the|my|our|office|work|desk|online|from|leave|vacation|holidays?|on|by|until|till))*:? ${A_DATE}`, 'gi')
+const GONE_UNTIL = new RegExp(`\\b(?:out(?: of (?:the )?office)?|away|ooo|on (?:[a-z]+ )?(?:leave|vacation|holidays?))(?: from [^.!?,]{1,25}?)? (?:until|till) ${A_DATE}`, 'gi')
+const MOST_DAYS_AWAY = 90
+function readDate([, isoYear, isoMonth, isoDay, nameFirst, dayAfter, yearA, dayFirst, nameAfter, yearB, one, two, yearC]: RegExpMatchArray, today: string): string | null {
+  if (one && Number(one) <= 12 && Number(two) <= 12 && Number(one) !== Number(two)) return null
+  const name = nameFirst ?? nameAfter, [month, day] = isoYear ? [isoMonth, isoDay].map(Number) : name ? [MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1, Number(dayAfter ?? dayFirst)] : Number(one) > 12 ? [Number(two), Number(one)] : [Number(one), Number(two)]
+  const inYear = (year: number) => `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`, thisYear = Number(today.slice(0, 4)), said = isoYear ?? yearA ?? yearB ?? yearC?.padStart(4, '20')
+  const date = inYear(said ? Number(said) : inYear(thisYear) < today ? thisYear + 1 : thisYear), real = new Date(`${date}T00:00:00Z`)
+  return !Number.isNaN(real.getTime()) && real.toISOString().startsWith(date) ? date : null
+}
+export function parseOooReturnDate(text: string, writtenAt = Date.now(), timezone = 'UTC'): string | null {
+  const said = text.slice(0, 2000).replace(/\s+/g, ' '), dayOf = (at: number) => format(new TZDate(at, timezone), 'yyyy-MM-dd'), today = dayOf(writtenAt), last = dayOf(writtenAt + MOST_DAYS_AWAY * DAY)
+  for (const pattern of [BACK_ON, GONE_UNTIL]) {
+    const dates = [...new Set([...said.matchAll(pattern)].map(m => readDate(m, today)))]
+    if (dates.length) return dates.length === 1 && dates[0] && dates[0] > today && dates[0] <= last ? dates[0] : null
+  }
+  return null
+}
+
 // ---- Labels ----
 
 const LABEL = 'campaign_interest'
@@ -199,7 +220,8 @@ async function away(w: Workflow, p: WorkflowPerson, contact: ContactView, reply:
   if (!isAway || !going()) return
   const written = format(new TZDate(reply.createdAt, timezone), 'EEEE, MMMM d yyyy')
   const read = await ask(contact, reply, sendId, z.object({ back: z.string().describe('The first day they are back, as YYYY-MM-DD. Blank when it does not say') }), `This is an automatic out-of-office reply, sent on ${written}. Find the first day this person is back at work. Never guess.`)
-  const [y, m, d] = /^(\d{4})-(\d\d)-(\d\d)$/.exec(read?.back ?? '')?.slice(1).map(Number) ?? []
+  const back = (read ? read.back : parseOooReturnDate(`${reply.subject ?? ''}\n${reply.body}`, reply.createdAt, timezone)) ?? ''
+  const [y, m, d] = /^(\d{4})-(\d\d)-(\d\d)$/.exec(back)?.slice(1).map(Number) ?? []
   if (!y) return
   // Not on the first day back, when everything that waited is in front of them.
   const after = new TZDate(y, m - 1, d + 1, timezone).getTime(), run = going()

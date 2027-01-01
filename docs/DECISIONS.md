@@ -61,6 +61,8 @@ One line each. Add yours when you decide something that the next person would as
 | A text or email to many passes over whoever is deleted. Back while the others are still in line, they get theirs in turn. Back later, they do not. Stopping it stops theirs too | Undo has to be as if nothing had happened, and old news helps nobody | Take them off the list for good when they are deleted |
 | Quick changes to a record by the same hand are one line in the timeline for five minutes, and a change taken back leaves none | Filling in a form would fill the timeline | A line for each field |
 | An imported file can say no to texts, but a yes only counts for a number nobody knows anything about yet | Nobody may get texts because an old list said so | |
+| A company in a file is one that is here when the name is the same, or when the website is their own and one name contains the other | Sixty businesses with a page on facebook.com are not one company | The same website is enough |
+| Through the server, anything in a column about not being contacted counts as a no unless it plainly says otherwise, such as the day somebody unsubscribed | Nobody checks the columns there first, as on screen | Only "yes" counts |
 | A double click on whatever adds something makes one. It goes by the words on the button (`one-click.ts`) | New buttons need nothing for it | Guard every button by hand |
 | Going back to a backup starts the CRM anew by itself | So much of the data is in use while it runs that swapping it underneath would mix two versions | Swap the file by hand, as in `SETUP.md` |
 | No install script is needed by any package, and all of them are refused | `npm install` runs nobody else's code and needs no compiler | |
@@ -69,6 +71,9 @@ One line each. Add yours when you decide something that the next person would as
 | The download is made with electron-builder | One tool makes the dmg, the exe and the AppImage, and updates all three from GitHub Releases | Electron Forge: its updates leave out Linux |
 | The app runs the same server as `npm start`, as it is, in a process of its own | Nothing to bundle, nothing that works in one and not in the other. A window that crashes takes nothing along | Bundle it into one file: folders the server looks into would have to be moved |
 | Everybody uses port 4747, the app too | Google only comes back to the one address that was entered there. And two CRMs on one computer cannot send at the same time | |
+| Projects and segments are two columns on a record, and only show once somebody made one. Settings of the whole CRM, reports and the inbox do not go by them | For several products of one business, which share their people, numbers and team. Whoever wants two businesses apart makes another workspace | Projects instead of workspaces, which would need a filter in every query |
+| A project or segment that is deleted stays in its table, and so do the ids on the records | Undo is one change and not thousands, on every computer | Emptying the ids, which only a backup brings back |
+| The project somebody looks at is a filter with a chip on every list it narrows, and what they add goes into it | A choice from yesterday must not hide people without a word | Remember it for each list: then the same switch says different things |
 | Another workspace is the whole CRM once more, with a database of its own, and not a column in every table | Nothing of one can show up in another, whatever a query forgets. Screens, routes and migrations stay as they are, and whoever has one workspace notices nothing | A `workspace_id` everywhere: one forgotten filter shows a customer to the wrong company |
 | The other workspaces run as threads behind the port of the first one | The downloaded app may not run itself as Node, so it cannot start more processes, and one address is enough to remember and to enter at Google | A port for each |
 | The app never touches the data of a CRM in a folder. It copies it when you say so | Going back is then only opening the old one | Use the same folder: an app update could change data the old version still needs |
@@ -164,7 +169,7 @@ GoHighLevel is the measure: whatever a team does there with users, assigned cont
 | "To reply" has the longest waiting on top and says how long, and there are no targets with colours | It answers the question the targets are for: who comes next. "Wait for a teammate" in an automation does something about it | A goal for each channel, with colours |
 | A list of all booking types has to be switched on | A type can be meant for one customer, and its link would be found by everybody | A group is made by hand |
 | "See it as" only looks. Nothing can be changed or sent meanwhile | What is written in Kim's name should come from Kim, and the log says who did what. To answer for somebody, write in your own name, or let teammates send from that mailbox | "Login as" also acts |
-| The password is asked for again before roles, links, and connecting or disconnecting an account, once in 15 minutes and never at the computer the CRM runs on | A computer left open for a minute is enough to lead a whole CRM away | |
+| The password is asked for again before roles, links, a new API token, and connecting or disconnecting an account, once in 15 minutes and never at the computer the CRM runs on | A computer left open for a minute is enough to lead a whole CRM away | |
 | Your picture is there also alone: under My profile, and with your name at the bottom of the menu once you have one | Whoever adds a picture wants to see it. Without one the menu stays as short as it was | Hidden until there is a team |
 | Several conversations can be ticked alone too, to mark them as read or close them | Tidying up an inbox has nothing to do with a team | Ticks only with a team |
 | A number can also ring a phone of nobody in the team, and only an owner adds one or changes its hours. It stands in the plan of the number next to the people, asks for a 1 and shows the number of the CRM | The mobile of somebody alone, a partner or an answering service is nobody's account. Each call to it costs a second one | Only the own phones of teammates |
@@ -239,6 +244,10 @@ GoHighLevel is the measure: whatever a team does there with users, assigned cont
 | Warm-up mail is recognised by its code. The first one is held back for a day at most | Every tool marks its mail for filters. One code from two strangers is no coincidence | "Skip emails that contain", per mailbox |
 | No warm-up network that mails between mailboxes | Google does not allow apps like this one to do that with its mailboxes. It also needs a pool of other people's inboxes, and tricks a filter instead of earning a reply. A slow start, low limits, checked domain settings and stopping at bounces do more | Keep a warm-up service you already pay for running next to it |
 | Someone from a list never gets an email with a blank in it. They wait until it is filled in | "Hi ," costs more than one email less | Give the tag a fallback |
+| A locked contact makes automations wait and planned messages fail. The person who locked it still writes by hand | A follow-up that fails is lost with all its later steps. A planned message was written by somebody, who can look at it again and press Retry | Holding planned messages too: one for this morning would arrive tomorrow |
+| An API token works without asking unless "Ask me first" is chosen for it | Whoever connects an app wants it to get work done. What it sends keeps to who agreed to texts and to the never-email list, and no token buys anything or changes a password | Asking first for every token |
+| A lock belongs to a person or to one API token, and the server says which | A tool that could name somebody else, or take away the lock of its own person, would make it worthless | |
+| Without AI, an out-of-office answer only counts when it clearly says when they are back, within 90 days. What AI read wins, also when it found no date | Waiting for the wrong date costs months. Without a date everything goes on as usual | Taking the first date in the text, which is often the day a colleague is there until |
 | In practice a day takes a minute and the sending hours are ignored | Weeks of emails can be watched in a few minutes | |
 | Answers are labelled by simple rules first, then read by AI when one is connected | Works without AI, and better with it. A label you set yourself always stays | |
 | Opens leave out what looks like a machine, and are called an estimate | A number that is too high feels good and leads to wrong decisions | Turn tracking off per automation, plain text emails arrive best |
@@ -391,6 +400,10 @@ GoHighLevel is the measure: whatever a team does there with users, assigned cont
 | An answer is read aloud by the voice of the browser or the computer, by the button below it | It is there on every Mac and Windows computer and costs nothing | Voices of an AI company: better, but every answer costs |
 | While a recording is going, Enter ends it and does not send | The words are only there after it stops, so sending would leave them out | Sending what is typed and throwing the recording away |
 | The log of AI use says that somebody dictated and what it cost, not what was said, and the recording is not kept | What was said stands in the box and may never be sent | Keeping the text like for every other call |
+| Other AI apps and scripts come in with an API token, over MCP or `/api`, and every call goes through the same door as a click | One place decides who may do what. Rules of its own for MCP would drift away from it | A program that opens the data itself. Open screens and automations would never hear of what it changes, and updates could not start |
+| A token that has to ask may change only what is on a short list (`WITHOUT_ASKING` in `server/lib/rights.ts`), and that starts no automation. `tests/token-limits.test.ts` walks through every route | A list of what is forbidden misses every new route, and a tag alone can start a hundred emails | Name the routes that send |
+| No token buys anything or does what takes the password | A token has no end and no second lock, and may lie in the settings of another app | Whatever its person may do |
+| The card of a request says what the CRM will do, never what the app says about it, and counts the people anew while it waits | A yes is only worth something when it is about what really happens | The app's own summary |
 
 ## AI research
 | Decision | Why | Alternative |
@@ -425,7 +438,6 @@ GoHighLevel is the measure: whatever a team does there with users, assigned cont
 |---|---|
 | Phone menus, AI that answers calls | Each costs money per minute, on top of the phone line |
 | Steps with your own code in an automation | They could run anything on the computer |
-| A connection for other AI apps (MCP) | Ask AI and the agents do the same work inside the CRM |
 | Invoices and payments, social posts, reviews, courses | Another product each |
 | Groups of teammates and roles of one's own | A role, what somebody sees and twelve switches say the same, and "Same as Kim" copies them |
 | Folders of automations with rights of their own | One right, "Automations and AI agents", is for all of them, and the list says who made each one. Whoever may not change them does not need to find their way around in them |

@@ -22,6 +22,7 @@ import { beginMany, endMany, writtenMany } from './many.ts'
 import { acting, alone, can, memberOf, noRight } from './members.ts'
 import { cancelScheduled, fillTags, sendMessage } from './messages.ts'
 import { blockedAs } from './never-email.ts'
+import { projectFor } from './segments.ts'
 import { addTag, resolveTag } from './tags.ts'
 import { backForNow, catchUp } from './trash.ts'
 
@@ -66,7 +67,7 @@ export type ImportResult = { added: string[]; updated: string[]; /** Were delete
  * never erase anything, and a second email or phone is kept as an extra one instead of replacing the first. Whoever was
  * deleted comes back instead of being added a second time.
  */
-export function importContacts(input: { rows: (ContactInput & { texts?: Texts })[]; tags?: string[]; updateExisting?: boolean; source?: string; /** Whose the new ones are when the file does not say it. Left out, whoever imports them. */ whose?: () => string | null }): ImportResult {
+export function importContacts(input: { rows: (ContactInput & { texts?: Texts })[]; tags?: string[]; updateExisting?: boolean; source?: string; /** Whose the new ones are when the file does not say it. Left out, whoever imports them. */ whose?: () => string | null; added?: Set<string> }): ImportResult {
   const out: ImportResult = { added: [], updated: [], back: [], skipped: 0, taken: 0, problems: [] }
   // At this depth automations stay quiet, so an import never texts thousands of people.
   return runAs({ ...currentActor(), depth: 99 }, () => db.transaction(() => {
@@ -77,14 +78,14 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
     const everybody = withDeleted(() => db.select({ id: contacts.id, firstName: contacts.firstName, email: contacts.email, phone: contacts.phone, additionalEmails: contacts.additionalEmails, additionalPhones: contacts.additionalPhones }).from(contacts).all())
     for (const c of away.size ? everybody.toSorted((a, b) => Number(away.has(a.id)) - Number(away.has(b.id))) : everybody) { firstNames.set(c.id, c.firstName); claim(c.id, [c.email, c.phone, ...c.additionalEmails, ...c.additionalPhones]) }
     // A file names the same few tags and companies over and over.
-    const once = <T>(find: (name: string) => T) => { const known = new Map<string, T>(); return (name: string) => { const key = name.trim().toLowerCase(); if (!known.has(key)) known.set(key, find(name.trim())); return known.get(key)! } }
-    const tagOf = once(resolveTag), companyOf = once(name => findOrCreateCompany(name, null))
+    const once = <T, M extends unknown[]>(find: (name: string, ...more: M) => T) => { const known = new Map<string, T>(); return (name: string, ...more: M) => { const key = name.trim().toLowerCase(); if (!known.has(key)) known.set(key, find(name.trim(), ...more)); return known.get(key)! } }
+    const tagOf = once(resolveTag), companyOf = once((name, row: ContactInput) => findOrCreateCompany(name, null, projectFor(row)))
     // New people are put in together. Someone further down who turns out to be one of them needs them to be there.
     const fresh: { id: string; values: Partial<Contact>; tags: Tag[] }[] = [], waiting = new Set<string>()
     const putIn = () => { insertContacts(fresh.splice(0)); waiting.clear() }
     // An address finds everybody. Who belongs to a colleague is left alone, and not named.
     const { eyes } = currentActor(), hidden = eyes && eyes.sees !== 'all' ? (() => { const theirs = asSeen(() => new Set(withDeleted(() => db.select({ id: contacts.id }).from(contacts).all()).map(c => c.id))), gone = asSeen(() => new Set(db.select({ id: trash.id }).from(trash).all().map(t => t.id))); return (id: string) => firstNames.has(id) && !added.has(id) && (!theirs.has(id) || (away.has(id) && !gone.has(id))) })() : () => false
-    const added = new Set<string>(), gives = new Map<string, string[]>()
+    const added = input.added ?? new Set<string>(), gives = new Map<string, string[]>()
     const person = (id: string) => { if (waiting.has(id)) putIn(); return withDeleted(() => getContact(id)) }
     const nameOf = (id: string) => (hidden(id) ? 'somebody in your team' : `${person(id).name}${away.has(id) ? ', who is deleted' : ''}`)
 
@@ -113,14 +114,14 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
         if (!other || other === match) return true
         problem(`${a.startsWith('+') ? formatPhone(a) : a} already belongs to ${nameOf(other)}, so it was left out`)
       })
-      const tags = [...rowTags, ...(input.tags ?? [])].filter(t => t.trim())
+      const tags = [...rowTags, ...(input.tags ?? [])].filter(t => t.trim()), no = Object.fromEntries(Object.entries(values.dnd ?? {}).filter(([, on]) => on))
       if (!match) {
         const [email = null, ...additionalEmails] = free(emails), [phone = null, ...additionalPhones] = free(phones)
         if (!values.name && !values.firstName && !values.lastName && !email && !phone) return problem('No name, email or phone number')
         const id = crypto.randomUUID(), { companyName, ...rest } = values
         const cleaned = clean(rest)
         added.add(id)
-        fresh.push({ id, values: { source: input.source, ...(companyName?.trim() ? { companyId: companyOf(companyName) } : {}), ...cleaned, assignedId: cleaned.assignedId ?? (input.whose ? input.whose() : adder()), email, additionalEmails, phone, additionalPhones }, tags: tags.map(tagOf) })
+        fresh.push({ id, values: { source: input.source, ...(companyName?.trim() ? { companyId: companyOf(companyName, rest) } : {}), ...cleaned, assignedId: cleaned.assignedId ?? (input.whose ? input.whose() : adder()), email, additionalEmails, phone, additionalPhones }, tags: tags.map(tagOf) })
         waiting.add(id)
         firstNames.set(id, cleaned.firstName ?? '')
         claim(id, [email, ...additionalEmails, phone, ...additionalPhones])
@@ -131,7 +132,12 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
       if (hidden(match)) { out.taken++; return }
       const back = away.delete(match)
       if (back) { backForNow(match); out.back.push(match) }
-      if (!input.updateExisting) { if (!back) out.skipped++; return }
+      if (!input.updateExisting) {
+        if (added.has(match) && Object.keys(no).length) setDnd(person(match).id, no)
+        if (added.has(match) && texts?.stopped) asked.push([match, texts])
+        if (!back) out.skipped++
+        return
+      }
       const before = person(match)
       try {
         db.transaction(() => {
@@ -141,7 +147,7 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
           const [email = null, ...additionalEmails] = all(before.email, ...before.additionalEmails, ...free(emails)), [phone = null, ...additionalPhones] = all(before.phone, ...before.additionalPhones, ...free(phones))
           const { assignedId, ...rest } = values
           if (assignedId && assignedId !== before.assignedId) gives.set(assignedId, [...gives.get(assignedId) ?? [], match])
-          firstNames.set(match, updateContact(match, { ...rest, ...(values.dnd && { dnd: { ...before.dnd, ...values.dnd } }), email, additionalEmails, phone, additionalPhones }).firstName)
+          firstNames.set(match, updateContact(match, { ...rest, ...(values.dnd && { dnd: { ...before.dnd, ...no } }), email, additionalEmails, phone, additionalPhones }).firstName)
           for (const t of tags) addTag(match, t)
           claim(match, [email, ...additionalEmails, phone, ...additionalPhones])
           out.updated.push(match)
@@ -162,10 +168,10 @@ export function importContacts(input: { rows: (ContactInput & { texts?: Texts })
 }
 
 /** The same for a file with tens of thousands of people. The row numbers stay those of the whole file. */
-export async function importMany({ to, ...input }: Omit<Parameters<typeof importContacts>[0], 'whose'> & { /** Whose the new ones are when the file does not say it. */ to?: Give }): Promise<ImportResult> {
-  const me = acting(), choose = to ? chooser(to) : null
+export async function importMany({ to, ...input }: Omit<Parameters<typeof importContacts>[0], 'whose' | 'added'> & { /** Whose the new ones are when the file does not say it. */ to?: Give }): Promise<ImportResult> {
+  const me = acting(), choose = to ? chooser(to) : null, sofar = new Set<string>()
   if (me && to && !(to.kind === 'member' && to.id === me.id) && !can(me, 'give')) throw noRight('give')
-  const parts = await inParts(input.rows, 500, (rows, from) => { const r = importContacts({ ...input, rows, ...(choose && { whose: () => choose({ contactId: null, opportunityId: null }) ?? null }) }); return { ...r, problems: r.problems.map(p => ({ ...p, row: p.row + from })) } })
+  const parts = await inParts(input.rows, 500, (rows, from) => { const r = importContacts({ ...input, rows, added: sofar, ...(choose && { whose: () => choose({ contactId: null, opportunityId: null }) ?? null }) }); return { ...r, problems: r.problems.map(p => ({ ...p, row: p.row + from })) } })
   const added = parts.flatMap(p => p.added)
   tellNew(added)
   return { added, back: parts.flatMap(p => p.back), updated: [...new Set(parts.flatMap(p => p.updated))], skipped: parts.reduce((n, p) => n + p.skipped, 0), taken: parts.reduce((n, p) => n + p.taken, 0), problems: parts.flatMap(p => p.problems) }

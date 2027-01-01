@@ -11,7 +11,7 @@ import { noteEvent, noteSent } from '../services/email-log.ts'
 import { deleteFile, saveFile } from '../services/files.ts'
 import { mailRules } from '../services/mailboxes.ts'
 import { alone, team } from '../services/members.ts'
-import { asWriter, BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage, retryMessage, tellAlso, toWriter } from '../services/messages.ts'
+import { asWriter, BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage, retryMessage, stoppedByLock, tellAlso, toWriter } from '../services/messages.ts'
 import { blockedAs } from '../services/never-email.ts'
 import { forgetLeftOut, isWarmupCode, isWelcome, learnCodes, leaveOut, saidPerson, staysOut, warmupTalk, wronglyHeld } from '../services/strangers.ts'
 import { bringBack } from '../services/trash.ts'
@@ -492,6 +492,7 @@ export async function sendWaiting(mailboxId = currentAccount()) {
     if (why) db.update(messages).set({ error: why }).where(eq(messages.id, m.id)).run()
     // It goes on waiting while its automation is paused or keeps to hours that are not now.
     else if (w && (w.status === 'paused' || nextOpening(Date.now(), w.settings.window) > Date.now())) continue
+    else if (stoppedByLock(m)) continue
     else if (goesLater((await runAs(asWriter(m), () => retryMessage(m.id))).error)) break
   }
   if (held.length) changed('messages')

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bot, Building2, ScanSearch, CalendarDays, ChartNoAxesColumn, CircleCheckBig, ClipboardList, FolderClosed, Globe, House, Inbox, KanbanSquare, MessagesSquare, Moon, Phone, Search, Settings, Sparkles, Sun, Users, Zap, type LucideIcon } from 'lucide-react'
+import { Bot, Building2, ScanSearch, CalendarDays, ChartNoAxesColumn, CircleCheckBig, ClipboardList, FolderClosed, Globe, House, Inbox, KanbanSquare, MessagesSquare, Moon, Phone, Search, Settings, Sparkles, Sun, Target, Users, Zap, type LucideIcon } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { createContext, use, useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router'
@@ -21,6 +21,7 @@ import { WayBack } from '@/features/needs/line'
 import { Screens } from '@/features/needs/screens'
 import { NeedWindow } from '@/features/needs/window'
 import { usePhone } from '@/features/phone/phone-provider'
+import { ProjectSwitcher } from '@/features/projects/project-switcher'
 import { RecordSheets } from '@/features/records/record-sheets'
 import { ConnectionBanner } from '@/features/settings/connection-banner'
 import { HoldLine } from '@/features/settings/hold'
@@ -158,6 +159,7 @@ export function Shell() {
     { to: '/tasks', label: 'Tasks', icon: CircleCheckBig },
   ]
   const outreach: Item[] = [
+    ...(me?.groups ? [{ to: '/segments', label: 'Segments', icon: Target }] : []),
     { to: '/leads', label: 'Find leads', icon: ScanSearch, rights: ['leads'] },
     { to: '/sites', label: 'Websites', icon: Globe },
     { to: '/forms', label: 'Forms', icon: ClipboardList },
@@ -182,6 +184,7 @@ export function Shell() {
               </WorkspaceMenu>
             </div>
             <NotificationsMenu className="absolute top-[max(0.5rem,calc((var(--room-top-left)-1.75rem)/2))] right-4 in-[.app]:transition-opacity in-[.app]:delay-100 in-[.app]:duration-75 in-[.app]:group-data-[state=collapsed]:opacity-0 in-[.app]:group-data-[state=collapsed]:delay-0" />
+            <ProjectSwitcher />
             <TopAction variant="outline" className="justify-start gap-2 px-2 font-normal text-muted-foreground shadow-none" onOpen={() => setSearchOpen(true)}><Search />Search<Kbd className="ml-auto">{keys('⌘K')}</Kbd></TopAction>
             {may('ai') && <SidebarMenu><ChatItem /></SidebarMenu>}
           </SidebarHeader>

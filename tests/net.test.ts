@@ -59,6 +59,7 @@ const NOT_REACHED: Record<string, string> = {
   'POST /conversations/left-out/person': 'Needs an email in her mailbox', 'POST /conversations/:id/not-a-contact': 'Needs somebody who wrote and is not a contact yet', 'DELETE /conversations/:id/not-a-contact': 'The same', 'POST /messages/:id/retry': 'None of hers failed', 'PATCH /messages/:id': 'Only for a comment, see tests/team-fix.test.ts', 'DELETE /messages/:id': 'The same',
   'POST /workflows/runs/:runId/retry': 'None of hers failed', 'POST /workflows/:id/test-email': 'Needs Google', 'POST /mailboxes/:id/inbox-check': 'Needs Google', 'PATCH /mailboxes/:id/credentials': 'Needs a Resend or SMTP mailbox, see tests/email-providers.test.ts', 'POST /ai/threads/:id/restore': 'Only right after it was deleted', 'POST /widget/check': 'Looks on the internet',
   'GET /sites/fonts/:file': 'Fetches the font from the internet', 'GET /sites/:id/stats': 'Needs the public page', 'POST /sites/scan': 'Looks on the internet', 'POST /sites/:id/publish': 'Needs the public page, see tests/site-online.test.ts', 'GET /domains/search': 'Needs the public page', 'POST /forms/:id/publish': 'The same, see tests/forms.test.ts', site_stats: 'Needs the public page',
+  'DELETE /tokens/:id': 'Needs a token owned by Kim, see tests/token-limits.test.ts', 'GET /mcp': 'Needs a token, see tests/token-limits.test.ts', 'POST /mcp': 'The same', 'POST /locks/renew': 'Needs an active lock held by Kim, see tests/agentic-api.test.ts',
   read_knowledge_page: 'Needs a website that was read', read_code: 'Needs GitHub', share: 'An agent needs something to share', get_booking_link: 'Needs the public page',
 }
 
@@ -76,7 +77,7 @@ const PARAMS: [RegExp, (s: Records) => string][] = [
   [/^\/workflows\/runs/, s => s.run], [/^\/mailboxes/, s => s.box], [/^\/calendars\/google/, s => encodeURIComponent(s.googleCalendar)], [/^\/team/, s => s.member], [/^\/forms\/:id\/answers\/:/, s => s.answer],
 ]
 const OURS: [RegExp, string][] = [
-  [/^\/calendars/, SHARED.calendar], [/^\/pipelines/, SHARED.pipeline], [/^\/stages/, SHARED.stage], [/^\/workflows/, SHARED.workflow], [/^\/ai\/agents/, SHARED.agent], [/^\/tags/, SHARED.tag], [/^\/fields/, SHARED.field], [/^\/values/, SHARED.value], [/^\/knowledge/, SHARED.knowledge],
+  [/^\/calendars/, SHARED.calendar], [/^\/pipelines/, SHARED.pipeline], [/^\/stages/, SHARED.stage], [/^\/projects/, SHARED.project], [/^\/segments/, SHARED.segment], [/^\/workflows/, SHARED.workflow], [/^\/ai\/agents/, SHARED.agent], [/^\/tags/, SHARED.tag], [/^\/fields/, SHARED.field], [/^\/values/, SHARED.value], [/^\/knowledge/, SHARED.knowledge],
   [/^\/sites\/pic/, 'house.svg'], [/^\/sites/, SHARED.site], [/^\/domains/, SHARED.domain], [/^\/forms/, SHARED.form],
 ]
 const INSIDE: Record<string, string> = { ':pageId': SHARED.page, ':versionId': SHARED.siteVersion }
@@ -100,6 +101,8 @@ const QUERIES: Record<string, (s: Records, word: string) => string[]> = {
   '/ai/agents/:id/report': () => ['days=30'], '/phone/caller': () => ['phone=%2B14155550120', 'phone=%2B14155550110', 'phone=%2B14155550120&line=%2B14155550100'], '/phone/calls': (s, w) => [`contactId=${s.contact}`, 'since=1', 'who=me', `who=${s.member}`, `search=${w}`, 'search=555-0120', 'missed=1&limit=900', 'number=%2B14155550100'], '/phone/from': s => [`contactId=${s.contact}`, `contactId=${s.contact}&for=call`], '/phone/list': () => ['tab=a'], '/mailboxes/from': s => [`contactId=${s.contact}`], '/speaker': s => [`contactId=${s.contact}&channel=sms`, `contactId=${s.contact}&channel=email`],
   '/reports/today': s => ['who=me', 'who=none', `who=${s.member}`], '/reports/overview': s => ['range=30d', 'range=30d&who=me', 'range=30d&who=both', `range=30d&who=${s.member}`], '/dashboards/work': s => ['call', 'sms', 'email', 'answer', 'task', 'meeting', 'won'].map(what => `member=${s.member}&what=${what}&range=all`), '/dashboards/:id/data': s => ['range=30d', `range=30d&who=${s.member}`], '/workflows/:id/people': (s, w) => ['show=answered', `search=${w}`, `ids=${s.person}`], '/workflows/:id/activity': s => [`personId=${s.person}`], '/workflows/:id/runs': () => ['status=waiting', `stepId=${SHARED.step}`], '/workflows/:id/stats': () => ['range=30d'], '/workflows/email-stats': () => ['kind=all&range=30d'],
   '/trash': (_, w) => [`search=${w}`], '/knowledge/search': () => ['q=price'], '/widget/preview': () => ['show=page'],
+  '/projects': (_, w) => [`search=${w}`, 'status=active'],
+  '/segments': (_, w) => [`projectId=${SHARED.project}`, `pipelineId=${SHARED.pipeline}`, `search=${w}`, 'includeIgnored=true'],
   '/sites/icons': () => ['q=phone', 'names=phone'], '/sites/:id/file': () => ['path=/styles.css'], '/domains/search': () => ['q=acme'], '/forms/:id/answers': (_, w) => [`search=${w}`], '/forms/:id/stats': () => ['range=all'], '/forms/:id/preview': () => ['theme=dark'],
 }
 /** The same for whoever asks, whatever they see: a time that somebody has is not free. They only ever tell times, and "Busy". */
@@ -143,6 +146,12 @@ const BODIES: Record<string, (s: Records) => unknown> = {
   'POST /values': () => ({ name: 'New' }), 'PATCH /values/:id': () => ({ value: 'Other' }), 'POST /calendars': () => ({ name: 'New' }), 'PATCH /calendars/:id': () => ({ name: 'Other' }), 'PATCH /calendars/google/:id': () => ({ on: false }), 'PATCH /calendars/rules': () => ({ daysOff: [] }), 'PATCH /mailboxes/:id': () => ({ name: 'Kim' }), 'PATCH /widget': () => ({}), 'PATCH /phone/results': () => ({ results: [{ id: 'answered', name: 'Answered', then: 'done' }] }),
   'POST /widget/consent/:contactId': () => ({ how: 'On the phone', marketing: false }), 'POST /contacts/message/going/:id': () => ({ do: 'pause' }), 'POST /workflows/write': () => ({ workflowId: SHARED.workflow, stepId: SHARED.step, prompt: 'Shorter' }), 'PUT /leads/sites': () => ({ sites: [] }),
   'POST /ai/agents': () => ({ name: 'New', instructions: 'Help', trigger: { type: 'manual' } }), 'POST /ai/agents/draft': () => ({ prompt: 'Answers everybody' }), 'POST /ai/agents/:id/missed': () => ({ look: false }), 'POST /knowledge': () => ({ title: 'New', body: 'Words' }), 'PATCH /knowledge/:id': () => ({ title: 'Other' }),
+  'POST /tokens': () => ({ name: 'Script token' }), 'POST /ai/approvals': s => ({ tool: 'add_note', input: { contactId: s.contact, body: 'Draft note' }, summary: 'Add a note', contactId: s.contact }),
+  'POST /locks/acquire': s => ({ targetKey: `contact:${s.contact}`, ttlSeconds: 60 }), 'POST /locks/release': s => ({ targetKey: `contact:${s.contact}` }),
+  'POST /projects': () => ({ name: 'New Project', domain: 'project.example.com' }), 'PATCH /projects/:id': () => ({ status: 'paused' }),
+  'POST /segments': () => ({ name: 'New Segment', projectId: SHARED.project, pipelineId: SHARED.pipeline }), 'PATCH /segments/:id': () => ({ notes: 'Updated notes' }), 'POST /segments/:id/status': () => ({ status: 'paused' }),
+  'POST /contacts/import-csv': () => new TextEncoder().encode('first_name,last_name,email\nFile,Person,file-csv@example.com\n'),
+  'POST /companies/import-csv': () => new TextEncoder().encode('name,website\nNew CSV Works,https://csv-works.example.com\n'),
   'POST /sites': () => ({ name: 'New' }), 'POST /sites/:id/pages/back': () => ({ page: { id: 'gone', path: '/gone', name: 'Gone', html: '', settings: {}, position: 9 } }), 'PATCH /sites/:id': () => ({ name: 'Other', settings: { chat: false } }), 'POST /sites/:id/pages': () => ({ name: 'Prices' }), 'PATCH /sites/:id/pages/:pageId': () => ({ name: 'Us', path: '/us' }), 'POST /sites/:id/pages/order': () => ({ ids: [SHARED.page, SHARED.home] }), 'PUT /sites/:id/file': () => ({ path: '/styles.css', text: 'h1 { color: blue }' }), 'POST /sites/:id/file/move': () => ({ from: '/styles.css', to: '/look.css' }),
   'POST /sites/:id/upload': () => new TextEncoder().encode('hello'), 'POST /sites/:id/import': () => zipSync({ 'team.html': strToU8('<!doctype html><title>Team</title><h1>Team</h1>') }), 'POST /sites/:id/versions': () => ({ name: 'Mine' }), 'POST /sites/:id/scan/fix': () => ({ key: 'all' }),
   'POST /sites/write': () => ({ name: 'Acme', about: 'We repair roofs', place: 'Reno', goal: 'call', services: ['Repairs'], from: '', template: 'blank' }), 'POST /sites/:id/write': () => ({ pageId: SHARED.page, html: '<section data-section="text"><p>Hi</p></section>', ask: 'Shorter' }),
@@ -160,7 +169,7 @@ const forKim = (route: string) => { const rule = ruleOf(methodOf(route), pathOf(
 const isLook = (route: string) => methodOf(route) === 'GET' || ruleOf('POST', pathOf(route))?.mark === 'look'
 const asking = (route: string) => ruleOf(methodOf(route), pathOf(route))?.mark === 'asks'
 /** Live updates never end and only name topics. Google's own page is behind the other. */
-const NOT_WALKED = ['GET /events', 'GET /google/open']
+const NOT_WALKED = ['GET /events', 'GET /events/stream', 'GET /google/open']
 const looks = routes.filter(r => isLook(r) && !NOT_WALKED.includes(r)), changes = routes.filter(r => !isLook(r) && !asking(r))
 /** Everything it changes is taken back afterwards, so each one finds the same world. */
 async function andBack<T>(fn: () => Promise<T>): Promise<T> {
@@ -359,7 +368,7 @@ describe('changing', () => {
     })
     changeKim({ rights: ALL, sees: 'own' })
     expect(wrong).toEqual([])
-    expect(did.filter(r => !/ \/(me|prefs|notifications|ai\/threads|ai\/runs)(\/|$)/.test(r))).toEqual([])
+    expect(did.filter(r => !/ \/(me|prefs|notifications|tokens|ai\/threads|ai\/runs)(\/|$)/.test(r))).toEqual([])
     expect(did.length).toBeGreaterThan(3)
   }, 120_000)
   it('says no at the door to everything that is not for a member', async () => {

@@ -44,6 +44,7 @@ export type Me = MemberView & {
   online: boolean
   /** Looking at it as somebody else. Nothing can be changed then. */
   lookingAs: { id: string; name: string } | null
+  groups?: { projects: { id: string; name: string; archived?: true }[]; segments: boolean }
 }
 
 /** Whom a step, a notice or a question is for. */

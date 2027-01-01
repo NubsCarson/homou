@@ -3,6 +3,7 @@ import { Navigate, NavLink, useLocation, useNavigate, useParams } from 'react-ro
 import { Page } from '@/components/app/page'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AiSettings } from '@/features/settings/ai'
+import { ApiMcpSettings } from '@/features/settings/api-mcp'
 import { AppearanceSettings } from '@/features/settings/appearance'
 import { BusinessSettings } from '@/features/settings/business'
 import { CalendarSettings } from '@/features/settings/calendars'
@@ -24,7 +25,7 @@ import { useAccount, useMe } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
 const SCREENS: Record<string, ComponentType> = {
-  profile: ProfileSettings, business: BusinessSettings, team: TeamSettings, connections: ConnectionSettings, phone: PhoneNumbers, appearance: AppearanceSettings, tags: TagSettings, fields: FieldSettings, values: ValueSettings, pipelines: PipelineSettings, calendars: CalendarSettings, templates: TemplateSettings, widget: WidgetSettings, ai: AiSettings, knowledge: KnowledgeSettings, data: DataSettings,
+  profile: ProfileSettings, business: BusinessSettings, team: TeamSettings, connections: ConnectionSettings, phone: PhoneNumbers, appearance: AppearanceSettings, tags: TagSettings, fields: FieldSettings, values: ValueSettings, pipelines: PipelineSettings, calendars: CalendarSettings, templates: TemplateSettings, widget: WidgetSettings, ai: AiSettings, knowledge: KnowledgeSettings, 'api-mcp': ApiMcpSettings, data: DataSettings,
 }
 /** Details about yourself stood under Your business once. Links from before still arrive. */
 const MOVED = ['#ownerName', '#ownerEmail', '#ownerPhone', '#signature']

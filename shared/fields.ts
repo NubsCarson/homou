@@ -5,7 +5,7 @@ import type { Calendar, CustomField, Operator, PipelineView, Tag } from './types
 export type FieldKind = 'text' | 'longtext' | 'number' | 'money' | 'date' | 'select' | 'multiselect' | 'checkbox' | 'url' | 'email' | 'phone' | 'member'
 /** `path` is used both in filters and in merge tags: contact.first_name, {{contact.first_name}}. */
 export type FieldDef = { path: string; label: string; kind: FieldKind | 'time'; options?: { value: string; label: string }[]; filterOnly?: boolean; mergeOnly?: boolean; folder?: string }
-export type FieldSources = { customFields: CustomField[]; tags: Tag[]; pipelines: PipelineView[]; calendars?: (Pick<Calendar, 'id' | 'name'> & Partial<Pick<Calendar, 'slug' | 'active' | 'booking'>>)[]; team?: MemberLite[] }
+export type FieldSources = { customFields: CustomField[]; tags: Tag[]; pipelines: PipelineView[]; calendars?: (Pick<Calendar, 'id' | 'name'> & Partial<Pick<Calendar, 'slug' | 'active' | 'booking'>>)[]; team?: MemberLite[]; projects?: { id: string; name: string; archived?: true }[]; segments?: { id: string; name: string; projectName: string | null }[] }
 
 const f = (path: string, label: string, kind: FieldDef['kind'] = 'text', extra: Partial<FieldDef> = {}): FieldDef => ({ path, label, kind, ...extra })
 const opts = (...values: string[]) => values.map(v => ({ value: v, label: (v[0].toUpperCase() + v.slice(1)).replaceAll('_', ' ') }))
@@ -51,10 +51,14 @@ export const opportunityFields = (s: FieldSources): FieldDef[] => [
   f('opportunity.closed_at', 'Closed on', 'date', { filterOnly: true }), f('opportunity.lost_reason', 'Lost reason', 'text', { filterOnly: true }),
   ...assigned(s, 'opportunity', 'Opportunity assigned to'), ...custom('opportunity', 'opportunity', s),
 ]
+export const fieldsForGroups = (on: 'contact' | 'company' | 'opportunity', s: FieldSources): FieldDef[] => [
+  ...(s.projects?.length ? [f(`${on}.project_id`, 'Project', 'select', { options: s.projects.map(p => ({ value: p.id, label: p.archived ? `${p.name} (archived)` : p.name })), filterOnly: true })] : []),
+  ...(s.segments?.length ? [f(`${on}.segment_id`, 'Segment', 'select', { options: s.segments.map(g => ({ value: g.id, label: g.projectName ? `${g.projectName}: ${g.name}` : g.name })), filterOnly: true })] : []),
+]
 const OF_ONE = ['contact.name', 'contact.first_name', 'contact.last_name', 'contact.email', 'contact.phone', 'contact.created_at', 'contact.last_activity_at', 'company.name', 'company.email', 'company.phone', 'company.created_at', 'opportunity.name', 'opportunity.created_at']
-const LISTS = { contacts: contactFields, companies: companyFields, opportunities: opportunityFields }
+const LISTS = { contacts: contactFields, companies: companyFields, opportunities: opportunityFields }, ONE = { contacts: 'contact', companies: 'company', opportunities: 'opportunity' } as const
 export type ManyWhat = keyof typeof LISTS
-export const fieldsForMany = (what: ManyWhat, s: FieldSources) => LISTS[what](s).filter(f => f.path === 'opportunity.stage_id' || (!f.filterOnly && !f.mergeOnly && !OF_ONE.includes(f.path)))
+export const fieldsForMany = (what: ManyWhat, s: FieldSources) => [...LISTS[what](s).filter(f => f.path === 'opportunity.stage_id' || (!f.filterOnly && !f.mergeOnly && !OF_ONE.includes(f.path))), ...fieldsForGroups(ONE[what], s)]
 export const NEVER_EMPTY = ['contact.type', 'opportunity.stage_id', 'opportunity.status']
 export const appointmentFields = (s: FieldSources): FieldDef[] => [
   f('appointment.title', 'Appointment title'),

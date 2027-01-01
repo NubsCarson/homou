@@ -22,7 +22,7 @@ const deals = optimistic<OpportunityView>('opportunities')
 export const { patch: patchDeal } = deals
 export const deleteDeal = (o: OpportunityView) => deleteNow([o.id], o.name, () => api.del(`/opportunities/${o.id}`))
 
-export function useDeals(q: { pipelineId?: string; status?: Status; filters?: ConditionGroup; who?: string }) {
+export function useDeals(q: { pipelineId?: string; projectId?: string; segmentId?: string; status?: Status; filters?: ConditionGroup; who?: string }) {
   const query = useQuery({ queryKey: ['opportunities', 'list', q], queryFn: () => api.post<OpportunityView[]>('/opportunities/query', q), enabled: !!q.pipelineId, placeholderData: (prev, before) => ((before?.queryKey[2] as typeof q)?.pipelineId === q.pipelineId ? prev : undefined) })
   // An edit can take a deal out of the list before the server says so, for example marking it won.
   const rows = deals.useRows(query.data)

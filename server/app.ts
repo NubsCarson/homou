@@ -4,12 +4,13 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { noRoom } from './db/update.ts'
-import { missedSince, onChanged, upTo } from './lib/bus.ts'
+import { missedSince, onChanged, onTopics, upTo } from './lib/bus.ts'
 import { isHost, isSecure } from './lib/address.ts'
-import { door, doorOf, visitorOf } from './lib/door.ts'
+import { bearerOf, door, doorOf, visitorOf } from './lib/door.ts'
 import { duty } from './lib/duty.ts'
 import { AppError } from './lib/errors.ts'
 import { BASE, ROOT, WORKSPACE } from './lib/paths.ts'
+import { NO_TOKEN } from './mcp/server.ts'
 import { accountsRoutes } from './routes/accounts.ts'
 import { aiRoutes } from './routes/ai.ts'
 import { blocklistRoutes } from './routes/blocklist.ts'
@@ -25,16 +26,21 @@ import { inRoutes } from './routes/in.ts'
 import { insideRoutes } from './routes/inside.ts'
 import { knowledgeRoutes } from './routes/knowledge.ts'
 import { leadsRoutes } from './routes/leads.ts'
+import { lockRoutes } from './routes/locks.ts'
+import { createMcpRoutes } from './routes/mcp.ts'
 import { modelsRoutes, signedInAt } from './routes/models.ts'
 import { mailboxesRoutes } from './routes/mailboxes.ts'
 import { phoneRoutes } from './routes/phone.ts'
+import { projectRoutes } from './routes/projects.ts'
 import { registrationRoutes } from './routes/registration.ts'
 import { reportsRoutes } from './routes/reports.ts'
+import { segmentRoutes } from './routes/segments.ts'
 import { setupRoutes } from './routes/setup.ts'
 import { sitePreview } from './routes/site-preview.ts'
 import { sitesRoutes } from './routes/sites.ts'
 import { syncRoutes } from './routes/sync.ts'
 import { meRoutes, teamRoutes } from './routes/team.ts'
+import { tokenRoutes } from './routes/tokens.ts'
 import { widgetRoutes } from './routes/widget.ts'
 import { workflowsRoutes } from './routes/workflows.ts'
 import { workspacesRoutes } from './routes/workspaces.ts'
@@ -60,11 +66,14 @@ app.use('*', async (c, next) => {
   const fromGoogle = c.req.path === '/api/google/callback' && c.req.method === 'GET'
   if (isApi && !fromGoogle) {
     if (['cross-site', 'same-site'].includes(c.req.header('sec-fetch-site') ?? '')) return c.text('Forbidden', 403)
+    const hasToken = !!bearerOf(c)
+    if (c.req.path === '/api/mcp' && !hasToken) return c.json({ error: NO_TOKEN, code: 'signed_out' }, 401)
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
       const origin = c.req.header('origin')
       const inboundWebhook = /^\/api\/in\/email\/[^/]+$/.test(c.req.path) && !origin
-      if ((!inboundWebhook && c.req.header('x-crm') !== '1') || (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:'))))) return c.text('Forbidden', 403)
-      if ((c.req.header('x-crm-in') ?? WORKSPACE) !== WORKSPACE) return c.json({ error: 'This page belongs to another of your workspaces. Load it again, then try once more.', code: 'other_workspace' }, 409)
+      if (origin && (!isHost(way, origin.replace(/^https?:\/\//, '')) || (isSecure(c) && !origin.startsWith('https:')))) return c.text('Forbidden', 403)
+      if (!hasToken && !inboundWebhook && c.req.header('x-crm') !== '1') return c.text('Forbidden', 403)
+      if (!hasToken && (c.req.header('x-crm-in') ?? WORKSPACE) !== WORKSPACE) return c.json({ error: 'This page belongs to another of your workspaces. Load it again, then try once more.', code: 'other_workspace' }, 409)
     }
   }
   await next()
@@ -99,11 +108,24 @@ api.use('*', async (c, next) => {
 api.use('*', door)
 /** `since` tells one start from the next, `pid` and `inApp` one CRM on this computer from another. An older app or start file only knows a CRM whose name ends in "crm", so this one does. */
 api.get('/health', c => c.json({ ok: true, app: 'homou-crm', since: started, pid: process.pid, inApp: !!process.env.CRM_APP }))
+api.get('/events/stream', c => streamSSE(c, async stream => {
+  const { still } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
+  const off = onTopics(topics => {
+    const ts = Date.now()
+    for (const topic of topics) void stream.writeSSE({ id: upTo(), event: 'change', data: JSON.stringify({ topic, ts }) })
+  })
+  stream.onAbort(off)
+  const now = Date.now()
+  await stream.writeSSE({ id: upTo(), event: 'ready', data: JSON.stringify({ topic: 'ready', ts: now }) })
+  for (const topic of missed ?? []) await stream.writeSSE({ id: upTo(), event: 'change', data: JSON.stringify({ topic, ts: now }) })
+  while (!stream.aborted && still()) { await stream.writeSSE({ id: upTo(), event: 'ping', data: JSON.stringify({ topic: 'ping', ts: Date.now() }), retry: 1_000 }); await stream.sleep(25_000) }
+  off()
+}))
 /** Live updates: tells open tabs which kinds of data changed. */
 api.get('/events', c => streamSSE(c, async stream => {
   // Looking at it as somebody else, nobody can be called.
-  const { still, person, as } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
-  const off = onChanged(topics => { void stream.writeSSE({ id: upTo(), data: JSON.stringify(topics) }) }, as ? undefined : person.id)
+  const { still, person, as, apiToken } = visitorOf(c), missed = missedSince(c.req.header('last-event-id'))
+  const send = (topics: string[]) => { void stream.writeSSE({ id: upTo(), data: JSON.stringify(topics) }) }, off = apiToken ? onTopics(send) : onChanged(send, as ? undefined : person.id)
   stream.onAbort(off)
   // Some hosts cut a line after two minutes, and the browser is back at once. It then goes on where it stopped, instead of asking for everything again.
   await stream.writeSSE({ id: upTo(), event: missed ? 'on' : 'anew', data: JSON.stringify(missed ?? []) })
@@ -142,6 +164,11 @@ api.route('/sites', sitesRoutes)
 api.route('/domains', domainsRoutes)
 api.route('/forms', formsRoutes)
 api.route('/supabase', syncRoutes)
+api.route('/tokens', tokenRoutes)
+api.route('/locks', lockRoutes)
+api.route('/projects', projectRoutes)
+api.route('/segments', segmentRoutes)
+api.route('/mcp', createMcpRoutes(() => app))
 api.route('/connections', connectionsRoutes)
 api.all('*', c => c.json({ error: 'Not found', code: 'not_found' }, 404))
 app.route('/api', api)

@@ -106,7 +106,9 @@ With a team the first two say "the owner's computer" and "an owner". A computer 
 ## Never email (`server/routes/blocklist.ts`)
 | Route | Returns |
 |---|---|
-| `GET /blocklist`, `POST /blocklist` `{ values: string[] }`, `DELETE /blocklist/:id` | `Blocked[]`: addresses and whole domains that nothing automatic writes to |
+| `GET /blocklist`, `POST /blocklist` `{ values?: string[], digests?: string[], digest?: string, reason?, sticky? }`, `DELETE /blocklist/:id` | `Blocked[]`: addresses, whole domains, and SHA-256 digests that nothing automatic writes to. `reason` may also be `competitor_conflict`. When `sticky` is true, every send (even manual or approved) is stopped and `DELETE` answers 403 |
+
+An entry that came as a digest has the value `sha256:<digest>`, and the screen calls it "Hidden address or domain". The digest is made of the address or domain in small letters without spaces around it. A permanent entry also stays when an automation goes from practice to real. To put an entry back, send its `reason` along.
 
 `blockedAs(address)` says whether an address is on the list. `neverEmail(contactId, address)` is what `sendMessage` asks for everything the owner did not write or approve (409 `never_email`), copies included: whoever wrote or booked in the last 24 hours may get an answer, but never after they unsubscribed. An agent asks first. Automations pass everyone on the list over, also those, and "Message many" leaves them out (`blocked` in its check).
 
@@ -129,6 +131,7 @@ With a team the first two say "the owner's computer" and "an owner". A computer 
 | `GET /ai/runs/:id` | `AiRunView` |
 | `POST /ai/runs/:id/stop` | `{ ok: true }` |
 | `GET /ai/approvals?status=pending` | `ApprovalView[]` |
+| `POST /ai/approvals` `{ tool, input, contactId? }` | `ApprovalView` (201). Puts a tool of Ask AI under For review without running it. It is done in the name of whoever asked, with what they may do and see, whoever says yes. 400 for a tool that only looks something up. `title` is what the CRM will do, worked out from `input`, and while it waits it is worked out again each time somebody looks |
 | `GET /ai/approvals/count` | `{ count }` pending |
 | `GET /ai/approvals/:id` | `ApprovalView` |
 | `PATCH /ai/approvals/:id` `{ args }` | `ApprovalView`. Edit before approving; checked against the tool's schema |
@@ -827,12 +830,13 @@ In front of every route, so no service has to think of it. Two ports: `home` (47
 2. `401 signed_out` without a session, with `data.at` when the session is good in another workspace. Sessions, role, rights and status are read anew every time.
 3. `409 looking` for a change while looking at it as somebody else.
 4. `403 no_right` when the line of the route in `server/lib/rights.ts` or `lacks()` says so. A route without a line is refused, and `tests/rights.test.ts` fails.
-5. `404` when any id in the address, the query or the body is one they do not see, however deep.
-6. `403 prove` for a route marked `prove`, where an account is connected or disconnected or the CRM moves, unless they typed their password in the last 15 minutes. `api` in the browser asks for it and sends the same request again, so no screen has to think of it. Closing that window is the code `cancelled`, and `showError` says nothing then.
-7. Then the service. A GET, and a POST marked `look` or `asks`, reads through the filters in `server/db/eyes.ts`. A change sees everything: services that tidy up by what they find would do harm otherwise.
-8. An answer to a change that holds something they do not see becomes `{ ok: true, gone: true }`, or `code: 'hidden'` when it failed. `api` in the browser turns `gone` into an error with that code, so nobody takes it for the record.
+5. `403` for an API token, when it may not do this at all (`no_right`) or has to ask first (`approval_required`). See "Personal API tokens".
+6. `404` when any id in the address, the query or the body is one they do not see, however deep.
+7. `403 prove` for a route marked `prove`, where an account is connected or disconnected, a token is made or the CRM moves, unless they typed their password in the last 15 minutes. `api` in the browser asks for it and sends the same request again, so no screen has to think of it. Closing that window is the code `cancelled`, and `showError` says nothing then.
+8. Then the service. A GET, and a POST marked `look` or `asks`, reads through the filters in `server/db/eyes.ts`. A change sees everything: services that tidy up by what they find would do harm otherwise.
+9. An answer to a change that holds something they do not see becomes `{ ok: true, gone: true }`, or `code: 'hidden'` when it failed. `api` in the browser turns `gone` into an error with that code, so nobody takes it for the record.
 
-`visitorOf(c)` tells a route who it is: `{ person, as, door, sessionId, still() }`.
+`visitorOf(c)` tells a route who it is: `{ person, as, door, sessionId, apiToken, still() }`.
 
 **A new route** needs a line in `LINES`. A POST that only reads gets the mark `look`, one that connects or disconnects an account `prove`. A POST that shows a person and is not marked gives them away in words the door cannot see. **A new AI tool** needs a line in `TOOL_LINES`. **A new table** needs one in `RULES` and `STAYS` (`server/db/eyes.ts`). `tests/net.test.ts` walks all of them as a teammate who sees only their own.
 
@@ -923,7 +927,7 @@ Wrong tries answer 429 `wait` with `data.until`. `services/sign-in.ts` says in w
 | `GET /calendars/:id/why?at=` | `{ memberId, why }[]`: why a time is not offered, person by person. Somebody's own event is only "Busy" |
 | `GET /speaker?contactId=&channel=sms\|email\|voice&threadId=&picked=` | `Speaker`, or `{ nothing }` when there is nothing to send from |
 
-**Only looking.** The right `write` is on for everybody. Without it `changes()` in `rights.ts` refuses every request that changes something, apart from what is about nobody but themselves: `/me`, `/prefs` apart from what the team has together, `/notifications`, their chats with AI, what they have read and put aside, their picture. `can()` says no to every other right but `LOOKING_RIGHTS`, and only the AI tools marked `look` in `TOOL_LINES` are there. Calls do not ring for them, and "everybody" in what is shared out leaves them out.
+**Only looking.** The right `write` is on for everybody. Without it `changes()` in `rights.ts` refuses every request that changes something, apart from what is about nobody but themselves: `/me`, `/tokens`, `/prefs` apart from what the team has together, `/notifications`, their chats with AI, what they have read and put aside, their picture. `can()` says no to every other right but `LOOKING_RIGHTS`, and only the AI tools marked `look` in `TOOL_LINES` are there. Calls do not ring for them, and "everybody" in what is shared out leaves them out.
 
 **Pipelines for some.** `people` on `POST` and `PATCH /pipelines/:id`, only from an admin: who sees it, null is everybody. It is kept in the setting `pipeline_people`, which `db/eyes.ts` reads. For the others the pipeline, its stages and deals, and notes, files and lines of the timeline about those deals are not there, whoever has the contact or the deal. A task about one is only there for whoever has it or wrote it.
 
@@ -972,6 +976,85 @@ Alone whose number it is counts for nothing, so all of it is the rule from befor
 Anthropic does not allow other people's requests to go through somebody's Claude plan ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). So a plan (`mode: 'signin'`, of any company) only ever does what the first person asks at the computer itself, and what their own agents and automations do. Whatever a teammate asks or starts by hand, and every agent or automation a teammate made (`member_id`), needs a key. Without one it is off for them, with one plain line why. Nothing of the first person's stops on the day somebody joins.
 
 It goes by the person and not by the door, so the owner's questions use the plan at both doors. A model on this computer works for everybody. An agent runs on the AI of whoever started it by hand, else of whoever made it, and when a teammate's automation starts it, on theirs. `AiStatus` has `why` and `people`, `AgentView` `waits` and `why`, `ApprovalView` `askedId`, `decidedId`, `from` and `may`. `PATCH /ai/agents/:id` takes `handTo` and `scope.sendAs`.
+
+## Personal API tokens (`server/routes/tokens.ts`)
+For outside scripts and tools. `Authorization: Bearer hm_live_<secret>` takes the place of the sign-in, the six digits and `X-CRM`. A token has the rights of whoever made it and sees what they see. `currentActor().token` says which one is behind something.
+
+- **Every token:** nothing that takes the password (marked `prove`), buys or gives back something, makes calls, connects an account, or is about signing in, the team, tokens, hosting, backups or workspaces. `ONLY_BY_HAND` in `server/lib/rights.ts`, 403 `no_right`.
+- **`outboundMode: 'always_ask'`** ("Ask me first" on screen): looking is fine. Of what changes something only `WITHOUT_ASKING` in `rights.ts` is open: making and editing contacts, companies, opportunities, tasks, notes, projects and segments, tags on contacts, locks, adding to the never-email list, a comment to the team, and an automation that is off with nobody in it. Everything else, also a route nobody thought of, answers 403 `approval_required`: send it to `POST /ai/approvals`, and a person decides. Do not disturb and what somebody agreed to cannot be loosened either, and `POST /contacts/import-csv` has to ask because nobody can look into a file: send the rows to `POST /contacts/import`. What such a token changes starts no automation and no agent.
+- **`outboundMode: 'follow_user'`** (the default, "Work without asking" on screen): the rest of what the person may do, texts and emails included. What it sends keeps to the same rules as an agent: only people who agreed to texts, and nobody on the never-email list. That also holds when it says yes to a draft itself, which then stays under For review with a 409, and for what it planned or changed once that is due (`tokenId` on a message). A text that reads like an offer counts as one, and an automation with such a text has to say so before a token can turn it on.
+- **`scopes`**: `*`, `read`, or the first part of an address, such as `contacts`, `contacts:read` or `contacts:write`. Asking AI counts as writing.
+
+A token ends with `DELETE /tokens/:id`, a new password, "Sign out everywhere else", and when its person is paused, thrown out or leaves. Going back to a backup never brings one back. The log of the team has `token_made` and `token_ended`.
+
+| Route | Returns |
+|---|---|
+| `GET /tokens` | `ApiTokenView[]` for the signed-in person (hashes are never returned) |
+| `POST /tokens` `{ name, scopes?, outboundMode?: 'always_ask' \| 'follow_user' }` | `CreatedApiToken` (201), with the full `token` shown once. Asks for the password, where there is one |
+| `DELETE /tokens/:id` | `{ ok: true }`. Revokes the token immediately |
+
+## Contact locks (`server/routes/locks.ts`)
+For 24 hours at most, one person or one tool keeps everybody else away from a contact. By hand it is a switch in the contact profile and in the "..." menu of a conversation, where a line says who did it and until when.
+
+- **Whose it is** the server works out from who is asking: the person, or the person and the API token. Nothing in the request can name somebody else. `ownerId` in the view is the person, `ownerName` is "you", a name, or "an app of Kim's" for a token, and `canUnlock` says whether whoever asks may take it away.
+- **By hand** (`POST /messages`, `POST /messages/:id/retry`, "Send now" of a planned one): whoever set the lock, also through a tool of theirs, still gets through. Everybody else gets 409 `lease_held`, which says who locked it and until when, and a failed message keeps its Retry button.
+- **With a token** only what that very token locked lets it through. A lock of its own person stops it too, and it can neither shorten nor remove that.
+- **Planned messages**, one's own and those to many people as well, fail with `"Failed due to contact lock"` when they come due, and keep Retry. An email by hand waits a few seconds for Undo and is none of these.
+- **Automations** wait at the step and go on within a minute once the lock is over, in practice too. People on a list keep their place in line. A message about an appointment that begins before that is skipped.
+- **AI** does not write, and its run says why. `POST /ai/approvals/:id/approve` for a text or an email answers 409 `lease_held` and leaves the draft pending.
+- **Gets through in any case:** the confirmation of a booking, and STOP and START.
+
+Locks travel to the other computers on the same Supabase, in Supabase's time. Computers only sync at the same version, so one with an older CRM hears of a lock once it is updated. Releasing keeps the row, so `fencingToken` never starts over.
+
+| Route | Returns |
+|---|---|
+| `GET /locks?targetKey=&ownerId=` | Active `ContactLockView[]` visible to the caller |
+| `POST /locks/acquire` `{ targetKey, ttlMs?, ttlSeconds? }` | `ContactLockView`. 409 `lease_held` while somebody else holds it, 403 for whoever may only look, 404 for a contact the caller does not see. Asking again never makes it shorter |
+| `POST /locks/renew` `{ targetKey, fencingToken?, ttlMs?, ttlSeconds? }` | `ContactLockView` with extended expiry |
+| `POST /locks/release` `{ targetKey, fencingToken? }` | `{ ok: true, released }`. For whoever set it and, by hand, for admins |
+
+## CSV and live events (`server/routes/crm.ts`, `server/app.ts`)
+| Route | Returns |
+|---|---|
+| `POST /contacts/import-csv` | Raw `text/csv` with `?tags=&updateExisting=true&source=`, or JSON `{ csv, tags?, updateExisting?, source? }`. The answer of `POST /contacts/import`, with `columns` and `lost` |
+| `POST /companies/import-csv` | Raw `text/csv` with `?updateExisting=true`, or JSON `{ csv, updateExisting? }`. `{ added, updated, skipped, taken, left, problems, columns, lost }` |
+| `GET /contacts/export.csv?search=&companyId=&projectId=&segmentId=&who=`, `GET /companies/export.csv?search=&projectId=&segmentId=` | `text/csv` download (needs the `export` right) |
+| `GET /events/stream` | Server-sent events emitting JSON `{ topic, ts }` payloads. Unlike `GET /events` of a browser, whoever listens here does not count as having the CRM open |
+
+**CSV.** `shared/csv.ts` reads files and guesses where each column goes, for the import on screen and for these routes. `columns` is `{ column, field }[]`, with `field` null for a column that was left out, and `lost` is `{ field, count, examples }[]` for values that do not fit their field. `row` in `problems` and `left` is the line in the spreadsheet. A file has at most 50,000 rows.
+
+- **Contacts:** every column about not being contacted counts ("Unsubscribed", "Email opt out", "Do not call"), and anything in it that is not a plain no turns do not disturb on. So does "Unsubscribed" or "Opted out" in any other column. No import turns it off. Who is here already is only changed with `updateExisting`.
+- **Companies:** one in the file is one that is here when the name is the same, or when the website is their own, so not a page on facebook.com, and one name contains the other. `left` names everyone who stayed as they were: `skipped` of them are here already, `taken` of them this person does not see. Blank cells, "N/A" and "-" change nothing.
+- **Exports** have everybody who fits and whom this person sees, cold leads last ("Type" says cold), with "Do not contact" and every field of your own. Only who was deleted is missing. A cell that a spreadsheet would run as a formula gets a ' in front.
+
+## Projects and segments (`server/routes/projects.ts`, `server/routes/segments.ts`)
+Both are optional. A project is one product or line of business, a segment one kind of customer, in a project or in none. Companies, contacts and opportunities have a `projectId` and a `segmentId`, as fields and as filters, and pipelines a `projectId`. Everybody reads them, changing them takes the right `setup`.
+
+- `GET /me` has `groups: { projects: { id, name, archived? }[], segments }` once there is one of them, so the screens ask nothing while there is none. Topic `me`.
+- The project somebody looks at is the preference `active_project`. `useActiveProject` leaves out one that was archived or deleted. What they add by hand, or import, goes into it unless the request names a `projectId`, also null. Nothing does that comes in by itself, from an API token or from AI.
+- `inGroups` in `server/services/segments.ts` keeps the two together for every record: a segment brings its project along, another project takes the segment off, and naming two that do not fit is a 400. A new opportunity without a project has the one of its pipeline, or else of its contact. Moving a segment to another project moves what is in it, and is a 400 while something in it belongs to a third one.
+- `status` of a segment is only a label. Nothing starts or stops by it. On screen: Active, Testing, On hold (`paused`), Not now (`ignored`).
+- Deleting only sets `deletedAt`. What was in it keeps its ids, so `/back` brings all of it back. `demandScore` and `aeoScore` are for tools and on no screen.
+- `contact.project_id` and `contact.segment_id` work in the filters of contacts and saved lists, and with `company.` and `opportunity.` in front in `/many`.
+
+| Route | Returns |
+|---|---|
+| `GET /projects?status=&search=` | `ProjectView[]` with pipeline, segment, company, contact and opportunity counts, and `listCount` and `workflowCount`: how many smart lists and automations use it |
+| `POST /projects` `{ name, slug?, domain?, description?, status? }` | `ProjectView` (201) |
+| `GET /projects/:id`, `PATCH /projects/:id`, `DELETE /projects/:id` | Single project view, updated project, or `{ ok: true, usedBy }`, the names of what still uses it, such as a smart list |
+| `POST /projects/:id/back`, `POST /segments/:id/back` | The one that was deleted, with everything that was in it |
+| `GET /segments?projectId=&pipelineId=&status=&includeIgnored=&search=` | `SegmentView[]`, with the same counts (excludes `ignored` unless `includeIgnored=true` or `status=ignored`) |
+| `POST /segments` `{ name, projectId?, pipelineId?, slug?, status?, icpSummary?, disqualifiers?, demandScore?, aeoScore?, notes? }` | `SegmentView` (201) |
+| `GET /segments/:id`, `PATCH /segments/:id`, `DELETE /segments/:id` | Single segment view, updated segment, or `{ ok: true, usedBy }` |
+| `POST /segments/:id/status` `{ status, ignoredReason? }` | Updated `SegmentView` |
+
+## Native MCP (`server/routes/mcp.ts`, `server/mcp/`)
+Other AI apps work in the CRM over MCP, as JSON-RPC 2.0 at `POST /api/mcp` (Streamable HTTP, answered as JSON). It always takes a token, also at the computer itself: without one it answers 401 and says where to make it. Every tool call is a request to `/api/*` with that token, so the same door decides, and the outer request is not looked into. `GET /api/mcp` says what there is, and 405 to an app that wants a stream.
+
+Settings, API & MCP shows the text to paste for Claude Code, Codex, Cursor and VS Code. For an app that only starts programs there is stdio from a folder with the source: `node server/mcp/cli.ts mcp --token hm_live_...`, with `--url` or `CRM_URL` for another address and `CRM_TOKEN` instead of `--token`. It asks the running CRM and never opens the data itself. While the CRM is closed, every call says so.
+
+- **15 tools:** `homou_companies`, `homou_contacts`, `homou_deals`, `homou_projects_segments`, `homou_inbox`, `homou_automations`, `homou_mailboxes`, `homou_tasks_notes`, `homou_lists_fields`, `homou_calendars`, `homou_knowledge_files`, `homou_approvals`, `homou_locks_blocklist`, `homou_admin`, and `homou_request` (typed escape hatch to any `/api/*` route).
+- **2 resources:** `homou://schema/routes` and `homou://account/summary`.
 
 ## Who tells whom
 - `sendMessage({ channel: 'email', mailboxId, origin, practice })` sends from a mailbox and remembers what the email belongs to.

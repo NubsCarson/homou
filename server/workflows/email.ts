@@ -6,7 +6,7 @@ import { isLink } from '../../shared/needs.ts'
 import { emailsBefore, emailSteps, onlyEmailsAhead, outputsBefore, startsWithEmail, threadOf, wordingsOf } from '../../shared/workflows.ts'
 import { requestApproval } from '../ai/approvals.ts'
 import { db, emailSends, files, messages, workflowPeople, workflowRuns } from '../db/index.ts'
-import { asSeen, runAs } from '../lib/bus.ts'
+import { asSeen, currentActor, runAs } from '../lib/bus.ts'
 import { AppError, notFound } from '../lib/errors.ts'
 import { goesLater, senderOf } from '../providers/google.ts'
 import { emailProvider } from '../providers/index.ts'
@@ -17,10 +17,11 @@ import { optOut } from '../services/email-dress.ts'
 import { forgetUnsent } from '../services/email-log.ts'
 import { isBlank, tagsIn, write, type Reader, type Written } from '../services/email-text.ts'
 import { getFile, onItsWay } from '../services/files.ts'
+import { UNTIL_UNLOCKED } from '../services/locks.ts'
 import { listMailboxes, restMailbox } from '../services/mailboxes.ts'
 import { alone, nameOf } from '../services/members.ts'
 import { deliver, retryMessage, sendMessage } from '../services/messages.ts'
-import { blockedAs, BLOCKED } from '../services/never-email.ts'
+import { blockedAs, BLOCKED, isStickyBlocked } from '../services/never-email.ts'
 import { canSendNow, companyFull, plainText, resting } from '../services/protection.ts'
 import { getAccount } from '../lib/settings.ts'
 import { boxFor, dealTo, listSenders, switchedOff, theirBox } from './boxes.ts'
@@ -28,7 +29,7 @@ import { locate } from './graph.ts'
 import { addressNo, companyKeys, gate, HOLE, isAddress, tagInWords, takesMail } from './people.ts'
 import { HOUR, isOpen, MINUTE, pickWording, startOfDay, usable } from './plan.ts'
 import { alertOnce, findPerson, getWorkflow, setPerson } from './runs.ts'
-import { aboutNothing, aboutVisit, afterApproval, asks, assertFilled, assertUnderCap, attached, firstName, notThere, outOfHours, plain, resumed, short, skip, text, untilItGoes, untilSetUp, waitsFor, waitsForLink, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
+import { aboutNothing, aboutVisit, afterApproval, asks, assertFilled, assertUnderCap, attached, firstName, lockedJustNow, notThere, outOfHours, plain, resumed, short, skip, text, untilItGoes, untilSetUp, waitsFor, waitsForLink, whileLocked, type Hold, type Outcome, type Plan, type Visit } from './steps.ts'
 import { keepers, yesOf } from './team.ts'
 import { sayWhen } from './time.ts'
 
@@ -112,7 +113,7 @@ export async function emailStep(visit: Visit): Promise<Plan> {
     const mine = c.practice ? null : listMailboxes().find(m => m.id === box.id)
     if (!c.practice && !(mine && isOpen(w.settings.sending!, Date.now()) && canSendNow(mine, Date.now(), w.settings.sending).ok)) { c.turn!.done('enough'); return line(c, c.now, 'for its turn') }
   } else {
-    const later = outOfHours(c)
+    const later = whileLocked(visit) ?? outOfHours(c)
     if (later) return later
   }
 
@@ -234,6 +235,7 @@ async function goOut(c: Visit, shown: string, note: string, output: Record<strin
   let m: MessageView | undefined, error = ''
   try { m = await (turn ? runAs({ actor: 'campaign', runId: run.id, depth: run.depth }, send) : send()) } catch (err) {
     if (!(err instanceof AppError)) throw err
+    if (err.code === 'lease_held') return turn ? line(c, turn.at, UNTIL_UNLOCKED) : lockedJustNow(c)
     // A message that was refused before it was written. Without a turn that is the same trouble as ever.
     if (!turn && notThere(err, 'email')) return untilSetUp(c, 'email')
     if (!turn) throw err
@@ -321,12 +323,14 @@ export function testEmail(workflowId: string, { to, ...ask }: EmailAsk & { to: s
   const { box, mail, footer, look, first } = draft(workflowId, ask), id = box?.id ?? 'main', provider = emailProvider({ sample: false }, id)
   const message = {
     id: crypto.randomUUID(), conversationId: '', contactId: '', channel: 'email' as const, direction: 'out' as const, status: 'sending' as const, subject: mail.subject || '(no subject)', body: mail.text, html: mail.html, fromAddress: null, toAddress: to.trim(), cc: null, bcc: null, provider: provider.name, providerId: null,
-    threadId: '', rfcMessageId: null, error: null, source: 'me' as const, runId: null, mailboxId: id === 'main' ? null : id, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+    threadId: '', rfcMessageId: null, error: null, source: 'me' as const, runId: null, mailboxId: id === 'main' ? null : id, workflowId: null, stepId: null, memberId: null, mentionIds: null, tokenId: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
     footer, textOnly: plainText(look, first),
   }
   return { provider, message }
 }
 export async function testStep(workflowId: string, ask: EmailAsk & { to: string }): Promise<{ ok: true; simulated: boolean }> {
+  const to = ask.to.trim(), no = isStickyBlocked(to) ?? (currentActor().token ? blockedAs(to) : null)
+  if (no) throw new AppError(`${to}: ${BLOCKED[no].toLowerCase()}, so nothing may be sent there`, { status: 409, code: 'never_email' })
   const { provider, message } = testEmail(workflowId, ask)
   try { return { ok: true, simulated: !!(await provider.send(message)).simulated } } catch (err) { throw new AppError((err as Error).message.replace(/ This email goes out by itself.*$/, ''), { status: 502, code: 'not_sent' }) }
 }

@@ -315,7 +315,7 @@ export async function confirmByEmail(a: AppointmentView, moved = false) {
   ].filter(l => !!l) as string[]
   try {
     const m = await runAs({ actor: 'workflow', depth: 1 }, () => sendMessage({
-      contactId: a.contactId!, channel: 'email', to: guestEmail(a), subject: `${moved ? 'New time' : 'Booked'}: ${page.name}, ${format(start, 'EEE, MMM d')} at ${format(start, 'h:mm a')}`,
+      throughLock: true, contactId: a.contactId!, channel: 'email', to: guestEmail(a), subject: `${moved ? 'New time' : 'Booked'}: ${page.name}, ${format(start, 'EEE, MMM d')} at ${format(start, 'h:mm a')}`,
       body: lines.join('\n\n'), html: asLinkedHtml(lines.join('\n\n')), ...(a.assignedId && !alone() && { as: { kind: 'member', id: a.assignedId, otherwise: 'usual' } as const }),
     }))
     if (m.status === 'failed' && !goesLater(m.error)) tell(`${contact.name} did not get a confirmation`, a, m.error)

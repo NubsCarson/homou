@@ -37,6 +37,7 @@ import { buildContext, inWords } from '../services/context.ts'
 import { createContact, DELETED_THEM, findByAddress, findContact, setDnd } from '../services/contacts.ts'
 import { ensureConversation, getMessage, updateConversation } from '../services/conversations.ts'
 import { listValues, updateValue } from '../services/fields.ts'
+import { getActiveLock, UNTIL_UNLOCKED } from '../services/locks.ts'
 import { alone, memberOf, nameOf, who as whom } from '../services/members.ts'
 import { sendMessage } from '../services/messages.ts'
 import { isThere } from '../services/needs.ts'
@@ -116,8 +117,8 @@ const DAYS = 3
 export const isSetUp = (waits: string) => getSetting('practice_mode') === true || (waits.startsWith('booking.') ? !!bookingLinks()[waits.slice(8)] : isThere(waits as NeedKey))
 const pageOf = (tag: string) => listCalendars().find(x => x.slug === tag.slice(8))
 /** What it waited for is there, so nothing is left of that. */
-export function resumed(c: Visit): Visit {
-  const { waits, waitsSince, begins, label, ...state } = c.state
+export function resumed(visit: Visit): Visit {
+  const c = visit.state.locked ? { ...visit, state: { ...visit.state, locked: undefined, label: undefined } } : visit, { waits, waitsSince, begins, label, ...state } = c.state
   if (!waits || !isSetUp(waits)) return c
   clearAlert(`waits:${waits}`)
   return { ...c, state }
@@ -172,6 +173,14 @@ export function outOfHours(c: Visit): Outcome | Hold | null {
   if (visit && isOn(visit) && visit.startAt > c.now && visit.startAt <= from) return skip('the appointment starts before messages may go out again')
   return { until: from, what: `until ${sayWhen(from)}, when messages may go out`, state: { ...c.state, aiOff: false, label: undefined, visit: isOn(visit) } }
 }
+export function whileLocked(c: Visit): Outcome | Hold | null {
+  const lock = c.test || !c.run.contactId ? null : getActiveLock(c.run.contactId)
+  if (!lock && !c.state.locked) return null
+  const begins = beginsOf(c)
+  if (begins && begins <= c.now) return skip('the appointment began before it could go out')
+  return lock && { until: begins ? Math.min(lock.expiresAt, begins) : lock.expiresAt, what: UNTIL_UNLOCKED, state: { ...c.state, locked: true, begins, label: `Waiting ${UNTIL_UNLOCKED}` } }
+}
+export const lockedJustNow = (c: Visit): Outcome | Hold => whileLocked(c) ?? { until: c.now, what: UNTIL_UNLOCKED, state: c.state }
 
 /** Whom it asks before it sends. Undefined while you work alone. */
 export const asks = (c: Visit) => personFor(c.w, idsOf(c), c.config.askWho) ?? undefined
@@ -209,7 +218,7 @@ function message(visit: Visit, channel: 'sms' | 'email'): Plan {
   const listed = channel === 'email' && blockedAs(ctx.contact.email)
   if (listed) return skip(`${firstName(c)}: ${BLOCKED[listed].toLowerCase()}`)
   if (aboutNothing(c, config.body, config.subject, config.html)) return skip('the appointment it is about was cancelled')
-  const later = outOfHours(c)
+  const later = whileLocked(visit) ?? outOfHours(c)
   if (later) return later
   const off = channel === 'email' && !c.practice && !c.test && !findContact(run.contactId)?.sample ? switchedOff(run.contactId!, config.mailboxId) : null
   if (off) return heldBy(c, off)
@@ -245,8 +254,8 @@ function message(visit: Visit, channel: 'sms' | 'email'): Plan {
     would: `send this ${words.what}: ${shown}`, output, plays: true, ...(channel === 'email' && { id: messageId(run.id, c.step.id, c.vars.laps), again: true }),
     send: async id => {
       if (!c.practice) assertUnderCap(run.contactId!, firstName(c))
-      const sent = await (before && 'send' in before ? before.send() : sendMessage({ id, channel, practice: c.practice, ...args })).catch(err => { if (err instanceof AppError && (err.code === 'not_registered' || notThere(err, through))) return err; throw err })
-      if (sent instanceof AppError) return sent.code === 'not_registered' ? skip(sent.message) : untilSetUp(c, through)
+      const sent = await (before && 'send' in before ? before.send() : sendMessage({ id, channel, practice: c.practice, ...args })).catch(err => { if (err instanceof AppError && (['not_registered', 'lease_held'].includes(err.code) || notThere(err, through))) return err; throw err })
+      if (sent instanceof AppError) return sent.code === 'not_registered' ? skip(sent.message) : sent.code === 'lease_held' ? lockedJustNow(c) : untilSetUp(c, through)
       if (goesLater(sent.error)) return { detail: `${untilItGoes(sent.error)}: ${shown}`, output, vars: { sentAt: sent.createdAt } }
       if (sent.status === 'failed') throw new AppError(sent.error ?? 'It could not be sent')
       return { detail: `Sent ${words.what}${memberId ? ` as ${nameOf(memberId)}` : ''}: ${shown}${sent.simulated ? ' (practice, not really sent)' : ''}${note}`, output, vars: { sentAt: sent.createdAt } }
@@ -362,13 +371,14 @@ function agentResult(c: Visit, result: AiRun): Outcome | Hold {
   // It may have written to them, so a reply from here on counts as an answer.
   return { detail: `${name}: ${result.output || 'Done'}`, output: { text: result.output ?? '' }, vars: { sentAt: result.createdAt } }
 }
-async function aiAgent(c: Visit): Promise<Plan> {
+async function aiAgent(visit: Visit): Promise<Plan> {
+  const c = resumed(visit)
   if (c.state.aiRunId) {
     const run = db.select().from(aiRuns).where(eq(aiRuns.id, c.state.aiRunId)).get()
     return run ? agentResult(c, run) : skip('what the agent was doing was removed')
   }
   const agent = db.select({ tools: agents.tools, model: agents.model }).from(agents).where(eq(agents.id, c.config.agentId)).get(), ready = () => assertReady({ background: true, model: agent?.model })
-  const later = agent?.tools.some(t => t.mode === 'auto' && ['send_sms', 'send_email'].includes(t.name)) ? outOfHours(c) : null
+  const writes = (...modes: string[]) => agent?.tools.some(t => modes.includes(t.mode) && ['send_sms', 'send_email'].includes(t.name)), later = (writes('auto', 'ask') ? whileLocked(visit) : null) ?? (writes('auto') ? outOfHours(c) : null)
   if (later) return later
   const go = async () => {
     const got = await ask(c, async () => {

@@ -1,15 +1,16 @@
 import { format } from 'date-fns'
 import Papa from 'papaparse'
-import type { FieldKind } from '@shared/fields'
-import type { ContactView, CustomField } from '@shared/types'
-import type { Consent } from '@shared/widget'
-import { phoneText, readNumber } from '@/lib/format'
-import { valueText } from './data'
+import type { FieldKind } from './fields.ts'
+import { phoneText } from './phone.ts'
+import type { ContactView, CustomField } from './types.ts'
+import type { Consent } from './widget.ts'
+import { readNumber } from './words.ts'
 
 /** A place a spreadsheet column can go. `names` are the headings other apps use for it. */
 export type Target = { id: string; label: string; kind: FieldKind | 'tags' | 'dnd' | 'type' | 'agreed' | 'moment'; names: string[]; options?: string[]; folder?: string | null }
-const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+export const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 const t = (id: string, label: string, names: string, kind: Target['kind'] = 'text'): Target => ({ id, label, kind, names: [squash(label), ...names.split(' ').filter(Boolean)] })
+const own = (fields: CustomField[], object: CustomField['object']) => fields.filter(f => f.object === object).map((f): Target => ({ id: `custom.${f.key}`, label: f.name, kind: f.type, names: [squash(f.name), squash(f.key)], options: f.options, folder: f.folder }))
 export const importTargets = (fields: CustomField[]): Target[] => [
   t('name', 'Full name', 'name contactname contact displayname clientname customername'), t('firstName', 'First name', 'first givenname fname'), t('lastName', 'Last name', 'last surname familyname lname'),
   t('email', 'Email', 'emailaddress primaryemail workemail email1value email1 mail', 'email'), t('phone', 'Phone', 'phonenumber mobile mobilephone mobilenumber mobilephonenumber cell cellphone telephone tel primaryphone workphone businessphone phone1value phone1', 'phone'),
@@ -18,7 +19,11 @@ export const importTargets = (fields: CustomField[]): Target[] => [
   t('tags', 'Tags', 'tag labels label groups categories', 'tags'), t('type', 'Type (lead or customer)', 'type contacttype', 'type'), t('source', 'Source', 'leadsource contactsource'), t('website', 'Website', 'url web site companywebsite website1value websiteurl webpage', 'url'),
   t('address1', 'Street address', 'address street address1 address1street streetaddress1 addressline1'), t('city', 'City', 'town address1city'), t('state', 'State', 'province region address1region st'), t('postalCode', 'Postal code', 'zip zipcode postcode address1postalcode'), t('country', 'Country', 'address1country'),
   t('timezone', 'Timezone', ''), t('dateOfBirth', 'Birthday', 'dateofbirth dob birthdate', 'date'), t('dnd', 'Do not contact', 'dnd donotdisturb donotcontact unsubscribed optedout optout', 'dnd'),
-  ...fields.filter(f => f.object === 'contact').map((f): Target => ({ id: `custom.${f.key}`, label: f.name, kind: f.type, names: [squash(f.name), squash(f.key)], options: f.options, folder: f.folder })),
+  ...own(fields, 'contact'),
+]
+export const companyTargets = (fields: CustomField[]): Target[] => [
+  t('name', 'Name', 'company companyname organization organisation'), t('website', 'Website', 'url', 'url'), t('domain', 'Domain', ''), t('email', 'Email', '', 'email'), t('phone', 'Phone', 'phonenumber', 'phone'), t('industry', 'Industry', ''), t('description', 'Description', '', 'longtext'),
+  t('address1', 'Street address', 'address address1'), t('city', 'City', ''), t('state', 'State', ''), t('postalCode', 'Postal code', 'zip zipcode'), t('country', 'Country', ''), ...own(fields, 'company'),
 ]
 /** A column with names or email addresses of teammates. The import turns them into ids. */
 export const ASSIGNED = 'assignedTo'
@@ -103,7 +108,7 @@ export const isDayFirst = (rows: string[][], i: number) => rows.some(r => /^(1[3
 const spoken = (v: string) => v.replace(/^([^,]+),\s*(?!\s|(?:jr|sr|i{1,3}|iv|md|phd|dds|cpa|esq|mba|rn|inc|llc|ltd|gmbh)\b)([^,]+)$/i, '$2 $1')
 const isZone = (v: string) => { try { return !!new Intl.DateTimeFormat('en-US', { timeZone: v }) } catch { return false } }
 /** "yes" is every way. Our own export names the ways when it is not all of them. */
-function blocks(v: string) {
+export function blocks(v: string) {
   if (YES.test(v)) return { all: true }
   const on = { sms: /text|sms/i.test(v), email: /e-?mail/i.test(v), call: /call|phone/i.test(v) }, some = Object.entries(on).filter(([, yes]) => yes)
   return some.length ? Object.fromEntries(some) : null
@@ -166,15 +171,21 @@ const asked = (c: Consent | null | undefined) => ({
   'Agreed to texts': !c ? '' : c.state === 'stopped' ? 'Texted STOP' : c.state === 'no' ? 'Did not agree' : c.info && c.marketing ? 'Information and marketing' : c.info ? 'Information only' : 'Marketing only',
   'When asked about texts': c ? format(c.at, 'yyyy-MM-dd HH:mm') : '', 'Where asked about texts': !c || c.state === 'stopped' ? '' : c.how === 'text' ? `Texted ${c.note}` : c.page ?? c.note ?? '', 'Number asked about texts': c ? phoneText(c.phone) : '',
 })
+export const ownCells = (fields: CustomField[], custom: Record<string, unknown>, names: Map<string, string>) => Object.fromEntries(fields.map(f => {
+  const v = custom[f.key]
+  if (f.type === 'date' || f.type === 'number' || f.type === 'money' || v == null || v === '') return [f.name, v ?? '']
+  return [f.name, Array.isArray(v) ? v.join('; ') : f.type === 'checkbox' ? (v ? 'Yes' : 'No') : f.type === 'member' ? names.get(String(v)) ?? '' : String(v)]
+}))
 const WAYS = [['sms', 'text'], ['email', 'email'], ['call', 'call']] as const
 /** Every field, under headings the import recognises again. */
-export function toCsv(people: (ContactView & { consent?: Consent | null })[], fields: CustomField[], team: { id: string; name: string }[] = []) {
+export function toLines(people: (ContactView & { consent?: Consent | null })[], fields: CustomField[], team: { id: string; name: string }[] = []): Record<string, unknown>[] {
   const names = new Map(team.map(p => [p.id, p.name]))
   const mine = fields.filter(f => f.object === 'contact')
-  return Papa.unparse(people.map(c => ({
+  return people.map(c => ({
     'First name': c.firstName, 'Last name': c.lastName, Email: c.email, Phone: phoneText(c.phone), Company: c.companyName, 'Job title': c.jobTitle, Type: c.type, Tags: c.tags.map(x => x.name).join('; '), Source: c.source, Website: c.website,
     'Street address': c.address1, City: c.city, State: c.state, 'Postal code': c.postalCode, Country: c.country, Timezone: c.timezone, Birthday: c.dateOfBirth, 'Do not contact': WAYS.every(([k]) => c.dnd.all || c.dnd[k]) ? 'yes' : WAYS.flatMap(([k, way]) => (c.dnd[k] ? way : [])).join(', '), ...asked(c.consent),
-    ...Object.fromEntries(mine.map(f => { const v = c.custom[f.key]; return [f.name, f.type === 'date' || f.type === 'number' || f.type === 'money' ? v ?? '' : Array.isArray(v) ? v.join('; ') : valueText(f.type, v)] })),
+    ...ownCells(mine, c.custom, names),
     'Other emails': c.additionalEmails.join('; '), 'Other phones': c.additionalPhones.map(phoneText).join('; '), ...(team.length && { 'Assigned to': names.get(c.assignedId ?? '') ?? '' }), Added: format(c.createdAt, 'yyyy-MM-dd'),
-  })), { escapeFormulae: true })
+  }))
 }
+export const toCsv = (...given: Parameters<typeof toLines>) => Papa.unparse(toLines(...given), { escapeFormulae: true })

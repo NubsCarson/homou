@@ -16,7 +16,9 @@ import { adder, assign, letFollowersGo, tell } from './assign.ts'
 import { createContact, findOrCreateCompany, touchContact, typedPerson } from './contacts.ts'
 import { assertFresh, edited } from './lists.ts'
 import { forMe, memberOf, whoseOnly } from './members.ts'
+import { chosenProject } from './projects.ts'
 import { hasWords } from './search.ts'
+import { inGroups, projectFor } from './segments.ts'
 import { deleteOpportunities } from './trash.ts'
 
 // ---- Pipelines ----
@@ -24,10 +26,10 @@ const STALE_DAYS = 7
 const staleDays = () => getSetting<Record<string, number | null>>('stage_stale_days') ?? {}
 /** Who sees a pipeline and what is in it, by its id. One that is not in here is for everybody. db/eyes.ts reads the same setting. */
 const pipelinePeople = () => getSetting<Record<string, string[]>>('pipeline_people') ?? {}
-export function listPipelines(): PipelineView[] {
+export function listPipelines(q: { projectId?: string } = {}): PipelineView[] {
   const stale = staleDays()
   const people = pipelinePeople(), all = db.select().from(stages).orderBy(asc(stages.position)).all().map(s => ({ ...s, staleDays: s.id in stale ? stale[s.id] : STALE_DAYS }))
-  return db.select().from(pipelines).orderBy(asc(pipelines.position)).all().map(p => ({ ...p, stages: all.filter(s => s.pipelineId === p.id), ...(people[p.id] && { people: people[p.id] }) }))
+  return db.select().from(pipelines).where(q.projectId ? eq(pipelines.projectId, q.projectId) : undefined).orderBy(asc(pipelines.position)).all().map(p => ({ ...p, stages: all.filter(s => s.pipelineId === p.id), ...(people[p.id] && { people: people[p.id] }) }))
 }
 export function getPipeline(id: string) {
   const row = listPipelines().find(p => p.id === id)
@@ -44,18 +46,18 @@ const moveAll = (tx: Db, from: string[], stageId: string) => withDeleted(() => {
   const rows = tx.select({ id: opportunities.id }).from(opportunities).where(inArray(opportunities.stageId, from)).orderBy(asc(opportunities.position)).all()
   rows.forEach((o, i) => { tx.update(opportunities).set({ stageId, pipelineId: to.pipelineId, position: last + i + 1, stageChangedAt: Date.now() }).where(eq(opportunities.id, o.id)).run() })
 })
-export function createPipeline(input: Pick<Pipeline, 'name'> & { stages?: StageInput[] }) {
+export function createPipeline(input: Pick<Pipeline, 'name'> & { projectId?: string | null; stages?: StageInput[] }) {
   if (!input.name.trim()) throw new AppError('Pipeline needs a name')
-  const row = db.insert(pipelines).values({ name: input.name.trim(), position: listPipelines().length }).returning().get()
+  const row = db.insert(pipelines).values({ name: input.name.trim(), projectId: input.projectId === undefined ? chosenProject() : input.projectId, position: listPipelines().length }).returning().get()
   return savePipeline(row.id, { stages: input.stages?.length ? input.stages : [{ name: 'New' }] })
 }
 /** Replaces the pipeline's name and stages. A stage that still holds opportunities needs a place in `moveTo` for them. */
-export function savePipeline(id: string, input: { name?: string; position?: number; stages?: StageInput[]; moveTo?: Record<string, string>; /** Null: everybody. */ people?: string[] | null; /** When whoever saves it opened it. */ openedAt?: number }) {
+export function savePipeline(id: string, input: { name?: string; projectId?: string | null; position?: number; stages?: StageInput[]; moveTo?: Record<string, string>; /** Null: everybody. */ people?: string[] | null; /** When whoever saves it opened it. */ openedAt?: number }) {
   const before = getPipeline(id)
   assertFresh(before, input.openedAt)
   const stale = staleDays()
   db.transaction(tx => {
-    if (input.name !== undefined || input.position !== undefined || (input.stages && currentActor().by)) tx.update(pipelines).set({ name: input.name?.trim() || before.name, position: input.position ?? before.position, ...edited() }).where(eq(pipelines.id, id)).run()
+    if (input.name !== undefined || input.projectId !== undefined || input.position !== undefined || (input.stages && currentActor().by)) tx.update(pipelines).set({ name: input.name?.trim() || before.name, ...(input.projectId !== undefined ? { projectId: input.projectId } : {}), position: input.position ?? before.position, ...edited() }).where(eq(pipelines.id, id)).run()
     if (!input.stages) return
     if (!input.stages.length) throw new AppError('A pipeline needs at least one stage')
     const keep = new Set(input.stages.map(s => s.id))
@@ -88,7 +90,7 @@ export function savePipeline(id: string, input: { name?: string; position?: numb
     setSetting('pipeline_people', input.people ? { ...rest, [id]: input.people.filter(p => !['left', 'leaving', undefined].includes(memberOf(p)?.status)) } : rest)
     changed('activities', 'notes', 'files', 'tasks', 'reports')
   }
-  changed('pipelines', 'opportunities')
+  changed('pipelines', 'opportunities', 'projects', 'segments')
   return getPipeline(id)
 }
 /** Call before the deals go. The database would delete their workflow runs too, and with them the history and who has already been through. Notes, tasks and files are also on the page of the person or company, and stay there. */
@@ -116,26 +118,45 @@ export function deletePipeline(id: string, moveTo?: string) {
 export type OpportunityInput = Partial<Omit<Opportunity, 'id' | 'createdAt' | 'updatedAt' | 'stageChangedAt' | 'closedAt'>>
 const direct = alias(companies, 'direct_company'), viaContact = alias(companies, 'contact_company')
 
-function query(where?: SQL): OpportunityView[] {
-  return db.select({
+function query(where?: SQL, page?: { limit?: number; offset?: number }): OpportunityView[] {
+  const base = db.select({
     opp: opportunities, first: contacts.firstName, last: contacts.lastName, email: contacts.email, phone: contacts.phone, whose: contacts.assignedId,
     companyId: direct.id, companyName: sql<string | null>`coalesce(${direct.name}, ${viaContact.name})`, stageName: stages.name, stageColor: stages.color, pipelineName: pipelines.name,
   }).from(opportunities)
     .innerJoin(stages, eq(stages.id, opportunities.stageId)).innerJoin(pipelines, eq(pipelines.id, opportunities.pipelineId))
     .leftJoin(contacts, eq(contacts.id, opportunities.contactId)).leftJoin(direct, eq(direct.id, opportunities.companyId)).leftJoin(viaContact, eq(viaContact.id, contacts.companyId))
-    .where(where).orderBy(asc(opportunities.position), desc(opportunities.createdAt)).all()
-    .map(r => ({ ...r.opp, companyId: r.companyId, contactName: `${r.first ?? ''} ${r.last ?? ''}`.trim() || r.email || formatPhone(r.phone) || null, contactEmail: r.email, contactPhone: r.phone, contactAssignedId: r.whose, companyName: r.companyName, stageName: r.stageName, stageColor: r.stageColor, pipelineName: r.pipelineName }))
+    .where(where).orderBy(asc(opportunities.position), desc(opportunities.createdAt))
+  const rows = page ? base.limit(page.limit ?? -1).offset(page.offset ?? 0).all() : base.all()
+  return rows.map(r => ({ ...r.opp, companyId: r.companyId, contactName: `${r.first ?? ''} ${r.last ?? ''}`.trim() || r.email || formatPhone(r.phone) || null, contactEmail: r.email, contactPhone: r.phone, contactAssignedId: r.whose, companyName: r.companyName, stageName: r.stageName, stageColor: r.stageColor, pipelineName: r.pipelineName }))
 }
-export type OpportunityQuery = { pipelineId?: string; contactId?: string; companyId?: string; status?: Opportunity['status']; search?: string; filters?: ConditionGroup; who?: string }
+export type OpportunityQuery = { pipelineId?: string; contactId?: string; companyId?: string; projectId?: string; segmentId?: string; status?: Opportunity['status']; search?: string; filters?: ConditionGroup; who?: string; limit?: number; offset?: number }
 export function listOpportunities(q: OpportunityQuery = {}) {
-  const needle = q.search?.trim(), filters = forMe(q.filters)
-  return query(and(
+  const needle = q.search?.trim(), filters = forMe(q.filters), where = and(
     q.pipelineId ? eq(opportunities.pipelineId, q.pipelineId) : undefined, q.contactId ? eq(opportunities.contactId, q.contactId) : undefined,
-    q.companyId ? sql`(${opportunities.companyId} = ${q.companyId} or ${contacts.companyId} = ${q.companyId})` : undefined, q.status ? eq(opportunities.status, q.status) : undefined, whoseOnly(opportunities.assignedId, q.who),
-  )).filter(o => (!needle || hasWords(`${o.name} ${o.contactName ?? ''} ${o.companyName ?? ''}`, needle)) && matches({ opportunity: opportunityRecord(o) }, filters))
+    q.companyId ? sql`(${opportunities.companyId} = ${q.companyId} or ${contacts.companyId} = ${q.companyId})` : undefined, q.projectId ? eq(opportunities.projectId, q.projectId) : undefined, q.segmentId ? eq(opportunities.segmentId, q.segmentId) : undefined, q.status ? eq(opportunities.status, q.status) : undefined, whoseOnly(opportunities.assignedId, q.who),
+  )
+  const inSql = !needle && !filters?.conditions.length && (q.limit !== undefined || q.offset !== undefined)
+  if (inSql) return query(where, { limit: q.limit, offset: q.offset })
+  const rows = query(where).filter(o => (!needle || hasWords(`${o.name} ${o.contactName ?? ''} ${o.companyName ?? ''}`, needle)) && matches({ opportunity: opportunityRecord(o) }, filters))
+  if (q.limit === undefined && q.offset === undefined) return rows
+  const offset = q.offset ?? 0
+  return rows.slice(offset, q.limit !== undefined ? offset + q.limit : undefined)
 }
-/** How many there are in each pipeline. */
-export const countOpportunities = (q: Pick<OpportunityQuery, 'status' | 'filters' | 'who'>) => listOpportunities(q).reduce<Record<string, number>>((n, o) => { n[o.pipelineId] = (n[o.pipelineId] ?? 0) + 1; return n }, {})
+export function countOpportunities(q: Pick<OpportunityQuery, 'status' | 'filters' | 'who' | 'projectId' | 'segmentId'> = {}): Record<string, number> {
+  const filters = forMe(q.filters)
+  if (filters?.conditions.length) {
+    return listOpportunities(q).reduce<Record<string, number>>((n, o) => { n[o.pipelineId] = (n[o.pipelineId] ?? 0) + 1; return n }, {})
+  }
+  const where = and(q.status ? eq(opportunities.status, q.status) : undefined, q.projectId ? eq(opportunities.projectId, q.projectId) : undefined, q.segmentId ? eq(opportunities.segmentId, q.segmentId) : undefined, whoseOnly(opportunities.assignedId, q.who))
+  return Object.fromEntries(
+    db.select({ pipelineId: opportunities.pipelineId, n: sql<number>`count(*)` })
+      .from(opportunities)
+      .where(where)
+      .groupBy(opportunities.pipelineId)
+      .all()
+      .map(r => [r.pipelineId, r.n]),
+  )
+}
 /** Why deals were lost so far, most common first. */
 export const lostReasons = () => db.all<{ reason: string }>(sql`select ${opportunities.lostReason} reason from ${opportunities} where ${opportunities.status} = 'lost' and coalesce(${opportunities.lostReason}, '') <> '' group by 1 order by count(*) desc limit 5`).map(r => r.reason)
 export const findOpportunity = (id: string | null | undefined) => (id ? query(eq(opportunities.id, id))[0] ?? null : null)
@@ -167,20 +188,21 @@ export function createOpportunity({ contactName, companyName, ...input }: Opport
   if (!typed && !input.contactId && !contactName?.trim()) throw new AppError('Opportunity needs a name')
   // Together, so a person who turns out to be here already does not leave an empty company behind.
   db.transaction(() => {
-    if (companyName?.trim()) input.companyId = findOrCreateCompany(companyName.trim())
-    if (contactName?.trim()) input.contactId = createContact({ ...typedPerson(contactName.trim()), companyId: input.companyId }).id
+    if (companyName?.trim()) input.companyId = findOrCreateCompany(companyName.trim(), undefined, projectFor(input))
+    if (contactName?.trim()) input.contactId = createContact({ ...typedPerson(contactName.trim()), companyId: input.companyId, projectId: projectFor(input) }).id
   })
   const contact = input.contactId ? db.select().from(contacts).where(eq(contacts.id, input.contactId)).get()! : null
   const top = db.select({ p: sql<number | null>`min(${opportunities.position})` }).from(opportunities).where(eq(opportunities.stageId, spot.stageId)).get()?.p ?? 1
   const name = typed || `${contact!.firstName} ${contact!.lastName}`.trim() || contact!.email || 'New opportunity'
+  const near = [db.select({ id: pipelines.projectId }).from(pipelines).where(eq(pipelines.id, spot.pipelineId)).get()?.id, contact?.projectId]
   const status = input.status ?? 'open', { actor, by } = currentActor(), assignedId = input.assignedId === undefined ? adder() ?? contact?.assignedId : input.assignedId
-  const row = db.insert(opportunities).values({ ...input, assignedId, ...spot, name, status, position: input.position ?? top - 1, closedAt: status === 'open' ? null : Date.now() }).returning().get()
+  const row = db.insert(opportunities).values({ ...inGroups(input, undefined, near), assignedId, ...spot, name, status, position: input.position ?? top - 1, closedAt: status === 'open' ? null : Date.now() }).returning().get()
   const view = getOpportunity(row.id)
   logActivity({ type: 'opportunity_created', title: `Opportunity added: ${name}`, contactId: row.contactId, companyId: row.companyId, opportunityId: row.id, meta: { stage: view.stageName, pipeline: view.pipelineName } })
   if (row.contactId) { touchContact(row.contactId); letFollowersGo(row.contactId) }
   if (row.assignedId && row.assignedId !== by && actor === 'me' && input.assignedId) tell(row.assignedId, [{ what: 'opportunities', id: row.id, contactId: row.contactId }])
   emit('opportunity.created', { contactId: row.contactId, opportunityId: row.id, data: { pipelineId: row.pipelineId, stageId: row.stageId } })
-  changed('opportunities', 'contacts', 'companies')
+  changed('opportunities', 'contacts', 'companies', ...(row.projectId ? ['projects'] : []), ...(row.segmentId ? ['segments'] : []))
   return view
 }
 
@@ -235,7 +257,7 @@ export function updateOpportunity(id: string, { assignedId, ...input }: Opportun
   const { actor, by, depth } = currentActor(), byHand = actor === 'me' && undoWindow.ms > 0
   if (!byHand) release(id)
   const before = getOpportunity(id)
-  const values: Partial<Opportunity> = { ...input }
+  const values: Partial<Opportunity> = { ...inGroups(input, before) }
   if (input.name !== undefined && !input.name.trim()) throw new AppError('Opportunity needs a name')
   if (input.custom) values.custom = { ...before.custom, ...input.custom }
   if (input.pipelineId || input.stageId) Object.assign(values, place(input.pipelineId ?? (input.stageId ? undefined : before.pipelineId), input.stageId))
@@ -288,7 +310,7 @@ export function updateOpportunity(id: string, { assignedId, ...input }: Opportun
   if (!stageMoved && !statusMoved && Object.keys(input).some(k => k !== 'position')) emit('opportunity.updated', { ...link, data: { fields: Object.keys(input) } })
   if (after.contactId && (stageMoved || statusMoved)) touchContact(after.contactId)
   for (const contactId of new Set([before.contactId, after.contactId])) if (contactId && (statusMoved || after.contactId !== before.contactId)) letFollowersGo(contactId)
-  changed('opportunities', 'contacts', 'companies', ...(after.name !== before.name ? ['tasks'] : []))
+  changed('opportunities', 'contacts', 'companies', ...(after.name !== before.name ? ['tasks'] : []), ...(after.projectId !== before.projectId ? ['projects'] : []), ...(after.segmentId !== before.segmentId ? ['segments'] : []))
   return after
 }
 /** For good. Whatever deletes an opportunity uses deleteOpportunity in trash.ts instead. */

@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, ArrowLeft, Clock, Ellipsis, Keyboard, Mail, MailX, MessagesSquare, PanelRight, Phone, SquarePen, Star, UserRound } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, Clock, Ellipsis, Keyboard, Lock, LockOpen, Mail, MailX, MessagesSquare, PanelRight, Phone, SquarePen, Star, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import type { ConversationView } from '@shared/types'
@@ -16,6 +16,7 @@ import { SidebarTrigger } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { labelAnswer } from '@/features/workflows/people-data'
 import { InterestMenu } from '@/features/workflows/parts'
+import { lockUntilText, useContactLock } from '@/features/contacts/contact-lock'
 import { ContactPanel } from '@/features/contacts/contact-panel'
 import { useConversations, useCounts, useGive, useInboxOf, usePatchConversation, VIEWS, type ConversationPatch, type View } from '@/features/conversations/actions'
 import { focusComposer } from '@/features/conversations/composer'
@@ -289,6 +290,7 @@ function ThreadHeader({ conversation: c, mobile, panelOn, onBack, onPatch, onTog
   // It stays open when somebody else takes it, and says so.
   const was = useRef(contact.assignedId), taken = me && contact.assignedId !== was.current && contact.assignedId !== me.id && by(contact.assignedId)
   const snoozed = !!c.snoozedUntil && c.snoozedUntil > Date.now(), closed = c.status === 'closed'
+  const { lock, off: lockOff, toggle: toggleLock } = useContactLock(contact.id)
   const later = <><LaterItems onPick={onSnooze} onCustom={onSnoozeCustom} />{snoozed && <><DropdownMenuSeparator /><DropdownMenuItem onSelect={() => onPatch({ snoozedUntil: null })}>Stop snoozing</DropdownMenuItem></>}</>
   return (
     <header ref={bar} className={cn('top-row glass-pane @container flex h-(--top-h) shrink-0 items-center gap-1 border-b px-3 max-md:pl-[max(0.75rem,var(--room-left))] md:px-4', !panelOn && 'pr-(--top-end) md:pr-(--top-end)')}>
@@ -296,7 +298,7 @@ function ThreadHeader({ conversation: c, mobile, panelOn, onBack, onPatch, onTog
       <ContactAvatar name={contact.name} className="mr-2 @max-xs:hidden" />
       <div className="mr-auto min-w-0 leading-tight">
         <h2 className="flex items-center gap-1.5 font-semibold"><ContactLink id={contact.id} name={contact.name} />{!roomy && c.starred && <Star className="size-3 shrink-0 fill-warning text-warning" aria-label="Starred" />}{c.campaign && <span className="min-w-0 shrink-[9999] font-normal"><InterestMenu value={c.campaign.interest} name={contact.name} onChange={interest => { const { campaign } = c; if (campaign) void labelAnswer({ workflowId: campaign.id, personId: campaign.personId }, interest) }} /></span>}</h2>
-        {(snoozed || closed || taken) && <p className="truncate text-xs text-muted-foreground">{taken ? `${callIt(taken.id)} has it now` : snoozed ? `Snoozed until ${dateTime(c.snoozedUntil!).replace(/^To/, 'to')}` : 'Closed'}</p>}
+        {(lock || snoozed || closed || taken) && <p className="truncate text-xs text-muted-foreground">{lock ? lockUntilText(lock) : taken ? `${callIt(taken.id)} has it now` : snoozed ? `Snoozed until ${dateTime(c.snoozedUntil!).replace(/^To/, 'to')}` : 'Closed'}</p>}
       </div>
       <Whose conversation={c} panelOn={panelOn} {...assign} />
       {contact.phone && (!me || myself?.rights.calls) && <Button variant="ghost" size="icon-sm" aria-label={`Call ${contact.name}`} title="Call" onClick={() => call({ phone: contact.phone!, contactId: contact.id, name: contact.name })}><Phone /></Button>}
@@ -312,6 +314,7 @@ function ThreadHeader({ conversation: c, mobile, panelOn, onBack, onPatch, onTog
         <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="More for this conversation"><Ellipsis /></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {!roomy && <DropdownMenuItem onSelect={() => onPatch({ starred: !c.starred })}><Star />{c.starred ? 'Remove star' : 'Star'}</DropdownMenuItem>}
+          <DropdownMenuItem disabled={lockOff} onSelect={() => toggleLock(!lock)}>{lock ? <LockOpen /> : <Lock />}{lock ? 'Unlock contact' : 'Lock contact for 24 hours'}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onPatch({ unread: 1 })}><Mail />Mark as unread</DropdownMenuItem>
           <DropdownMenuItem asChild><Link to={`/contacts/${contact.id}`}><UserRound />Open contact</Link></DropdownMenuItem>
           {!roomy && <><DropdownMenuItem onSelect={onPanel}><PanelRight />Contact details</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuLabel>Snooze until</DropdownMenuLabel>{later}</>}

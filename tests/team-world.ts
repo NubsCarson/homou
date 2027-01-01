@@ -40,7 +40,7 @@ export function put(t: string, row: Row): string {
 }
 
 /** What everybody has together. */
-export const SHARED = { pipeline: uuid(100), stage: uuid(101), later: uuid(102), calendar: uuid(103), workflow: uuid(104), version: uuid(105), agent: uuid(106), tag: uuid(107), otherTag: uuid(111), field: uuid(108), value: uuid(109), knowledge: uuid(110), site: uuid(112), home: uuid(113), page: uuid(114), siteFile: uuid(115), siteVersion: uuid(116), domain: uuid(117), form: uuid(118), box: 'main', step: 'email', wait: 'wait' }
+export const SHARED = { pipeline: uuid(100), stage: uuid(101), later: uuid(102), calendar: uuid(103), workflow: uuid(104), version: uuid(105), agent: uuid(106), tag: uuid(107), otherTag: uuid(111), field: uuid(108), value: uuid(109), knowledge: uuid(110), site: uuid(112), home: uuid(113), page: uuid(114), siteFile: uuid(115), siteVersion: uuid(116), domain: uuid(117), form: uuid(118), project: uuid(121), segment: uuid(122), box: 'main', step: 'email', wait: 'wait' }
 /** The ids of one full set, by what they are. */
 export type Set = Record<'contact' | 'company' | 'deal' | 'task' | 'loose' | 'meeting' | 'conversation' | 'text' | 'email' | 'planned' | 'call' | 'note' | 'file' | 'export' | 'shown' | 'run' | 'person' | 'thread' | 'chat' | 'brief' | 'agentRun' | 'question' | 'notice' | 'list' | 'dashboard' | 'template' | 'box' | 'googleCalendar' | 'answer' | 'deleted' | 'member', string>
 export const SETS = {} as Record<Owner, Set>
@@ -133,6 +133,8 @@ export function makeTeam(sees: Sees = 'own') {
     // Without a phone nothing could be sent or called, and half of the routes would only say so.
     setSetting('practice_mode', true)
     put('pipelines', { id: SHARED.pipeline, name: 'Sales' }); put('stages', { id: SHARED.stage, pipeline_id: SHARED.pipeline, name: 'New' }); put('stages', { id: SHARED.later, pipeline_id: SHARED.pipeline, name: 'Later', position: 1 })
+    put('projects', { id: SHARED.project, slug: 'shared-project', name: 'Shared Project' })
+    put('segments', { id: SHARED.segment, project_id: SHARED.project, pipeline_id: SHARED.pipeline, slug: 'shared-segment', name: 'Shared Segment', status: 'active' })
     put('calendars', { id: SHARED.calendar, name: 'Demo', slug: 'demo', availability: Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(d => [d, [{ start: '00:00', end: '24:00' }]])) })
     put('tags', { id: SHARED.tag, name: 'warm' }); put('tags', { id: SHARED.otherTag, name: 'cold' }); put('custom_fields', { id: SHARED.field, object: 'contact', key: 'budget', name: 'Budget' }); put('custom_values', { id: SHARED.value, name: 'Offer', key: 'offer', value: 'Ten percent' })
     put('knowledge', { id: SHARED.knowledge, title: 'Prices', body: 'From 100 a month' })

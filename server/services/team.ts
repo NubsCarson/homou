@@ -28,6 +28,7 @@ import { deleteFile } from './files.ts'
 import { assertEverywhere, assertNobodys, claiming, emailTaken, endLinks, hasPassword, knownBy, saveLogin, standingOf, standings, tell, tellEmail, throwOut, vouches, type Known } from './logins.ts'
 import { alone, can, firstPerson, isAdmin, isIn, lite, memberOf, newContacts, noRight, savePerson, startTeam, team, type Person } from './members.ts'
 import { cannotRing } from './phone-numbers.ts'
+import { groupsInUse } from './projects.ts'
 import { registrationView } from './registration.ts'
 import { fingerprint, linkWorks, newLink } from './sign-in.ts'
 
@@ -59,7 +60,7 @@ export function viewOf(p: Person): MemberView {
 /** Who is asking and what the screens need to know about that. `as`: whom they look at it as. */
 export function meView(who: Person, door: 'home' | 'team', as: Person | null): MeNow {
   const shown = as ?? who, nobodyElse = alone()
-  return { ...viewOf(shown), alone: nobodyElse, team: nobodyElse ? [] : team().sort((a, b) => Number(b.id === shown.id) - Number(a.id === shown.id)).map(lite), door, online: teamAddress() !== null, lookingAs: as && { id: as.id, name: as.name }, hasPassword: hasPassword(who.id) }
+  return { ...viewOf(shown), alone: nobodyElse, team: nobodyElse ? [] : team().sort((a, b) => Number(b.id === shown.id) - Number(a.id === shown.id)).map(lite), door, online: teamAddress() !== null, lookingAs: as && { id: as.id, name: as.name }, hasPassword: hasPassword(who.id), groups: groupsInUse() }
 }
 
 /** Written the way everything else is, and nobody twice. */
@@ -271,7 +272,7 @@ function mailTo(to: string, subject: string, lines: string[]) {
   const box = mainEmailAccount(), provider = emailProvider({ sample: false }, box), html = lines.map(l => `<p>${l.startsWith('http') ? `<a href="${safe(l)}">${safe(l)}</a>` : safe(l)}</p>`).join('')
   return provider.send({
     id: crypto.randomUUID(), conversationId: '', contactId: '', channel: 'email', direction: 'out', status: 'sending', subject, body: lines.join('\n\n'), html, fromAddress: null, toAddress: to, cc: null, bcc: null, provider: provider.name, providerId: null,
-    threadId: '', rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: box === 'main' ? null : box, workflowId: null, stepId: null, memberId: null, mentionIds: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
+    threadId: '', rfcMessageId: null, error: null, source: 'me', runId: null, mailboxId: box === 'main' ? null : box, workflowId: null, stepId: null, memberId: null, mentionIds: null, tokenId: null, offer: false, simulated: false, scheduledAt: null, createdAt: Date.now(), call: null, files: [],
   })
 }
 /**

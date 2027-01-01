@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { and, desc, eq, lte, or, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { decodeCsv } from '../../shared/csv.ts'
 import * as input from '../../shared/inputs.ts'
 import { FIRST_ID } from '../../shared/team.ts'
 import type { ActivityView } from '../../shared/types.ts'
@@ -29,6 +30,7 @@ import * as cal from '../services/calendars.ts'
 import * as companies from '../services/companies.ts'
 import * as bulk from '../services/contact-bulk.ts'
 import * as people from '../services/contacts.ts'
+import * as csv from '../services/csv.ts'
 import { editMany, wouldStart } from '../services/edit-many.ts'
 import * as conv from '../services/conversations.ts'
 import * as fields from '../services/fields.ts'
@@ -81,7 +83,7 @@ crm.get('/speaker', c => { const { contactId = null, channel, picked, threadId }
 // Only the first page says who else is in the list. For tens of thousands of people that is most of the answer.
 crm.post('/contacts/query', async c => { const q = paged(await body(c, input.contactQuery.extend({ cold: z.enum(['only', 'last']).optional() }))), { ids, ...rest } = people.listContacts(q); return c.json(q.offset ? rest : { ...rest, ids }) })
 /** For picking someone. Cold leads only show up once a name is typed, after everyone else. */
-crm.get('/contacts', c => { const s = q(c, 'search', 'companyId'), { ids: _, ...rest } = people.listContacts({ ...s, ...(s.search?.trim() ? { cold: 'last' as const } : {}), limit: num(c, 'limit') ?? 50 }); return c.json(rest) })
+crm.get('/contacts', c => { const s = q(c, 'search', 'companyId', 'projectId', 'segmentId'), { ids: _, ...rest } = people.listContacts({ ...s, ...(s.search?.trim() ? { cold: 'last' as const } : {}), limit: num(c, 'limit') ?? 50 }); return c.json(rest) })
 crm.get('/contacts/cold', c => c.json({ count: people.countCold() }))
 crm.post('/contacts/type', async c => { const b = await body(c, ids.extend({ from: input.contactInput.shape.type.unwrap(), to: input.contactInput.shape.type.unwrap() })); return c.json({ changed: (await inParts(b.ids, 500, part => bulk.changeType(part, b.from, b.to))).flat() }) })
 crm.post('/contacts', async c => c.json(people.createContact(await body(c, input.contactInput))))
@@ -98,6 +100,20 @@ crm.post('/contacts/pick', async c => {
   return c.json(b.consent ? bulk.withConsent(people) : may ? people : people.map((p, i) => (i < PAGE ? p : { id: p.id })))
 })
 crm.post('/contacts/import', async c => c.json(await bulk.importMany(await body(c, z.object({ rows: z.array(input.importRow).min(1).max(50_000, 'That file has more than 50,000 people. Split it into smaller ones and import them one after the other.'), tags: z.array(z.string()), updateExisting: z.boolean(), source: z.string().max(100), to: input.giveInput }).partial({ tags: true, updateExisting: true, source: true, to: true })))))
+crm.post('/contacts/import-csv', async c => {
+  const isJsonBody = /^application\/json/i.test(c.req.header('content-type') ?? '')
+  if (isJsonBody) {
+    const b = await body(c, z.object({ csv: z.string().min(1), tags: z.array(z.string()).optional(), updateExisting: z.boolean().optional(), source: z.string().max(100).optional() }))
+    return c.json(await csv.importContactsCsv(b.csv, { tags: b.tags, updateExisting: b.updateExisting, source: b.source }))
+  }
+  const tagsList = c.req.query('tags')?.split(',').map(t => t.trim()).filter(Boolean)
+  return c.json(await csv.importContactsCsv(decodeCsv(await c.req.arrayBuffer()), { tags: tagsList, updateExisting: c.req.query('updateExisting') === 'true', source: c.req.query('source') }))
+})
+crm.get('/contacts/export.csv', async c => {
+  c.header('Content-Type', 'text/csv; charset=utf-8')
+  c.header('Content-Disposition', 'attachment; filename="contacts.csv"')
+  return c.body(await csv.exportContactsCsv({ search: c.req.query('search'), companyId: c.req.query('companyId'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId'), who: c.req.query('who') }))
+})
 const many = ids.extend({ channel: z.enum(['sms', 'email']), subject: z.string().max(500).optional(), body: z.string().max(20_000), html: z.string().max(500_000).optional(), fromNumbers: z.array(z.string().max(20)).max(100).optional(), offer: z.boolean().optional() })
 crm.post('/contacts/message/check', async c => c.json(bulk.checkMany(await body(c, many))))
 crm.post('/contacts/message', async c => c.json(await bulk.messageMany(await body(c, many.extend({ id: z.uuid().optional() })))))
@@ -119,9 +135,22 @@ crm.post('/contacts/:id/merge', async c => { const b = await body(c, z.object({ 
 crm.get('/contacts/:id/conversation', c => c.json(conv.getConversation(conv.ensureConversation(c.req.param('id')).id)))
 
 // Companies
-crm.post('/companies/query', async c => { const q = paged(await body(c, input.contactQuery.pick({ search: true, sort: true, dir: true, limit: true, offset: true }).extend({ cold: z.boolean().optional(), who: input.whose.optional() }))), { ids, ...rest } = companies.queryCompanies(q); return c.json(q.offset ? rest : { ...rest, ids }) })
-crm.get('/companies', c => c.json(companies.listCompanies({ ...q(c, 'search'), limit: num(c, 'limit') })))
-crm.get('/companies/existing', c => c.json(companies.findExistingCompanies(q(c, 'name', 'website'))))
+crm.post('/companies/query', async c => { const q = paged(await body(c, input.contactQuery.pick({ search: true, sort: true, dir: true, limit: true, offset: true, projectId: true, segmentId: true }).extend({ cold: z.boolean().optional(), who: input.whose.optional() }))), { ids, ...rest } = companies.queryCompanies(q); return c.json(q.offset ? rest : { ...rest, ids }) })
+crm.post('/companies/import-csv', async c => {
+  const isJsonBody = /^application\/json/i.test(c.req.header('content-type') ?? '')
+  if (isJsonBody) {
+    const b = await body(c, z.object({ csv: z.string().min(1), updateExisting: z.boolean().optional() }))
+    return c.json(await csv.importCompaniesCsv(b.csv, { updateExisting: b.updateExisting }))
+  }
+  return c.json(await csv.importCompaniesCsv(decodeCsv(await c.req.arrayBuffer()), { updateExisting: c.req.query('updateExisting') === 'true' }))
+})
+crm.get('/companies/export.csv', async c => {
+  c.header('Content-Type', 'text/csv; charset=utf-8')
+  c.header('Content-Disposition', 'attachment; filename="companies.csv"')
+  return c.body(await csv.exportCompaniesCsv({ search: c.req.query('search'), projectId: c.req.query('projectId'), segmentId: c.req.query('segmentId') }))
+})
+crm.get('/companies', c => c.json(companies.listCompanies({ ...q(c, 'search', 'projectId', 'segmentId'), limit: num(c, 'limit') })))
+crm.get('/companies/existing', c => c.json(companies.findExistingCompanies(q(c, 'name', 'website', 'domain'))))
 crm.post('/companies', async c => c.json(companies.createCompany(await body(c, input.companyInput))))
 crm.post('/companies/many', async c => c.json(await editMany('companies', await body(c, input.manyCompanies))))
 crm.post('/companies/many/check', async c => c.json(wouldStart('companies', await body(c, input.manyCompanies))))
@@ -146,7 +175,7 @@ crm.patch('/values/:id', async c => c.json(fields.updateValue(c.req.param('id'),
 crm.delete('/values/:id', c => c.json(fields.deleteValue(c.req.param('id'))))
 
 // Pipelines and opportunities
-crm.get('/pipelines', c => c.json(opps.listPipelines()))
+crm.get('/pipelines', c => c.json(opps.listPipelines(q(c, 'projectId'))))
 crm.post('/pipelines', async c => c.json(opps.createPipeline(await body(c, input.pipelineInput.required({ name: true })))))
 crm.patch('/pipelines/:id', async c => c.json(opps.savePipeline(c.req.param('id'), await body(c, input.pipelineInput))))
 crm.delete('/pipelines/:id', c => {
@@ -155,9 +184,9 @@ crm.delete('/pipelines/:id', c => {
   return c.json({ usedBy: asSeen(() => fields.usersOf(...ids)) })
 })
 crm.get('/stages/:id/uses', c => c.json({ usedBy: fields.usersOf(c.req.param('id')) }))
-crm.post('/opportunities/query', async c => c.json(opps.listOpportunities(await body(c, z.object({ pipelineId: z.string(), contactId: z.string(), companyId: z.string(), status: z.enum(['open', 'won', 'lost', 'abandoned']), search: z.string(), filters: input.conditionGroup, who: input.whose }).partial()))))
-crm.get('/opportunities', c => c.json(opps.listOpportunities(q(c, 'pipelineId', 'contactId', 'companyId', 'status', 'search', 'who'))))
-crm.post('/opportunities/counts', async c => c.json(opps.countOpportunities(await body(c, z.object({ status: z.enum(['open', 'won', 'lost', 'abandoned']), filters: input.conditionGroup, who: input.whose }).partial()))))
+crm.post('/opportunities/query', async c => c.json(opps.listOpportunities(await body(c, input.opportunityQuery))))
+crm.get('/opportunities', c => c.json(opps.listOpportunities({ ...q(c, 'pipelineId', 'contactId', 'companyId', 'projectId', 'segmentId', 'status', 'search', 'who'), limit: num(c, 'limit'), offset: num(c, 'offset') })))
+crm.post('/opportunities/counts', async c => c.json(opps.countOpportunities(await body(c, z.object({ status: z.enum(['open', 'won', 'lost', 'abandoned']), filters: input.conditionGroup, who: input.whose, projectId: z.string().min(1).max(64), segmentId: z.string().min(1).max(64) }).partial()))))
 crm.get('/opportunities/lost-reasons', c => c.json(opps.lostReasons()))
 crm.post('/opportunities', async c => c.json(opps.createOpportunity(await body(c, input.opportunityInput.extend({ contactName: z.string().max(500).optional(), companyName: z.string().max(500).optional() })))))
 crm.post('/opportunities/many', async c => c.json(await editMany('opportunities', await body(c, input.manyOpportunities))))
@@ -300,6 +329,7 @@ crm.get('/account', c => {
 })
 crm.patch('/account', async c => {
   const { logo, ...patch } = await body(c, input.accountInput), was = getAccount(), owner = visitorOf(c).person.role === 'owner'
+  if (visitorOf(c).apiToken && patch.ownerEmail !== undefined && patch.ownerEmail !== was.ownerEmail) throw new AppError('No API token can do this. Do it yourself in Homou.', { status: 403, code: 'no_right' })
   // With a team these are the first person's own, who signs in with that email. Registering for texts fills them in when they are empty.
   if (!alone() && (['ownerName', 'ownerEmail', 'ownerPhone', 'emailSignature'] as const).some(k => patch[k] !== undefined && patch[k] !== was[k] && (was[k] || !owner))) throw new AppError(`${nameOf(null) || 'The first person'} changes this under My profile`, { status: 403, code: 'no_right' })
   // Both can be put into messages to customers.

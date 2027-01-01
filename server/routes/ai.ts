@@ -5,8 +5,9 @@ import { z } from 'zod'
 import type { AiRunView } from '../../shared/ai.ts'
 import { EFFORTS } from '../../shared/models.ts'
 import type { AiRun, WorkflowGraph } from '../../shared/types.ts'
+import { approvalStageInput } from '../../shared/inputs.ts'
 import { agentInput, agentReport, agentView, catchUp, deleteAgent, draftAgent, getAgent, listAgents, listRuns, markHandled, saveAgent, startAgent, templates } from '../ai/agents.ts'
-import { approvalView, approve, deny, editApproval, listApprovals, pendingCount } from '../ai/approvals.ts'
+import { approvalView, approve, deny, editApproval, listApprovals, pendingCount, stageApproval } from '../ai/approvals.ts'
 import { afterAnswer, deleteThread, getThread, listThreads, restoreThread, startChat, updateThread } from '../ai/chat.ts'
 import { aiStatus, connect, disconnect, saveAiSettings } from '../ai/client.ts'
 import { modelChoice } from '../ai/companies.ts'
@@ -72,6 +73,7 @@ aiRoutes.post('/runs/:id/stop', c => { stopRun(c.req.param('id')); return c.json
 // ---- Waiting for a yes ----
 
 aiRoutes.get('/approvals', c => c.json(listApprovals(c.req.query('status'))))
+aiRoutes.post('/approvals', async c => c.json(stageApproval(await body(c, approvalStageInput)), 201))
 aiRoutes.get('/approvals/count', c => c.json({ count: pendingCount() }))
 aiRoutes.get('/approvals/:id', c => c.json(approvalView(c.req.param('id'))))
 aiRoutes.patch('/approvals/:id', async c => c.json(editApproval(c.req.param('id'), (await body(c, z.object({ args: z.record(z.string(), z.unknown()) }))).args)))

@@ -120,6 +120,13 @@
       "when": 1798615577348,
       "tag": "0016_email_providers",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798760730057,
+      "tag": "0017_agentic_projects_segments_locks",
+      "breakpoints": true
     }
   ]
 }

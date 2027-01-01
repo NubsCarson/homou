@@ -134,7 +134,9 @@ describe.skipIf(!here)('the CRM as one object at Cloudflare', () => {
   }, 180_000)
 
   it('makes backups and goes back to one, and automations wait until the owner says so', async () => {
+    await crm.sql("insert into api_tokens (id, name, user_id, token_hash, prefix, created_at) values ('leaked', 'Leaked', 'owner', 'x', 'hm_live_x', 1)")
     const { name } = (await me('POST', '/backups')).json, was = await count()
+    await crm.sql("update api_tokens set revoked_at = 2 where id = 'leaked'")
     expect((await me('GET', '/backups')).json.map((b: { name: string }) => b.name)).toContain(name)
     await crm.sql("delete from messages where id in (select id from messages limit 100)")
     await me('POST', '/contacts', { firstName: 'Later', email: 'later@client.test' })
@@ -145,6 +147,7 @@ describe.skipIf(!here)('the CRM as one object at Cloudflare', () => {
     expect(await count()).toMatchObject({ contacts: was.contacts, activities: was.activities, tasks: was.tasks })
     // Who works here is what it was a moment ago, and nothing of an old copy is handed over any more.
     expect(await crm.sql("select name, status, leaving from members where name in ('Kim', 'Sam') order by name")).toEqual([{ name: 'Kim', status: 'left', leaving: null }, { name: 'Sam', status: 'active', leaving: null }])
+    expect(await crm.sql('select id, revoked_at from api_tokens')).toEqual([{ id: 'leaked', revoked_at: 2 }])
     // Still signed in, because who gets in is not a part of it.
     expect((await me('GET', '/hold')).json.waiting).toBeTruthy()
     // The one of the day, this one, and how it was before going back.

@@ -2,6 +2,7 @@ import { Building2 } from 'lucide-react'
 import type { CompanyView } from '@shared/types'
 import { DetailField, DetailList, FieldFolders, useCustomRows } from '@/features/contacts/detail-fields'
 import { NameInput } from '@/features/contacts/name-input'
+import { GroupRows } from '@/features/projects/groups'
 import { AssignedRow } from '@/features/records/assign'
 import { money, phoneText, plural } from '@/lib/format'
 import { useAccount } from '@/lib/queries'
@@ -29,6 +30,7 @@ export function CompanyDetails({ company: c, draft, onEnter }: { company: Compan
         <AssignedRow things={{ what: 'companies', ids: [c.id], name: c.name }} value={c.assignedId} draft={draft && (assignedId => draft({ assignedId }))} name={`company:${c.id}`} />
         <DetailField id="company-phone" label="Phone" placeholder="Add phone" kind="phone" value={draft ? c.phone : phoneText(c.phone)} onSave={v => save({ phone: v })} />
         <DetailField {...text('website', 'Website', 'url')} placeholder="Add website" />
+        <GroupRows id="company" projectId={c.projectId} segmentId={c.segmentId} onChange={patch => save(patch)} />
         <DetailList key={custom.length} open={!!draft} rows={[text('email', 'Email', 'email'), text('industry', 'Industry'), text('description', 'About', 'longtext'), ...custom.filter(r => !r.folder), text('address1', 'Address'), text('city', 'City'), text('state', 'State'), text('postalCode', 'Postal code'), text('country', 'Country')]} />
         <FieldFolders object="company" rows={custom} open={!!draft} />
       </div>

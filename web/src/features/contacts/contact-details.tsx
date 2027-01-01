@@ -10,6 +10,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { CompanyPicker } from '@/features/opportunities/inputs'
+import { GroupRows } from '@/features/projects/groups'
+import { ContactLockRow } from './contact-lock'
 import { AssignedRow, useFollowersRow, useMay } from '@/features/records/assign'
 import { useSheet } from '@/features/records/sheets'
 import { phoneText } from '@/lib/format'
@@ -125,6 +127,7 @@ export function ContactDetails({ contact: c, draft }: Props) {
         {!draft && <TextConsent contactId={c.id} known={c.custom.text_consent} name={c.firstName || c.name} phone={c.sample ? null : c.phone} />}
         <Addresses contact={c} kind="email" save={save} draft={!!draft} />
         <DetailRow label="Company" action={c.companyId && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => open('company', c.companyId!)}>Open</Button>}><CompanyPicker value={c.companyId} name={c.companyName} onChange={(companyId, companyName) => save({ companyId, companyName })} later={!!draft} /></DetailRow>
+        <GroupRows id="detail" projectId={c.projectId} segmentId={c.segmentId} onChange={patch => save(patch)} />
         <Pick label="Type" value={c.type} choices={TYPES} onChange={type => save({ type })} />
         {/* Remounts when the custom fields arrive, so the filled ones show. */}
         <DetailList key={custom.length} open={!!draft} rows={[
@@ -139,6 +142,7 @@ export function ContactDetails({ contact: c, draft }: Props) {
           {BLOCKS.map(([k, label]) => { const on = !!(c.dnd.all || c.dnd[k]); return <label key={k} className={cn('flex items-center gap-1.5 text-[13px] capitalize', on && 'text-destructive')}><Switch size="sm" checked={on} onCheckedChange={v => block(k, v)} className="data-[state=checked]:bg-destructive" />{{ sms: 'Text', email: 'Email', call: 'Call' }[k]}<span className="sr-only">: no {label}</span></label> })}
         </div>
         <Pick label="AI replies" value={c.aiMode} choices={AI} onChange={aiMode => save({ aiMode })} />
+        {!draft && <ContactLockRow contactId={c.id} />}
       </div>
     </div>
   )

@@ -22,7 +22,7 @@ import { ensureConversation, listConversations, listMessages, updateConversation
 import { receiveMessage, retryMessage, sendMessage } from '../server/services/messages.ts'
 import { listPipelines, createOpportunity, listOpportunities } from '../server/services/opportunities.ts'
 import { search } from '../server/services/search.ts'
-import { decodeCsv, guessTargets, importTargets, isDayFirst, readCsv, toCsv, toRow } from '../web/src/features/contacts/csv.ts'
+import { decodeCsv, guessTargets, importTargets, isDayFirst, readCsv, toCsv, toRow } from '../shared/csv.ts'
 import { addTag, listTags, mergeTag, resolveTag, tagMany, updateTag } from '../server/services/tags.ts'
 import { createNote, deleteNote } from '../server/services/tasks.ts'
 import { tick, workflowsSettled } from '../server/workflows/engine.ts'
@@ -494,9 +494,9 @@ describe('live updates', () => {
     expect(await news(() => { deleteContacts([kim.id]) })).toEqual(expect.arrayContaining([...named, 'messages', 'agents']))
     stop()
   })
-  it('refreshes what the warning before deleting a tag counts', async () => {
+  it('refreshes what the warning before deleting a tag, a project or a segment counts', async () => {
     const seen: string[] = [], settle = () => new Promise(r => setTimeout(r, 80)), stop = onChanged(topics => { seen.push(...topics) })
-    const news = async (change: () => void) => { await settle(); seen.length = 0; change(); await settle(); return seen.includes('tags') }
+    const news = async (change: () => void) => { await settle(); seen.length = 0; change(); await settle(); return ['tags', 'projects', 'segments'].every(t => seen.includes(t)) }
     let list = '', workflow = ''
     expect(await news(() => { list = saveSmartList({ name: 'Live list' }).id })).toBe(true)
     expect(await news(() => deleteSmartList(list))).toBe(true)
