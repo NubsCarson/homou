@@ -1,11 +1,13 @@
 import { and, desc, eq, gt, inArray, lt, ne, sql } from 'drizzle-orm'
 import type { FileRow } from '../../shared/types.ts'
 import { db, emailSends, messages, withDeleted } from '../db/index.ts'
+import { currentActor, runAs } from '../lib/bus.ts'
 import { inMailbox, mailboxRow, TRACK_HEADER } from '../providers/email-compose.ts'
 import { MAIN, toPerson } from '../providers/google-auth.ts'
-import { BOUNCE_REASONS, BOUNCE_SUBJECT, DAEMON, decodeText, findPerson, FROM_US, idsIn, isFile, isMine, isOurDomain, MAX_ATTACHMENT, MAX_INLINE_IMAGE } from '../providers/google-mail.ts'
+import { BOUNCE_REASONS, BOUNCE_SUBJECT, DAEMON, decodeText, findPerson, FROM_US, idsIn, isFile, isMine, isOurDomain, MAX_ATTACHMENT, MAX_INLINE_IMAGE, writerOf } from '../providers/google-mail.ts'
 import { inbox } from '../providers/google.ts'
 import { decodeWords, header, isAutomatic, isBulk, isMachine, notAPerson, people, personName, pieces, warmupCodes, withoutQuote, type Mail } from '../providers/mail-kind.ts'
+import { mailboxState } from '../providers/mailbox-keys.ts'
 import type { MimePart } from '../providers/mime.ts'
 import { notify } from './activity.ts'
 import { findContact } from './contacts.ts'
@@ -15,7 +17,7 @@ import { mailRules } from './mailboxes.ts'
 import { BOUNCED, failMessage, hasBounced, htmlToText, receiveMessage, tellAlso, toWriter } from './messages.ts'
 import { saidPerson, staysOut } from './strangers.ts'
 
-const DAY = 86_400_000
+const DAY = 86_400_000, WHOLE_SECOND = 1_000
 
 export type Inbound = { id: string; at: number; payload: MimePart; rough?: boolean }
 export type Taken = 'stored' | 'partly' | 'duplicate' | 'bounced' | 'unsubscribed' | 'ignored'
@@ -59,8 +61,8 @@ function handleBounce(mailboxId: string, ref: string, { at, payload }: Inbound):
   const parts = everyPart(payload), read = (types: RegExp) => parts.filter(p => types.test(p.mimeType)).map(textOf).join('\n')
   const text = `${header(payload, 'Subject') ?? ''}\n${read(/^(text\/(plain|html)|message\/(global-)?delivery-status)$/)}`, copied = read(/^(text\/rfc822-headers|message\/(global|rfc822)(-headers)?)$/)
   if (!/^Action:\s*failed/im.test(text) && (/^Action:\s*(delayed|delivered|relayed)/im.test(text) || /\(Delay\)|not yet been delivered/i.test(text))) return true
-  const failed = [...new Set([...told.map(p => p.address), ...[...text.matchAll(/^(?:Final|Original)-Recipient:\s*[\w-]+;\s*<?([^\s<>;@]+@[^\s<>;@]+)>?\s*$/gim)].map(m => m[1].toLowerCase())])]
-  const refs = [...new Set([...parts.flatMap(p => idsUnder(p, 'In-Reply-To', 'References', 'Message-ID', TRACK_HEADER)), ...[...copied.matchAll(/^(?:Message-ID|X-CRM-ID):\s*(<[^<>\s]+>)/gim)].map(m => m[1])])].slice(0, 100)
+  const failed = [...new Set([...told.map(p => p.address), ...[...text.matchAll(/^(?:Final|Original)-Recipient:\s*[\w-]+;\s*<?([^\s<>;@]+@[^\s<>;@]+)>?\s*$/gim), ...text.matchAll(/^<([^\s<>@]+@[^\s<>@]+)>:\s*$/gm)].map(m => m[1].toLowerCase())])]
+  const refs = [...new Set([...parts.flatMap(p => idsUnder(p, 'In-Reply-To', 'References', 'Message-ID', TRACK_HEADER)), ...[...`${text}\n${copied}`.matchAll(/^(?:Message-ID|X-CRM-ID):\s*(<[^<>\s]+>)/gim)].map(m => m[1])])].slice(0, 100)
   const original = withDeleted(() => (refs.length ? db.select().from(messages).where(and(FROM_US, inArray(messages.rfcMessageId, refs))).orderBy(desc(messages.createdAt)).limit(1).get() : undefined)
     ?? (failed.length ? db.select().from(messages).where(and(FROM_US, inArray(messages.status, ['sent', 'delivered']), lt(messages.createdAt, at + 60_000), gt(messages.createdAt, at - 7 * DAY), inMailbox(mailboxId), inArray(messages.toAddress, failed))).orderBy(desc(messages.createdAt)).limit(1).get() : undefined))
   if (!original) return true
@@ -69,7 +71,7 @@ function handleBounce(mailboxId: string, ref: string, { at, payload }: Inbound):
   else bounce(original, { at, reason, hard, ref: `bounce:${ref}` })
   return true
 }
-function tellBounced(original: typeof messages.$inferSelect, reason: string, whom?: string) {
+export function tellBounced(original: typeof messages.$inferSelect, reason: string, whom?: string) {
   const to = findContact(original.contactId)
   if (original.source !== 'campaign' && to) notify(`Your email to ${whom ?? to.name} bounced`, { body: reason, link: `/conversations/${original.conversationId}`, ...toWriter(original) })
 }
@@ -89,7 +91,7 @@ export function takeInEmail(mailboxId: string, provider: Provider, mail: Inbound
   }
 }
 function take(mailboxId: string, provider: Provider, mail: Inbound): Taken {
-  const box = mailboxRow(mailboxId), { payload } = mail, providerId = `${mailboxId}/${mail.id}`, [from] = ['From', 'Reply-To', 'Sender', 'Return-Path'].flatMap(name => senders(payload, name))
+  const box = mailboxRow(mailboxId), { payload } = mail, providerId = `${mailboxId}/${mail.id}`, from = writerOf(payload) ?? ['From', 'Reply-To', 'Sender', 'Return-Path'].flatMap(name => senders(payload, name))[0]
   if (!box) return 'ignored'
   if (withDeleted(() => db.select({ id: messages.id }).from(messages).where(and(eq(messages.provider, provider), eq(messages.providerId, providerId))).get())) return 'duplicate'
   if (handleUnsubscribe(`${provider}:${providerId}`, mail)) return 'unsubscribed'
@@ -114,6 +116,7 @@ function take(mailboxId: string, provider: Provider, mail: Inbound): Taken {
 
   const { everyone, skipWords } = mailRules(mailboxId), contact = findPerson(from.address) ?? findContact(original?.contactId)
   const gone = contact ? null : withDeleted(() => findPerson(from.address) ?? findContact(original?.contactId))
+  const { answeredAt = 0 } = mailboxState(mailboxId), older = !original && !gone && mail.at + WHOLE_SECOND <= answeredAt && (!contact || contact.createdAt >= answeredAt)
   if (!contact && !gone && !everyone) return 'ignored'
   const subject = header(payload, 'Subject') ?? '', { text, files, ...content } = readContent(payload, mail.rough)
   if ((!original || (gone && staysOut(from.address))) && !saidPerson(from.address)) {
@@ -127,11 +130,11 @@ function take(mailboxId: string, provider: Provider, mail: Inbound): Taken {
   let stored: ReturnType<typeof receiveMessage> = null
   try {
     for (const f of files) saved.push(saveFile(f))
-    stored = receiveMessage({
+    stored = runAs(older ? { actor: 'sync', depth: 99 } : currentActor(), () => receiveMessage({
       channel: 'email', provider, providerId, threadId: original?.threadId ?? refs.at(-1) ?? rfcMessageId ?? providerId, rfcMessageId, createdAt: at, contactId: contact?.id ?? gone?.id, mailboxId,
       from: from.address, name: personName(from.name, from.address), to: to[0]?.address ?? box.email, subject: subject || '(no subject)', cc: [...to.slice(1), ...people(payload, 'Cc')].map(p => p.address).join(', ') || undefined,
-      history: automatic, automatic, bulk: automatic || isBulk(payload, isOurDomain) || isMachine(from.address), answers: refs, files: saved, ...content,
-    })
+      history: older || automatic, automatic, bulk: automatic || isBulk(payload, isOurDomain) || isMachine(from.address), answers: refs, files: saved, ...content,
+    }))
   } finally { if (!stored) for (const f of saved) deleteFile(f.id) }
   return stored ? (mail.rough ? 'partly' : 'stored') : 'duplicate'
 }
