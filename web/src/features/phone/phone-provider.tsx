@@ -261,7 +261,7 @@ export function PhoneProvider({ children }: { children: ReactNode }) {
     if (busy()) { setCollapsed(false); toast('You are already on a call'); return }
     if (dialing.current) return
     dialing.current = true
-    const choose = !target.list && !target.provider && !target.from && hasBluebox
+    const choose = !target.list && !target.provider && !target.from && await queryClient.ensureQueryData(BLUEBOX).then(b => b.on && b.here, () => false)
     const context = target.taskId || target.opportunityId || target.appointmentId || target.goal || target.place
       ? { taskId: target.taskId, opportunityId: target.opportunityId, appointmentId: target.appointmentId, goal: target.goal, place: target.place }
       : undefined

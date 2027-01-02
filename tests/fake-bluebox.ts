@@ -16,7 +16,7 @@ export async function startFakeBluebox(port = 0) {
   process.env.BLUEBOX_DATA_DIR = dataDir
   let count = 0
   const fake = {
-    url: '', dataDir, service: 'bluebox', broken: false, refuseApprove: null as string | null, losesAnswer: false,
+    url: '', dataDir, service: 'bluebox', broken: false, refuseApprove: null as string | null, losesAnswer: false, thinks: 0,
     policy: { asksFirst: false, neverAgain: [] as string[], addressBook: [] as string[] } as Record<string, unknown>,
     voices: [{ voiceId: 'af_heart', name: 'Heart', active: true }, { voiceId: 'am_puck', name: 'Puck', active: true }, { voiceId: 'old', name: 'Retired', active: false }],
     calls: [] as FakeCall[], transcripts: {} as Record<string, FakeTurn[]>,
@@ -50,7 +50,7 @@ export async function startFakeBluebox(port = 0) {
       const call = fake.calls.find(c => c.callId === payload.callId), no = (error: string, message: string): [number, unknown] => [409, { ok: false, error, message }]
       if (call?.status !== 'CallPrepared') return no('action_rejected', `Call ${String(payload.callId)} cannot transition to live.`)
       if (call.mode === 'Carrier') return no('not_available', 'Nobody would talk in this call.')
-      if (fake.calls.some(c => c.status === 'CallLive')) return no('audio_lease_busy', "Another call is using this Mac's phone line. End it first.")
+      if (call.mode === 'MacContinuity' && fake.calls.some(c => c.mode === 'MacContinuity' && c.status === 'CallLive')) return no('audio_lease_busy', "Another call is using this Mac's phone line. End it first.")
       if (fake.refuseApprove) return no('NO_KEY', fake.refuseApprove)
       call.status = 'CallLive'
       if (call.mode === 'Rehearsal') fake.person.turn(call.callId, 'TurnSystem', 'Rehearsal started. Nobody is being called.')
@@ -79,7 +79,7 @@ export async function startFakeBluebox(port = 0) {
       const { action, payload } = JSON.parse(Buffer.concat(chunks).toString()) as { action: string; payload: Record<string, unknown> }
       const said = act(action, payload ?? {})
       if (fake.losesAnswer && action === 'approveAndDial') return void req.socket.destroy()
-      answer(...said)
+      setTimeout(() => answer(...said), action === 'approveAndDial' ? fake.thinks : 0)
     })
   })
   await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve))

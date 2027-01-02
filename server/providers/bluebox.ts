@@ -7,7 +7,7 @@ import { AppError, needs } from '../lib/errors.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 
 type Policy = { asksFirst: boolean; neverAgain: string[] }
-type Row = { callId: string; destination: string; status: string; turnCount: number }
+type Row = { callId: string; destination: string; mode: string; status: string; turnCount: number }
 export type Turn = { speaker: string; text: string; timestamp: string }
 export type Snapshot = { policy: Policy; voice: { voices: { voiceId: string; name: string; active: boolean }[] }; call: { calls: Row[] }; metadata: { transcripts: Record<string, Turn[]>; preparedCalls: Record<string, { command: string }> } }
 
@@ -16,7 +16,7 @@ const ON_THIS_COMPUTER = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/
 const OFF = 'Bluebox is not running on this computer. Start it, then try again.'
 const LOCKED = 'The CRM cannot read the key of Bluebox. Get the newest Bluebox and start it on this computer, as the same user as the CRM.'
 const OLD = 'This Bluebox is too old for the CRM. Get the newest one and start it on this computer, then try again.'
-const HANGING_UP = 15_000
+const HANGING_UP = 15_000, ASKING = 240_000
 const consoleKey = () => fs.readFile(path.join(process.env.BLUEBOX_DATA_DIR || path.join(os.homedir(), '.bluebox'), 'console-key'), 'utf8').then(key => key.trim(), () => '')
 const locked = () => new AppError(LOCKED, { status: 502, code: 'bluebox_locked' })
 
@@ -46,7 +46,7 @@ export async function lookIn(url = blueboxSettings().url) {
   if (!found.policy?.neverAgain) throw new AppError(OLD, { status: 502, code: 'bluebox_old' })
   return found
 }
-export const tellBluebox = (action: 'prepareCall' | 'approveAndDial' | 'killCall', payload: object) => ask<Snapshot>(blueboxSettings().url, '/api/console/action', { action, payload }, action === 'killCall' || action === 'approveAndDial' ? HANGING_UP : undefined)
+export const tellBluebox = (action: 'prepareCall' | 'approveAndDial' | 'killCall', payload: object) => ask<Snapshot>(blueboxSettings().url, '/api/console/action', { action, payload }, { prepareCall: undefined, approveAndDial: ASKING, killCall: HANGING_UP }[action])
 
 let known: Pick<BlueboxStatus, 'running' | 'problem'> = { running: true, problem: null }
 export const blueboxNow = () => ({ ...blueboxSettings(), ...known })

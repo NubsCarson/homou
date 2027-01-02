@@ -24,9 +24,8 @@ import { receiveMessage } from '../server/services/messages.ts'
 import { createNote } from '../server/services/tasks.ts'
 import { deleteContacts } from '../server/services/trash.ts'
 import { checkWorkflow } from '../server/workflows/check.ts'
-import { tick, workflowsSettled } from '../server/workflows/engine.ts'
+import { recoverRuns, tick, workflowsSettled } from '../server/workflows/engine.ts'
 import { writableFields } from '../server/workflows/fields.ts'
-import { cannotRepeat } from '../server/workflows/steps.ts'
 import { createWorkflow, publish } from '../server/workflows/store.ts'
 import { fakeD1 } from './cloud-fake.ts'
 import { enroll } from './enroll.ts'
@@ -283,7 +282,10 @@ describe('automation AI call action', () => {
     expect(last(run.id)).toMatchObject({ status: 'done', detail: expect.stringMatching(/^Asked Bluebox to call Hannah/) })
     for (let i = 0; i < 3; i++) await afterwards(6 * 60_000)
     expect(dialed()).toEqual([hannah.phone])
-    expect(cannotRepeat(step)).toBe(true)
+    db.update(workflowRuns).set({ status: 'active', finishedAt: null, stepId: step.id, vars: { started: { stepId: step.id, at: Date.now(), id: 'x' } } }).where(eq(workflowRuns.id, run.id)).run()
+    recoverRuns(); await afterwards(61_000)
+    expect(db.select().from(workflowRuns).where(eq(workflowRuns.id, run.id)).get()).toMatchObject({ status: 'failed', reason: expect.stringMatching(/may have been called/) })
+    expect(dialed()).toEqual([hannah.phone])
   })
 
   it('waits until it is day where they are', async () => {
@@ -333,7 +335,7 @@ describe('automation AI call action', () => {
     const waitingRun = enroll(wf.id, { contactId: agreed.id })!
     await workflowsSettled()
     expect(db.select().from(workflowRuns).where(eq(workflowRuns.id, waitingRun.id)).get()!.status).toBe('waiting')
-    expect(db.select().from(workflowLogs).where(eq(workflowLogs.runId, waitingRun.id)).all()).toMatchObject([{ status: 'waiting', detail: expect.stringContaining('Waiting for Bluebox to be running') }])
+    expect(db.select().from(workflowLogs).where(eq(workflowLogs.runId, waitingRun.id)).all()).toMatchObject([{ status: 'waiting', detail: expect.stringMatching(/^Waiting for Bluebox until .*not running on this computer/) }])
     bluebox = await startFakeBluebox()
   })
 

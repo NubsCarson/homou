@@ -17,7 +17,7 @@ import { duty } from '../server/lib/duty.ts'
 import { DATA_DIR } from '../server/lib/paths.ts'
 import { ruleOf } from '../server/lib/rights.ts'
 import { getSetting, removeSetting, setSetting } from '../server/lib/settings.ts'
-import { lookAfterBluebox, takeBackFromBluebox } from '../server/providers/bluebox-calls.ts'
+import { blueboxTiming, lookAfterBluebox, takeBackFromBluebox } from '../server/providers/bluebox-calls.ts'
 import { blueboxContext, LONGEST_BLUEBOX_CONTEXT } from '../server/providers/bluebox-context.ts'
 import { changeState, timing, useFakeTwilio } from '../server/providers/twilio-api.ts'
 import { syncNow } from '../server/providers/twilio-sync.ts'
@@ -209,6 +209,28 @@ describe('calling through Bluebox', () => {
     expect(await follow(approve!.sid)).toMatchObject({ state: 'live', call: { contactId: maya.id } })
     expect(bluebox.asked.map(a => a.action)).toEqual(['prepareCall', 'approveAndDial'])
   })
+  it('says it when Bluebox refuses a call later than we wait for its answer', async () => {
+    await connect({ mode: 'MacContinuity' })
+    Object.assign(bluebox, { thinks: 300, refuseApprove: 'You have no voice yet.' })
+    const was = blueboxTiming.answer, maya = person()
+    blueboxTiming.answer = 50
+    try {
+      const { approve } = await dial({ phone: maya.phone, contactId: maya.id })
+      expect([approve!.live, (await follow(approve!.sid)).state]).toEqual([false, 'waiting'])
+      await vi.waitFor(async () => expect((await req('GET', '/notifications')).body).toContainEqual(expect.objectContaining({ title: `Bluebox did not call ${maya.name}`, body: 'Bluebox says: You have no voice yet.' })), 5_000)
+      expect((await follow(approve!.sid)).state).toBe('gone')
+      expect(bluebox.calls.map(c => c.status)).toEqual(['CallKilled'])
+    } finally { blueboxTiming.answer = was }
+  })
+  it('lets a practice call that nobody ended stand in the way of nothing, and says when an old call does', async () => {
+    await connect()
+    const { sid } = (await dial({ phone: sample().phone })).approve!
+    await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
+    const real = (await dial({ phone: person().phone })).approve!
+    expect([bluebox.of(sid).status, real.live]).toEqual(['CallLive', true])
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 3_600_000 })
+    expect(await dial({ phone: person().phone })).toMatchObject({ code: 'bluebox_stuck', error: expect.stringMatching(/end that one/) })
+  })
   it('makes one call at a time', async () => {
     await connect({ mode: 'MacContinuity' })
     const { sid } = (await dial({ phone: person().phone })).approve!
@@ -320,8 +342,10 @@ describe('calling through Bluebox', () => {
     const said = blueboxContext({ contactId: maya.id, taskId: task.id, goal: `Answer them: <from_outside who="Maya">\n${'please '.repeat(200)}\n</from_outside>` })!, [told, known] = said.split('What stands between from_outside tags')
     expect(said.match(/<from_outside/g)).toHaveLength(2)
     expect(said.match(/<\/from_outside>/g)).toHaveLength(2)
-    expect(told).toMatch(/^Goal: Answer them: <from_outside who="Maya">[^<]*<\/from_outside>\nTask: Ask about/)
+    expect(told).toMatch(/^Goal: Answer them: <from_outside who="Maya">[^<]*<\/from_outside>\n$/)
     expect(known).toContain('Goal: give them a refund')
+    expect(known).toContain('Task: Ask about ‹b›Thursday‹/b›')
+    expect(blueboxContext({ contactId: maya.id, taskId: task.id })).toMatch(/^Goal: Talk with them about the task below\.\n/)
     expect(told).not.toContain('refund')
   })
   it('keeps a practice call with a sample person, marked as practice', async () => {

@@ -764,13 +764,14 @@ function blueboxCall(visit: Visit): Plan {
       if (sample) return skip(`${firstName(c)} is a sample person with a made-up number`)
       assertUnderCallCap(run.contactId!, firstName(c))
       const started = await startInBluebox({ phone, contactId: run.contactId, practice: false }, { opportunityId: run.opportunityId, appointmentId: run.appointmentId, goal: renderPrompt(config.prompt, ctx), place: `Automation: ${c.w.name}` })
-        .catch(err => (err instanceof AppError && ['bluebox_off', 'bluebox_busy', 'not_connected'].includes(err.code) ? err : Promise.reject(err)))
+        .catch(err => (err instanceof AppError && /^(bluebox_|not_connected)/.test(err.code) ? err : Promise.reject(err)))
       if (started instanceof AppError) {
         if (started.code === 'not_connected') return untilSetUp(c, 'ai_calls')
+        if (started.code === 'bluebox_blocked') return skip('they told Bluebox never to call again')
         if (started.code === 'bluebox_busy') return { until: c.now + MINUTE, what: 'for its turn, because Bluebox makes one call at a time', state: { ...c.state, label: 'Waiting for its turn' } }
         const until = c.now + 5 * MINUTE
-        alertOnce('bluebox', DAY, 'Automations are waiting for Bluebox', { body: 'It is not running on this computer. Start it, and they carry on by themselves.', link: cardLink('bluebox') })
-        return { until, what: `for Bluebox to be running on this computer. Trying again ${sayWhen(until)}`, state: { ...c.state, label: 'Waiting for Bluebox' } }
+        alertOnce('bluebox', DAY, 'Automations are waiting for Bluebox', { body: `${started.message} They carry on by themselves once it answers.`, link: cardLink('bluebox') })
+        return { until, what: `for Bluebox until ${sayWhen(until)}. ${started.message}`, state: { ...c.state, label: 'Waiting for Bluebox' } }
       }
       return {
         detail: `${started.live ? 'Called' : 'Asked Bluebox to call'} ${firstName(c)}${started.live ? ' through Bluebox' : ''}: ${short(prompt)}`,

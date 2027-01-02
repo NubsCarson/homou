@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm'
 import type { CallContext } from '../../shared/calls.ts'
 import type { ContactView, CustomField, MessageView } from '../../shared/types.ts'
 import { db, tasks } from '../db/index.ts'
-import { fence, inline } from '../lib/ai-hooks.ts'
+import { fence } from '../lib/ai-hooks.ts'
 import { inCurrency } from '../lib/merge.ts'
 import { sayResult } from '../services/call-results.ts'
 import { findAppointment } from '../services/calendars.ts'
@@ -35,12 +35,15 @@ const formatField = (field: CustomField, value: unknown): string => {
 
 type Task = typeof tasks.$inferSelect
 function whatToDo(about: CallContext, task: Task | null | undefined): string {
-  const goal = about.goal?.trim() && clip(about.goal, 600), cut = goal && goal.lastIndexOf('<from_outside') > goal.lastIndexOf(CLOSE)
-  const desc = task?.description?.trim() ? ` - ${inline(stripMarkdown(task.description), 400)}` : ''
-  return [goal && `Goal: ${goal}${cut ? CLOSE : ''}`, task && `Task: ${inline(task.title, 180)}${desc}`].filter(Boolean).join('\n')
+  const goal = about.goal?.trim() ? clip(about.goal, 600) : task ? 'Talk with them about the task below.' : '', cut = goal.lastIndexOf('<from_outside') > goal.lastIndexOf(CLOSE)
+  return goal && `Goal: ${goal}${cut ? CLOSE : ''}`
 }
 function aboutSection(about: CallContext, task: Task | null | undefined): string {
   const parts: string[] = [], opp = findOpportunity(about.opportunityId ?? task?.opportunityId)
+  if (task) {
+    const desc = task.description?.trim() ? ` - ${clip(stripMarkdown(task.description), 400)}` : ''
+    parts.push(`Task: ${clip(task.title, 180)}${desc}`)
+  }
   if (opp) {
     const details = [opp.stageName, opp.valueCents ? inCurrency(opp.valueCents / 100) : '', opp.status !== 'open' ? opp.status : ''].filter(Boolean).join(', ')
     parts.push(`Opportunity: ${clip(opp.name, 140)}${details ? ` (${details})` : ''}`)
@@ -143,7 +146,7 @@ export function blueboxContext(about: CallContext & { contactId?: string | null 
   const task = about.taskId ? db.select().from(tasks).where(eq(tasks.id, about.taskId)).get() : null
   const told = whatToDo(about, task), room = LONGEST_BLUEBOX_CONTEXT - told.length - RULE.length - fence('the CRM', '').length - 2
   const known = packSections([
-    { text: aboutSection(about, task), floor: 300 },
+    { text: aboutSection(about, task), floor: 520 },
     { text: contact ? leadAndFieldsSection(contact) : '', floor: 440 },
     { text: contact ? notesSection(contact.id) : '', floor: 400 },
     { text: contact ? conversationsSection(contact.id) : '', floor: 620 },

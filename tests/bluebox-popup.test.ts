@@ -10,19 +10,19 @@ import { queryClient } from '../web/src/lib/queries'
 vi.mock('../web/src/features/phone/use-line', () => ({ useLine: () => ({ online: true, open: { current: null } }), checkMicrophone: async () => {}, explain: () => '' }))
 vi.mock('../web/src/features/phone/ringtone', () => ({ useRingtone: () => ({ start() {}, stop() {} }) }))
 
-let root: Root, bluebox: any, twilioConnected = false, dialed: any[] = [], checked: any[] = [], refuse: string | null = null
+let root: Root, bluebox: any, twilioConnected = false, dialed: any[] = [], checked: any[] = [], refuse: string | null = null, slow = 0
 beforeAll(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } })
 })
 beforeEach(() => {
   twilioConnected = false
   bluebox = { on: true, here: true, running: true, mode: 'MacContinuity', url: 'http://127.0.0.1:4290', voice: null, problem: null, voices: [] }
-  dialed = []; checked = []; refuse = null
+  dialed = []; checked = []; refuse = null; slow = 0
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const path = url.replace('/api', ''), body = init?.body ? JSON.parse(String(init.body)) : undefined
     if (path === '/me') return Response.json({ id: 'owner', role: 'owner', alone: true, team: [], rights: { calls: true } })
     if (path === '/connections') return Response.json({ phone: { connected: twilioConnected, bluebox: !!bluebox?.on && bluebox.mode !== 'Rehearsal' }, google: {} })
-    if (path === '/phone/bluebox') return Response.json(bluebox)
+    if (path === '/phone/bluebox') { await new Promise(r => setTimeout(r, slow)); return Response.json(bluebox) }
     if (path === '/phone/dial') {
       if (body.check) { checked.push(body); return refuse ? Response.json({ error: refuse, code: 'dnd' }, { status: 409 }) : Response.json({ phone: body.phone, contactId: body.contactId, name: 'Maya Chen', connected: true, practice: bluebox.mode === 'Rehearsal', provider: 'bluebox', from: null }) }
       dialed.push(body)
@@ -58,6 +58,14 @@ it('shows a one-click Call through Bluebox button in the Call pop-up and starts 
   expect(dialed[0]).toMatchObject({ phone: '+14155550120', contactId: 'maya', provider: 'bluebox', context: { taskId: 't_1', opportunityId: 'o_1', place: 'Task' } })
   expect(document.querySelector('code')).toBeNull()
   expect(document.body.textContent).toContain('The call goes on in Bluebox. Hang up there.')
+})
+
+it('asks how to call also when Call is clicked before it is known that Bluebox is there', async () => {
+  slow = 200
+  await mount({ phone: '+14155550120', contactId: 'maya', name: 'Maya Chen' })
+  await click('Call lead')
+  await wait(300)
+  expect([dialed, checked.length, !!button('Call through Bluebox')]).toEqual([[], 1, true])
 })
 
 it('offers no way to call somebody who asked not to be called', async () => {
