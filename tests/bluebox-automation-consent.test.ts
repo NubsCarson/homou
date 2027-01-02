@@ -22,6 +22,7 @@ import { createField } from '../server/services/fields.ts'
 import { draftDoc, listAnswers, makeForm, takeForm } from '../server/services/forms.ts'
 import { receiveMessage } from '../server/services/messages.ts'
 import { createNote } from '../server/services/tasks.ts'
+import { startWidget } from '../server/services/widget.ts'
 import { deleteContacts } from '../server/services/trash.ts'
 import { checkWorkflow } from '../server/workflows/check.ts'
 import { recoverRuns, tick, workflowsSettled } from '../server/workflows/engine.ts'
@@ -46,6 +47,7 @@ const atNoon = () => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12
 
 beforeAll(() => {
   seed()
+  startWidget()
   setAccount({ businessName: 'Acme LLC', ownerEmail: 'owner@acme.test', timezone: 'UTC' })
 })
 beforeEach(async () => {

@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BlueboxCall, BlueboxStatus, Dialed } from '../shared/calls.ts'
+import type { BlueboxCall, BlueboxStatus, CallRow, Dialed } from '../shared/calls.ts'
 import type { ConnectionCard, ConnectionTest } from '../shared/connections.ts'
 import { app } from '../server/app.ts'
 import { calls, contacts, customFields, db, messages, notes, opportunities, sqlite, tasks } from '../server/db/index.ts'
@@ -261,11 +261,11 @@ describe('calling through Bluebox', () => {
   it('only calls people on a list who agreed to AI calls, unless it is practice', async () => {
     atNoon()
     await connect()
-    const yes = person(), no = person(), [a, b] = [yes, no].map(c => createTask({ title: 'Call', type: 'call', contactId: c.id, dueAt: null }).id), out = () => [a, b].map(id => listCalls().find(r => r.taskId === id)!.out)
+    const yes = person(), no = person(), [a, b] = [yes, no].map(c => createTask({ title: 'Call', type: 'call', contactId: c.id, dueAt: null }).id), out = async () => { const { body } = await req<CallRow[]>('GET', '/phone/list'); return [a, b].map(id => body.find(r => r.taskId === id)!.out) }
     noteAiCallConsent(yes.id, { how: 'you', phone: yes.phone!, agreed: true, note: 'On the phone' })
-    expect(out()).toEqual([undefined, undefined])
+    expect(await out()).toEqual([undefined, undefined])
     await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
-    expect(out()).toEqual([undefined, 'Never agreed to AI calls'])
+    expect(await out()).toEqual([undefined, 'Never agreed to AI calls'])
     expect(await dial({ phone: no.phone, contactId: no.id, taskId: b })).toMatchObject({ code: 'left_out' })
     expect(await dial({ phone: yes.phone, contactId: yes.id, taskId: a })).toMatchObject({ approve: { live: true } })
   })
