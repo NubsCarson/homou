@@ -23,7 +23,7 @@ import { AppError, needs, notConnected } from '../lib/errors.ts'
 import { WORKSPACE } from '../lib/paths.ts'
 import { formatPhone, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setQuietly } from '../lib/settings.ts'
-import { blueboxNow, blueboxOn, blueboxStatus, consoleOf } from '../providers/bluebox.ts'
+import { blueboxNow, blueboxOn, blueboxStatus } from '../providers/bluebox.ts'
 import { checkCloud, cloudStatus, publicPage } from '../providers/cloud.ts'
 import { askPage, cloudflare, CloudflareError, PageError, visitPage } from '../providers/cloud-setup.ts'
 import { githubStatus, listRepos, readOneFile, whoAmI } from '../providers/github.ts'
@@ -334,11 +334,7 @@ function bluebox(): Check[] {
   if (!blueboxOn()) throw needs('bluebox')
   return [
     { title: 'Bluebox on this computer', run: async () => { const { running, problem, url } = await blueboxStatus(); if (!running) throw new Stuck(problem!); return `It answers at ${url.replace('http://', '')}` } },
-    { title: 'Real calls', run: async () => {
-      const { problem, mode, ...s } = blueboxNow()
-      if (problem) throw new Stuck(problem, { label: 'Open Bluebox', url: consoleOf(s) })
-      return mode === 'Rehearsal' ? { state: 'note', text: 'It is set to practice here, so nobody is really called.' } : 'Bluebox lets calls through'
-    } },
+    { title: 'How it calls', run: async () => (blueboxNow().mode === 'Rehearsal' ? { state: 'note', text: 'It is set to practice here, so nobody is really called.' } : 'It calls through your iPhone') },
   ]
 }
 
@@ -553,8 +549,8 @@ const NOW: Record<ConnectionKey, () => Now> = {
   },
   bluebox: () => {
     if (!blueboxOn()) return OFF
-    const { problem, mode, running, ...s } = blueboxNow()
-    return { state: 'on', detail: mode === 'Rehearsal' ? 'Practice calls, nobody is really called' : `Calls from this computer, ${mode === 'MacContinuity' ? 'through your iPhone' : 'through your own phone company'}`, problem: problem ? { text: problem, quiet: true, ...(running && { fix: { label: 'Open Bluebox', url: consoleOf(s) } }) } : null }
+    const { problem, mode } = blueboxNow()
+    return { state: 'on', detail: mode === 'Rehearsal' ? 'Practice calls, nobody is really called' : 'Calls from this computer, through your iPhone', problem: problem ? { text: problem, quiet: true } : null }
   },
   vercel: () => {
     const { card, memory } = hostOf('vercel')
@@ -592,7 +588,7 @@ const TRIES = (key: ConnectionKey) => ({
   resend: 'Signs in and sends you one email. Costs nothing.',
   smtp: 'Signs in and sends you one email. Costs nothing.',
   phone: 'Looks at your numbers, at what answers your calls and at your balance. Costs nothing and rings nobody.',
-  bluebox: 'Asks Bluebox whether it runs and lets calls through. Costs nothing and rings nobody.',
+  bluebox: 'Asks Bluebox whether it runs. Costs nothing and rings nobody.',
   cloud: 'Opens your page, tracks a test open, books a time and cancels it. Costs nothing.',
   vercel: 'Looks whether Vercel still accepts the saved token. Costs nothing.',
   github: 'Reads one file. It can never change anything.',

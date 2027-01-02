@@ -192,7 +192,6 @@ export function startWidget() {
   })
   onEvent(e => {
     if (!e.contactId) return
-    if (e.type === 'message.received' && e.data.channel === 'sms') refreshConsent(e.contactId)
-    if (e.type === 'contact.updated' && e.data.fields?.includes('contact.phone')) { refreshConsent(e.contactId); refreshAiCallConsent(e.contactId) }
+    if ((e.type === 'message.received' && e.data.channel === 'sms') || (e.type === 'contact.updated' && e.data.fields?.includes('contact.phone'))) { refreshConsent(e.contactId); refreshAiCallConsent(e.contactId) }
   })
 }

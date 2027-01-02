@@ -144,16 +144,19 @@ Read on 2026-12-27 in [their documentation](https://resend.com/docs). Nobody has
 - T-Mobile takes only so many texts a day from one registered business. What is over that fails with 30023, and the count starts again at midnight Pacific time. How many it is depends on the registration.
 
 ## Bluebox
-Read in its source on 2026-12-30.
-- It answers on this computer only, at `http://127.0.0.1:4290`. `GET /health` says whether it is Bluebox, `GET /api/console/snapshot` has everything, and `POST /api/console/action` takes what its own page does, with the key from `~/.bluebox/console-key` in the header `X-Bluebox-Console`. Bluebox writes that file when it first starts, and only the same user of the computer can read it. The CRM reads it for each request and keeps it nowhere. It sends `saveNumber`, `prepareCall` (with up to 2,000 characters of lead context in `objective`), `approveAndDial`, and `killCall` for cleanup if starting fails or a waiting call is taken back.
+Read in its source on 2027-01-02, version 0.1.1. Nobody has made a real call from here yet: [its hosted service](https://blueboxphone.com) gave out no keys on that day.
+- It answers on this computer only, at `http://127.0.0.1:4290`. `GET /health` says whether it is Bluebox, `GET /api/console/snapshot` has everything, and `POST /api/console/action` takes what its own page does, with the key from `~/.bluebox/console-key` in the header `X-Bluebox-Console`. Bluebox writes that file when it first starts, and only the same user of the computer can read it. The CRM reads it for each request and keeps it nowhere. It sends `prepareCall` (with up to 2,000 characters of lead context in `objective`), `approveAndDial`, and `killCall` when starting was refused or a waiting call is taken back.
+- The app is on this computer, but the voice, the ears and the brain are hosted by Bluebox, so `objective` goes there.
 - `prepareCall` answers with everything there is and not with the id of the new call. It is the last one to that number that is still `CallPrepared`.
-- A real call needs a Mac, a posture other than `LocalSafe` and no kill switch. `inTheWay` says which one is missing. If a number is not on Bluebox's allowlist yet, the CRM sends `saveNumber` before `prepareCall` and `approveAndDial`.
-- Clicking "Call through Bluebox" in the Call pop-up or running an `ai_call` step in an automation starts the call directly through `approveAndDial` while this computer is on, with no terminal line to copy. A call through a phone company gets an id of its own when it goes live: the first one to that number that was not there when the CRM prepared the call. The others keep the id.
-- What was said in a real call is only there while it goes on, and one through a phone company is gone from the list once it is over. So the CRM looks every 3 seconds while a call is open and keeps what it heard. The last words before the end can be missing.
+- `approveAndDial` answers once it rings, and that can take longer than we wait. Only an answer with a 4xx says that nobody was called. Anything else is followed like a call that waits, and never sent again.
+- One call at a time. A second one gets 409 `audio_lease_busy`.
+- It starts calls through an iPhone (`MacContinuity`) and practice (`Rehearsal`). One through a phone company (`Carrier`) is always refused there, so it is not on offer here.
+- Since 0.1.0 `policy` has `asksFirst` and `neverAgain`. Before, it had `posture`, `killSwitch` and `allowlist`. A Bluebox without `neverAgain` is too old.
+- It refuses some tasks by their words, advertising among them, and the same number more than five times a day.
+- What was said in a real call is only there while it goes on. So the CRM looks every 3 seconds while a call is open and keeps what it heard. The last words before the end can be missing.
 - It does not say when a call began or ended. The first and the last thing that was said do, and otherwise when the CRM saw it.
 - It records nothing.
-- There is no word on whether somebody picked up. Its voice speaks as soon as somebody does. So a call counts as answered only when the CRM has something they said. When only we spoke, it counts as no answer.
-- A real call that went on while the CRM was closed counts as no answer too, because its words are gone. It is missing here when it was stopped at the Mac or went through a phone company: `CallKilled` and `CallEnded` look the same for one that nobody started.
+- A call counts as answered only when the CRM has something they said. When only we spoke, it counts as no answer. A real call that went on while the CRM was closed counts as no answer too, because its words are gone.
 
 ## Supabase
 - The token is made on [their page](https://supabase.com/dashboard/account/tokens), and what each request needs is in [their list](https://supabase.com/docs/guides/platform/personal-access-tokens#permission-scopes). The names on the screen are the ones from there. Seeing the projects is "Projects (account-wide)", which is not "Project settings". Reading the Data API settings takes "Data API JWT secret" next to "Data API config". A token is made for projects that exist, so the project comes first. The list the CRM shows is `TOKEN_RIGHTS` in `shared/sync.ts`.

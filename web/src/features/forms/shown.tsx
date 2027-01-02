@@ -44,11 +44,10 @@ function wholeEnd(html: string) {
 }
 export function usePermission(content: FormContent) {
   const { data } = useWidget(), { data: account } = useAccount(), { data: bluebox } = useQuery(BLUEBOX)
-  const consent = fieldsIn(content).find(f => f.type === 'consent'), own = !!consent, blueboxOn = !!bluebox?.on
-  const known = !!data?.legalName && !!(account?.ownerEmail || account?.ownerPhone), asks = data?.onBooking === 'asks' || ((own || blueboxOn) && known)
-  const wantAi = consent?.aiCalls ?? blueboxOn
-  const texts = data && asks ? (wantAi ? { ...data.texts, aiCalls: aiCallConsentText({ legal: data.legalName, extra: data.settings.extra }) } : data.texts) : null
-  return { state: data && (asks ? 'asks' as const : !known ? 'no_business' as const : 'no_phone' as const), texts, links: data?.links, own, aiCalls: wantAi, name: !!data?.legalName }
+  const consent = fieldsIn(content).find(f => f.type === 'consent'), own = !!consent, aiCalls = !!consent?.aiCalls
+  const known = !!data?.legalName && !!(account?.ownerEmail || account?.ownerPhone), asks = data?.onBooking === 'asks' || (own && known)
+  const texts = data && asks ? (aiCalls ? { ...data.texts, aiCalls: aiCallConsentText({ legal: data.legalName, extra: data.settings.extra }) } : data.texts) : null
+  return { state: data && (asks ? 'asks' as const : !known ? 'no_business' as const : 'no_phone' as const), texts, links: data?.links, own, aiCalls, mayAskAi: aiCalls || !!bluebox?.on, name: !!data?.legalName }
 }
 export function usePieces(form: FormView, content: FormContent) {
   const { texts, links } = usePermission(content), privacy = links?.privacy ?? '#', terms = links?.terms ?? '#'

@@ -17,7 +17,6 @@ import { AppError, needs, notFound } from '../lib/errors.ts'
 import { checked } from '../lib/http.ts'
 import { normalizeEmail, normalizePhone } from '../lib/phone.ts'
 import { getAccount, getSetting, setSetting } from '../lib/settings.ts'
-import { blueboxOn } from '../providers/bluebox.ts'
 import { onPulled, onPush, sources } from '../providers/cloud-hooks.ts'
 import { askPage, PageError, type Keys, type Place } from '../providers/cloud-setup.ts'
 import { cloudReady, cloudUrl, queuePush, signKey } from '../providers/cloud.ts'
@@ -147,9 +146,9 @@ export function bringBackForm(formId: string): FormView {
 export type Links = { privacy: string; terms: string }
 const legalName = () => widgetSettings().legalName || getAccount().businessName
 function textsFor(content: FormContent) {
-  const consent = fieldsIn(content).find(f => f.type === 'consent'), wantAi = consent?.aiCalls ?? blueboxOn()
+  const consent = fieldsIn(content).find(f => f.type === 'consent'), wantAi = !!consent?.aiCalls
   const { topics, offers, extra } = widgetSettings(), { ownerEmail, ownerPhone } = getAccount(), legal = legalName()
-  const base = bookingConsent()?.texts ?? (legal && (ownerEmail || ownerPhone) && (consent || blueboxOn()) ? consentTexts({ legal, topics, offers, extra }) : null)
+  const base = bookingConsent()?.texts ?? (legal && (ownerEmail || ownerPhone) && consent ? consentTexts({ legal, topics, offers, extra }) : null)
   return base ? (wantAi ? { ...base, aiCalls: aiCallConsentText({ legal, extra }) } : base) : null
 }
 export function sealFor(texts: NonNullable<FormDoc['texts']>, { privacy, terms }: Links) {
@@ -342,7 +341,7 @@ export async function formStats(formId: string, range = DEFAULT_RANGE): Promise<
 
 export { TEMPLATES }
 export function startForms() {
-  const all = () => { for (const { id } of db.select({ id: forms.id }).from(forms).all()) watch(id) }, about = () => JSON.stringify([bookingConsent(), widgetSettings(), getAccount(), blueboxOn()])
+  const all = () => { for (const { id } of db.select({ id: forms.id }).from(forms).all()) watch(id) }, about = () => JSON.stringify([bookingConsent(), widgetSettings(), getAccount()])
   let last = about()
   all()
   onTopics(topics => {

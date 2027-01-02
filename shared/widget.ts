@@ -145,7 +145,7 @@ export const CONFIRMS = 'agreed-', isConfirmation = (messageId: string) => messa
 export type Consent = { state: 'yes' | 'no' | 'stopped'; phone: string; info: boolean; marketing: boolean; at: number; how: ConsentRecord['how']; page?: string; note?: string; records: ConsentRecord[] }
 export type AiCallConsentRecord = {
   at: number
-  how: 'website' | 'join' | 'booking' | 'form' | 'you'
+  how: 'website' | 'join' | 'booking' | 'form' | 'you' | 'text'
   phone: string
   agreed: boolean
   page?: string
@@ -154,7 +154,7 @@ export type AiCallConsentRecord = {
   browser?: string
   note?: string
 }
-export type AiCallConsent = { state: 'yes' | 'no'; phone: string; at: number; how: AiCallConsentRecord['how']; page?: string; note?: string; records: AiCallConsentRecord[] }
+export type AiCallConsent = { state: 'yes' | 'no' | 'stopped'; phone: string; at: number; how: AiCallConsentRecord['how']; page?: string; note?: string; records: AiCallConsentRecord[] }
 
 // ---- In settings ----
 

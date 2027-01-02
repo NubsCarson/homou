@@ -12,6 +12,7 @@ import { openings, zonesOf } from '../lib/their-time.ts'
 import { callProvider } from '../providers/call-provider.ts'
 import { US_AND_CANADA } from '../providers/twilio-function.ts'
 import { adder } from './assign.ts'
+import { aiCallHeldBack } from './consent.ts'
 import { dayEnd, hasTime } from './call-results.ts'
 import { pickContacts } from './contact-bulk.ts'
 import { silentNumbers } from './contacts.ts'
@@ -58,14 +59,14 @@ type Who = { contact: ContactView; phone: string | null; out?: string; opensAt: 
 /** Whether each of these can be called now, by the same rules for a list, a window that asks first, and the call itself. `once`: in their order, and of two people with one number only the first one. */
 function standing(people: ContactView[], now = Date.now(), once = false): Who[] {
   // Who said no and what rang today counts also when it was somebody the caller does not see.
-  const provider = callProvider(), wrong = asCrm(() => wrongNumbers()), silent = asCrm(() => silentNumbers('call')), opens = openings(now), later = (at: number) => (at > now ? at : 0), numbers = new Set<string>()
+  const provider = callProvider(), byAi = provider?.name === 'bluebox', wrong = asCrm(() => wrongNumbers()), silent = asCrm(() => silentNumbers('call')), opens = openings(now), later = (at: number) => (at > now ? at : 0), numbers = new Set<string>()
   // Also when it was somebody who was deleted since: that phone rang today.
   const today = new Map(asCrm(() => withDeleted(() => db.select().from(calls).where(and(eq(calls.direction, 'out'), gte(calls.startedAt, startOfDay(now).getTime()))).all())).map(c => [c.toNumber, c.contactId]))
   return people.map(contact => {
     const all = [contact.phone, ...contact.additionalPhones].filter(p => p != null), phone = all.find(p => !wrong.has(`${contact.id} ${p}`)) ?? null, zones = zonesOf(contact.timezone, phone)
     const twin = phone && numbers.has(phone), called = phone ? today.get(phone) : undefined, practice = practiceCall(contact, provider)
     const out = contact.dnd.all || contact.dnd.call ? 'Asked not to be called' : !all.length ? 'Without a phone number' : !phone ? 'With a wrong number' : contact.sample && !practice ? 'Made up, from the sample data' : provider && !provider.reaches(phone) ? 'With a number outside the US and Canada, which your line cannot call'
-      : phone && silent.has(phone) ? 'With the number of somebody who asked not to be called' : once && twin ? TWIN : called && called !== contact.id ? 'With a number that was called today already' : undefined
+      : phone && silent.has(phone) ? 'With the number of somebody who asked not to be called' : once && twin ? TWIN : called && called !== contact.id ? 'With a number that was called today already' : byAi && !practice && (contact.custom.ai_call_consent !== 'yes' || aiCallHeldBack(contact.id, phone)) ? 'Never agreed to AI calls' : undefined
     if (phone && !out) numbers.add(phone)
     // With two clocks, the one that is in the way.
     return { contact, phone, out, opensAt: later(opens(zones)), zone: zones.find(z => opens([z]) > now) ?? zones[0], agreed: ['all', 'info', 'marketing'].includes(String(contact.custom.text_consent)), practice }

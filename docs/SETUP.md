@@ -333,24 +333,29 @@ Calls ring in the browser while the CRM is open. When nobody answers, or it is c
 
 ## Bluebox
 
-[Bluebox](https://blueboxphone.com) is a free, open source app on your own computer. **Its AI voice makes the call, not you:** it says that it is an AI and then talks with them. It calls through your iPhone, or through a phone company of your own. Real calls need a Mac. It is optional. If you have Twilio, your calls go on through it until you choose real calls here. Texts, calls to you and calls you talk in yourself still need Twilio.
+[Bluebox](https://blueboxphone.com) is an app on your own computer. **Its AI voice makes the call, not you:** it says for whom it calls, and that it is an AI when they ask. It calls through your iPhone. It is optional. If you have Twilio, your calls go on through it until you choose real calls here. Texts, calls to you and calls you talk in yourself still need Twilio.
+
+**What you need:** an iPhone, a Mac with an Apple chip and macOS 14.4 or newer, and a key from Bluebox. The first call is free, then they plan to ask $9.99 a month. On January 2, 2027 they were not giving out keys yet. Without one you can connect it, but nobody is called.
+
+**What goes to Bluebox:** its voice runs on their servers, not on this computer. For each call they get what your CRM knows about that person, up to 2,000 characters: name, company, fields, notes, the deal, task or appointment, and your latest messages.
 
 1. Get Bluebox and start it on this computer.
 2. Go to **Settings > Connections > Bluebox**. It stands under **1 more**, next to Twilio. Click **Connect**.
-3. It begins with practice, where nobody is really called. For real calls choose **Your iPhone** or **Your phone company** under **How it calls**.
+3. It begins with practice, where nobody is really called. For real calls choose **Your iPhone** under **How it calls**.
 
-**Every real call waits for your yes.** Click a number and the CRM gets the call ready in Bluebox. From your list of calls, the voice also hears what the task is, and from anywhere else only the number. A practice call starts there, under **Open Bluebox**. For a real call the CRM shows a line to copy into a terminal. Your Mac then asks for your fingerprint or password, and the CRM cannot do that for you. Bluebox also has to know the number and allow real calls. While something is in the way, the call window says what, and shows no line.
+**One click calls.** Click **Call** on a contact and then **Call through Bluebox**. If you switched on in Bluebox that it asks before each call, your Mac asks once more.
 
-Bluebox can be set to call saved numbers without asking (`LiveAutonomous`). As long as it is, the CRM gets no real calls ready and shows no line for one that waits. A line you copied before that still starts its call, without a fingerprint. Choose `Supervised` in Bluebox, and it asks before every call.
+**In an automation** the step **AI call** does the same while this computer is on. It only calls people who agreed to AI calls, one after another, in your hours for messages and from 8 in the morning to 9 in the evening where they are. Whoever is left out has the reason next to them.
+
+**Who agreed** stands on each contact under **AI calls**. Write it down there when somebody told you, and take it back there with **They want no more AI calls**. A text with STOP takes it back too. To ask for it on a form, open the form, click the phone number and switch on **Ask about AI calls**. Your list of calls also leaves out whoever did not agree, as long as Bluebox makes its calls.
 
 - **Afterwards** the call is in the dialer and in the conversation, with what was said when Bluebox heard it. It counts as answered only when the CRM heard them say something. Calls that never began are not kept.
 - **Keep the CRM open during a real call.** It only hears what is said while the call goes on. When it was closed, the call stands here as not answered or is missing, so write down yourself how it went.
 - **Practice** with a sample person is kept too, marked as practice, so you can try out everything that comes after a call. Practice with somebody real leaves nothing here, and starts no automation.
-- **What it says** comes from a language model on this computer or from an AI app you connected to Bluebox. Without one it does not call, and says so.
-- **Nothing is recorded.** Bluebox writes down what was said, and keeps no sound.
+- **Nobody is called twice by mistake.** When Bluebox takes long to answer, the CRM waits and looks there what became of the call. It does not start it again.
 - **Does it say it is locked?** Run `~/.local/bin/bluebox console` once in a terminal, or `pnpm bluebox console` in its folder if you run it from the source. It opens Bluebox in your browser, and from then on the links here work too.
-- **Does the CRM say it cannot read the key?** Get the newest Bluebox. If yours keeps its data in a folder of your own, start the CRM with `BLUEBOX_DATA_DIR` set to that folder.
-- **Twilio as well?** While Bluebox is set to practice, every call goes through Twilio as before, and **Use Bluebox** in the dialer practices. Once you choose a real way under **How it calls**, every call you make at this computer goes through Bluebox, also from your list of calls. Then **Use your number** in the dialer calls through Twilio. A list that is going stops when you change this, until you click **Go on by itself**.
+- **Does the CRM say it cannot read the key, or that Bluebox is too old?** Get the newest Bluebox. If yours keeps its data in a folder of your own, start the CRM with `BLUEBOX_DATA_DIR` set to that folder.
+- **Twilio as well?** While Bluebox is set to practice, every call goes through Twilio as before, and **Use Bluebox** in the dialer practices. Once you choose your iPhone under **How it calls**, your list of calls goes through Bluebox, and everywhere else you pick one of the two with each call. A list that is going stops when you change this, until you click **Go on by itself**.
 - **Only here:** it works at the computer it runs on, not for teammates who sign in from their own and not while your CRM runs online. Its settings stay on this computer, also when you move your CRM or connect Supabase.
 
 ## Who gets texts
@@ -462,7 +467,7 @@ Every card under **Settings > Connections** has a **Test it** button. It does wh
 | Google | Sends yourself an email and adds an event, then removes both | Free |
 | Other mailboxes, Resend | Signs in and sends you one email | Free |
 | Twilio | Your numbers, what answers your calls, your balance and your registration. Nothing rings | Free |
-| Bluebox | Whether it runs and lets calls through. Nothing rings | Free |
+| Bluebox | Whether it runs. Nothing rings | Free |
 | Cloudflare | Opens your page, tracks an open, books a time and cancels it | Free |
 | GitHub | Reads one file | Free |
 | Perplexity | One quick search for AI search, two short questions for AI chat | Far less than a cent |

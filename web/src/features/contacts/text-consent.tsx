@@ -9,7 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { dateTime, dayLabel, phoneText } from '@/lib/format'
-import { BLUEBOX, useConnections } from '@/lib/queries'
+import { BLUEBOX, queryClient, useConnections } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 import { DetailRow } from './detail-fields'
 
@@ -81,7 +81,7 @@ function Write({ contactId, onDone }: { contactId: string; onDone: () => void })
 
 function sayAiCall(c: Pick<AiCallConsentData, 'state' | 'at' | 'how' | 'page'>) {
   const day = dayLabel(c.at).replace(/^(Today|Yesterday)$/, d => d.toLowerCase()), on = /^(today|yesterday)$/.test(day) ? day : `on ${day}`
-  if (c.state === 'no') return `Did not agree to AI calls ${on}`
+  if (c.state !== 'yes') return `${c.state === 'no' ? 'Did not agree to' : 'Wants no more'} AI calls ${on}`
   return `Agreed to AI calls ${on}${c.how === 'you' ? ', noted by you' : c.how === 'booking' ? ' when booking' : c.how === 'form' ? ` in a form on ${host(c.page)}` : ` on ${host(c.page)}`}`
 }
 const useAiCallConsent = (contactId: string, enabled: boolean) => useQuery({ queryKey: ['activities', 'ai-call-consent', contactId], queryFn: () => api.get<AiCallConsentData | null>(`/widget/ai-call-consent/${contactId}`), enabled })
@@ -105,13 +105,15 @@ function AiCallNeverAsked({ contactId, name }: { contactId: string; name: string
   const [writing, setWriting] = useState(false)
   return <><p className="text-pretty">Nobody has asked {name} yet whether they agree to AI calls, so automations do not make AI calls to them. You can still call them yourself.</p>{writing ? <WriteAiCall contactId={contactId} onDone={() => setWriting(false)} /> : <Button variant="outline" size="sm" onClick={() => setWriting(true)}>They agreed already</Button>}</>
 }
+const saveAiCall = (contactId: string, said: { how: string; agreed: boolean }) => api.post<AiCallConsentData>(`/widget/ai-call-consent/${contactId}`, said).then(c => queryClient.setQueryData(['activities', 'ai-call-consent', contactId], c))
 function AiCallProof({ consent: c, contactId, name }: { consent: AiCallConsentData; contactId: string; name: string }) {
-  const [writing, setWriting] = useState(false)
+  const [writing, setWriting] = useState(false), stop = useMutation({ mutationFn: () => saveAiCall(contactId, { how: 'They want no more AI calls', agreed: false }) })
   return (
     <>
       {c.state === 'no' && <p className="text-pretty">{name} gave you {phoneText(c.phone)} but did not tick the box for AI calls. Automations do not make AI calls to this number. You can still call {name} yourself.</p>}
+      {c.state === 'stopped' && <p className="text-pretty">{name} wants no more AI calls, so automations make none to {phoneText(c.phone)}. You can still call {name} yourself.</p>}
       <ol className="space-y-4">{c.records.map(r => <AiCallEntry key={`${r.at}${r.how}`} record={r} />)}</ol>
-      {c.state === 'no' && (writing ? <WriteAiCall contactId={contactId} onDone={() => setWriting(false)} /> : <Button variant="outline" size="sm" onClick={() => setWriting(true)}>They agreed another way</Button>)}
+      {c.state === 'yes' ? <Button variant="outline" size="sm" disabled={stop.isPending} onClick={() => stop.mutate()}>They want no more AI calls</Button> : writing ? <WriteAiCall contactId={contactId} onDone={() => setWriting(false)} /> : <Button variant="outline" size="sm" onClick={() => setWriting(true)}>{c.state === 'no' ? 'They agreed another way' : 'They agreed again'}</Button>}
     </>
   )
 }
@@ -119,16 +121,16 @@ function AiCallEntry({ record: r }: { record: AiCallConsentRecord }) {
   const facts = [r.page, phoneText(r.phone), r.ip && `Internet address ${r.ip}`].filter(Boolean)
   return (
     <li className="space-y-2">
-      <p className="font-medium">{r.how === 'you' ? 'Noted by you' : r.agreed ? 'Agreed' : 'Did not tick the box'}<span className="font-normal text-muted-foreground"> · {dateTime(r.at)}</span></p>
-      {r.how === 'you' && <p className="wrap-anywhere">{r.note}. {r.agreed ? 'Agreed to AI calls.' : 'Did not agree to AI calls.'}</p>}
+      <p className="font-medium">{r.how === 'you' ? 'Noted by you' : r.how === 'text' ? 'Texted STOP' : r.agreed ? 'Agreed' : 'Did not tick the box'}<span className="font-normal text-muted-foreground"> · {dateTime(r.at)}</span></p>
+      {r.how === 'you' && <p className="wrap-anywhere">{r.note}.{r.agreed && ' Agreed to AI calls.'}</p>}
       {r.text && <div className="flex gap-2"><span role="img" aria-label={r.agreed ? 'Ticked' : 'Not ticked'} className={cn('mt-0.5 grid size-4 shrink-0 place-items-center rounded-[4px] border', r.agreed && 'border-foreground bg-foreground text-background')}>{r.agreed && <Check className="size-3" />}</span><p className={cn('min-w-0 wrap-anywhere', !r.agreed && 'text-muted-foreground')}>{r.text}</p></div>}
       <p className="text-muted-foreground wrap-anywhere">{facts.join(' · ')}</p>
     </li>
   )
 }
 function WriteAiCall({ contactId, onDone }: { contactId: string; onDone: () => void }) {
-  const qc = useQueryClient(), [how, setHow] = useState('')
-  const save = useMutation({ mutationFn: () => api.post<AiCallConsentData>(`/widget/ai-call-consent/${contactId}`, { how }), onSuccess: c => { qc.setQueryData(['activities', 'ai-call-consent', contactId], c); onDone() } })
+  const [how, setHow] = useState('')
+  const save = useMutation({ mutationFn: () => saveAiCall(contactId, { how, agreed: true }), onSuccess: onDone })
   return (
     <form className="space-y-3 border-t pt-3" onSubmit={e => { e.preventDefault(); if (how.trim().length > 2) save.mutate() }}>
       <div className="space-y-1.5"><Label htmlFor="ai-call-consent-how">How did they agree?</Label><Input id="ai-call-consent-how" autoFocus maxLength={500} placeholder="Said yes on the phone" value={how} onChange={e => setHow(e.target.value)} /><p className="text-pretty text-muted-foreground">Kept as your proof, so only write what really happened.</p></div>

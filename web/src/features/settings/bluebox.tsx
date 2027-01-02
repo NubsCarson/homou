@@ -19,10 +19,10 @@ import { Notice, Out, Row, Steps } from './phone'
 const USUAL_VOICE = 'usual'
 const HOW: Record<BlueboxMode, { name: string; note: string }> = {
   Rehearsal: { name: 'Practice', note: 'Nobody is really called. Try out what you want to say.' },
-  MacContinuity: { name: 'Your iPhone', note: 'The AI voice of Bluebox calls. For a Mac with your iPhone close by. It costs what your phone plan says.' },
-  Carrier: { name: 'Your phone company', note: 'The AI voice of Bluebox calls. You set up the account there and pay that company. Needs a Mac too.' },
+  MacContinuity: { name: 'Your iPhone', note: 'The AI voice of Bluebox calls. For a Mac with your iPhone close by. Your phone plan counts too.' },
 }
-const NEXT_TO_TWILIO = { practice: 'Clicking Call shows a "Call through Bluebox" button to practice, or you can call through Twilio.', real: 'Clicking Call shows a "Call through Bluebox" button, and your list of calls goes through Bluebox. To call through Twilio in the dialer, click "Use your number".' }
+const GOES_THERE = 'The voice runs on Bluebox\'s servers, not on this computer. For each call they get what your CRM knows about that person: name, fields, notes, the deal or task, and your latest messages.'
+const NEXT_TO_TWILIO = { practice: 'Clicking Call shows a "Call through Bluebox" button to practice, or you can call through Twilio.', real: 'Clicking Call shows a "Call through Bluebox" button, and your list of calls goes through Bluebox, to people who agreed to AI calls. To call through Twilio in the dialer, click "Use your number".' }
 
 export function BlueboxSettings() {
   const { data: s, error, refetch } = useQuery(BLUEBOX), online = useOnline()
@@ -38,6 +38,7 @@ function Connect({ usual }: { usual: string }) {
   return (
     <form className="max-w-2xl space-y-4" onSubmit={e => { e.preventDefault(); connect.mutate() }}>
       <p className="text-pretty text-muted-foreground">{NEEDS.bluebox.why} Texts and calls to you still need Twilio.</p>
+      <p className="text-pretty text-muted-foreground">{GOES_THERE}</p>
       <Steps>
         <li><Out href="https://blueboxphone.com">Get Bluebox</Out> and start it on this computer.</li>
         <li>Connect it here. It begins with practice, so nobody is called until you change that.</li>

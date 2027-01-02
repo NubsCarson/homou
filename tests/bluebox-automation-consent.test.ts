@@ -10,7 +10,7 @@ import { newStep } from '../shared/workflows.ts'
 import { app } from '../server/app.ts'
 import { activities, calls, contacts, customFields, db, messages, notes, tasks, workflowLogs, workflowRuns, workflows } from '../server/db/index.ts'
 import { seed } from '../server/db/seed.ts'
-import { eventsSettled } from '../server/lib/bus.ts'
+import { eventsSettled, onEvent } from '../server/lib/bus.ts'
 import type { Door } from '../server/lib/door.ts'
 import { removeSetting, setAccount, setSetting } from '../server/lib/settings.ts'
 import { lookAfterBluebox } from '../server/providers/bluebox-calls.ts'
@@ -24,8 +24,9 @@ import { receiveMessage } from '../server/services/messages.ts'
 import { createNote } from '../server/services/tasks.ts'
 import { deleteContacts } from '../server/services/trash.ts'
 import { checkWorkflow } from '../server/workflows/check.ts'
-import { workflowsSettled } from '../server/workflows/engine.ts'
+import { tick, workflowsSettled } from '../server/workflows/engine.ts'
 import { writableFields } from '../server/workflows/fields.ts'
+import { cannotRepeat } from '../server/workflows/steps.ts'
 import { createWorkflow, publish } from '../server/workflows/store.ts'
 import { fakeD1 } from './cloud-fake.ts'
 import { enroll } from './enroll.ts'
@@ -38,11 +39,11 @@ async function req<T = any>(method: string, to: string, body?: unknown, door: Do
   const res = await app.request(`http://localhost:4747/api${to}`, { method, headers: { host: 'localhost:4747', 'x-crm': '1', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }, { door })
   return { status: res.status, body: await res.json() as T }
 }
-const connect = async (mode: 'Rehearsal' | 'MacContinuity' | 'Carrier' = 'MacContinuity') => {
+const connect = async (mode: 'Rehearsal' | 'MacContinuity' = 'MacContinuity') => {
   expect((await req('POST', '/phone/bluebox/connect', { url: bluebox.url })).status).toBe(200)
   if (mode !== 'Rehearsal') expect((await req('PATCH', '/phone/bluebox', { mode })).status).toBe(200)
 }
-const atNoon = () => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-24T14:00:00Z').getTime() })
+const atNoon = () => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-24T18:00:00Z').getTime() })
 
 beforeAll(() => {
   seed()
@@ -92,16 +93,18 @@ describe('AI call consent', () => {
     expect((await req('POST', `/widget/ai-call-consent/${noPhone.id}`, { how: 'Agreed in person' })).status).toBe(400)
   })
 
-  it('adds an AI calls checkbox next to texts on forms and records form consent with proof', async () => {
+  it('asks for AI calls on a form that is set to it, and records form consent with proof', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-24T15:00:00Z') })
     await connect('MacContinuity')
-    const content: FormContent = {
+    const plain: FormContent = {
       steps: [{ id: 's1', fields: [{ id: 'name', type: 'name', label: 'Name', required: true }, { id: 'phone', type: 'phone', label: 'Phone' }] }],
       one: false, button: 'Send', ends: [{ id: 'end', title: 'Thanks', text: 'Done' }],
       look: { color: '#2563eb', corners: 'soft', theme: 'light', labels: 'above' }, progress: false, showScore: false,
     }
-    const form = makeForm({ kind: 'form', name: 'Lead form', content })
-    const doc = draftDoc(form.id, { privacy: 'https://acme.test/privacy', terms: 'https://acme.test/terms' })!
+    const links = { privacy: 'https://acme.test/privacy', terms: 'https://acme.test/terms' }, asking = (more: object): FormContent => ({ ...plain, steps: [{ ...plain.steps[0], fields: [...plain.steps[0].fields, { id: 'texts', type: 'consent', label: 'Text messages', ...more }] }] })
+    for (const content of [plain, asking({}), asking({ aiCalls: false })]) expect(draftDoc(makeForm({ kind: 'form', name: 'Plain form', content }).id, links)!.texts?.aiCalls).toBeUndefined()
+    const form = makeForm({ kind: 'form', name: 'Lead form', content: asking({ aiCalls: true }) })
+    const doc = draftDoc(form.id, links)!
     expect(doc.texts?.aiCalls).toContain('automated AI voice calls from Acme LLC')
 
     const html = formHtml(doc, { api: 'https://acme.test', mode: 'page' })
@@ -150,6 +153,19 @@ describe('AI call consent', () => {
     const rows = listAnswers(form.id).rows
     expect(rows.find(r => r.contactId === anna.id)!.answers).toEqual(expect.arrayContaining([{ field: 'texts_ai_calls', label: 'May make AI calls', type: 'consent', value: 'Yes' }]))
     expect(rows.find(r => r.contactId === bob.id)!.answers).toEqual(expect.arrayContaining([{ field: 'texts_ai_calls', label: 'May make AI calls', type: 'consent', value: 'No' }]))
+  })
+
+  it('can be taken back on their page or with STOP, and given again', async () => {
+    const maya = person(), say = (how: string, agreed?: boolean) => req('POST', `/widget/ai-call-consent/${maya.id}`, { how, agreed })
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+    const later = () => vi.setSystemTime(Date.now() + 1_000)
+    await say('On the phone'); later()
+    expect((await say('They want no more AI calls', false)).body).toMatchObject({ state: 'stopped', how: 'you' }); later()
+    expect([getContact(maya.id).custom.ai_call_consent, aiCallHeldBack(maya.id)]).toEqual(['none', expect.stringContaining('Maya wants no more AI calls')])
+    expect((await say('Asked us to call again')).body.state).toBe('yes'); later()
+    receiveMessage({ contactId: maya.id, channel: 'sms', from: maya.phone!, body: 'Stop.', provider: 'practice', providerId: `in-sms-${++n}` })
+    await eventsSettled()
+    expect([aiCallConsentOf(maya.id)?.state, aiCallConsentOf(maya.id)?.records.length, getContact(maya.id).custom.ai_call_consent]).toEqual(['stopped', 4, 'none'])
   })
 
   it('requires approval for always_ask API tokens trying to record AI call consent', async () => {
@@ -206,7 +222,7 @@ describe('automation AI call action', () => {
     expect(logOf(rDnd.id)).toMatchObject([{ type: 'ai_call', status: 'skipped', detail: expect.stringContaining('asked not to be called') }])
 
     expect(bluebox.asked.filter(a => a.action === 'prepareCall')).toHaveLength(1)
-    expect(bluebox.asked.map(a => a.action)).toEqual(['saveNumber', 'prepareCall', 'approveAndDial'])
+    expect(bluebox.asked.map(a => a.action)).toEqual(['prepareCall', 'approveAndDial'])
     const objective = String(bluebox.asked.find(a => a.action === 'prepareCall')!.payload.objective)
     expect(objective.length).toBeLessThanOrEqual(LONGEST_BLUEBOX_CONTEXT)
     expect(objective).toContain('Follow up with Clara about their roof quote')
@@ -237,11 +253,67 @@ describe('automation AI call action', () => {
     expect(check.warnings.map(w => w.message)).toContainEqual(expect.stringMatching(/never agreed to get AI calls/))
   })
 
+  const agreedTo = (firstName: string, more: Parameters<typeof createContact>[0] = {}) => { const c = person({ firstName, ...more }); noteAiCallConsent(c.id, { how: 'you', phone: c.phone!, agreed: true, note: 'On paper' }); return c }
+  const last = (runId: string) => db.select().from(workflowLogs).where(eq(workflowLogs.runId, runId)).all().at(-1)
+  const afterwards = async (ms: number) => { vi.setSystemTime(Date.now() + ms); tick(); await workflowsSettled() }
+  const dialed = () => bluebox.calls.filter(c => c.status !== 'CallKilled').map(c => c.destination)
+
+  it('calls one after another, and everybody gets a turn', async () => {
+    atNoon()
+    await connect()
+    const people = ['Ann', 'Ben', 'Cleo'].map(name => agreedTo(name)), { wf } = makeFlow()
+    publish(wf.id)
+    const runs = people.map(c => enroll(wf.id, { contactId: c.id })!)
+    await workflowsSettled()
+    expect(bluebox.calls.filter(c => c.status === 'CallLive')).toHaveLength(1)
+    expect(runs.map(r => last(r.id)!.status).sort()).toEqual(['done', 'waiting', 'waiting'])
+    expect(runs.map(r => last(r.id)!.detail).filter(d => d!.startsWith('Waiting'))).toEqual(Array(2).fill('Waiting for its turn, because Bluebox makes one call at a time'))
+    for (let i = 0; i < 2; i++) { bluebox.person.endAll(); await afterwards(61_000) }
+    expect(dialed().sort()).toEqual(people.map(c => c.phone).sort())
+  })
+
+  it('never calls somebody a second time when the answer of Bluebox got lost or the CRM closed', async () => {
+    atNoon()
+    await connect()
+    bluebox.losesAnswer = true
+    const hannah = agreedTo('Hannah'), { wf, step } = makeFlow()
+    publish(wf.id)
+    const run = enroll(wf.id, { contactId: hannah.id })!
+    await workflowsSettled()
+    expect(last(run.id)).toMatchObject({ status: 'done', detail: expect.stringMatching(/^Asked Bluebox to call Hannah/) })
+    for (let i = 0; i < 3; i++) await afterwards(6 * 60_000)
+    expect(dialed()).toEqual([hannah.phone])
+    expect(cannotRepeat(step)).toBe(true)
+  })
+
+  it('waits until it is day where they are', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-24T10:00:00Z') })
+    await connect()
+    const early = agreedTo('Ivy', { timezone: 'America/Los_Angeles' }), { wf } = makeFlow()
+    publish(wf.id)
+    const run = enroll(wf.id, { contactId: early.id })!
+    await workflowsSettled()
+    expect(last(run.id)).toMatchObject({ status: 'waiting', detail: expect.stringContaining('when it is not too early or too late where they are') })
+    expect(bluebox.asked).toEqual([])
+    await afterwards(6 * 3_600_000 + 1_000)
+    expect(dialed()).toEqual([early.phone])
+  })
+
+  it('marks what a lead wrote when it stands in what the call is about', async () => {
+    atNoon()
+    await connect()
+    const jo = agreedTo('Jo', { jobTitle: '<b>Boss</b>' }), { wf } = makeFlow('Talk with {{contact.first_name}}, the {{contact.job_title}}')
+    publish(wf.id)
+    enroll(wf.id, { contactId: jo.id })
+    await workflowsSettled()
+    expect(String(bluebox.asked[0].payload.objective)).toMatch(/^Goal: Talk with Jo, the ‹b›Boss‹\/b›\n/)
+  })
+
   it('never calls real Bluebox in practice mode, and waits cleanly when Bluebox is off', async () => {
     atNoon()
     await connect('MacContinuity')
-    const agreed = person({ firstName: 'Hannah' })
-    noteAiCallConsent(agreed.id, { how: 'you', phone: agreed.phone!, agreed: true, note: 'On paper' })
+    const agreed = agreedTo('Hannah'), ended: unknown[] = []
+    onEvent(e => { if (e.type === 'call.completed') ended.push(e.contactId) })
 
     setSetting('practice_mode', true)
     const { wf } = makeFlow()
@@ -249,9 +321,14 @@ describe('automation AI call action', () => {
     const practiceRun = enroll(wf.id, { contactId: agreed.id })!
     await workflowsSettled()
     expect(db.select().from(workflowLogs).where(eq(workflowLogs.runId, practiceRun.id)).all()).toMatchObject([{ status: 'done', detail: expect.stringContaining('Practiced AI call') }])
-    expect(bluebox.asked).toEqual([])
-
     removeSetting('practice_mode')
+    await req('PATCH', '/phone/bluebox', { mode: 'Rehearsal' })
+    const rehearsed = enroll(wf.id, { contactId: agreed.id })!
+    await workflowsSettled(); await eventsSettled()
+    expect(last(rehearsed.id)).toMatchObject({ status: 'done', detail: expect.stringContaining('Practiced AI call') })
+    expect([bluebox.asked, ended, db.select().from(calls).where(eq(calls.contactId, agreed.id)).all()]).toEqual([[], [], []])
+
+    await req('PATCH', '/phone/bluebox', { mode: 'MacContinuity' })
     await bluebox.stop()
     const waitingRun = enroll(wf.id, { contactId: agreed.id })!
     await workflowsSettled()

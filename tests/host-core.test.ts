@@ -663,7 +663,7 @@ describe('the move, with real programs', () => {
     const harbor = await w.another('Harbor', { people: 1 }), quiet = await w.another('Quiet', { people: 1 }), url = 'http://127.0.0.1:1', file = (id: string) => path.join(w.data, id && `workspaces/${id}`, 'crm.db')
     const waits = (sid: string, phone: string, text: string) => ({ [sid]: { phone, contactId: null, practice: false, by: null, at: Date.now(), turns: [{ speaker: 'TurnAgent', text, timestamp: '2026-06-10T17:00:00Z' }] } })
     const own: Record<string, Record<string, unknown>> = {
-      '': { bluebox: { url, mode: 'Carrier', voice: 'first-voice' }, bluebox_calls: waits('call-first', '+14155550123', 'Words of the first one') },
+      '': { bluebox: { url, mode: 'MacContinuity', voice: 'first-voice' }, bluebox_calls: waits('call-first', '+14155550123', 'Words of the first one') },
       [harbor]: { bluebox: { url, mode: 'Rehearsal', voice: 'harbor-voice' }, bluebox_calls: waits('call-harbor', '+14155550124', 'Words of Harbor') },
       [quiet]: {},
     }

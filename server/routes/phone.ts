@@ -100,7 +100,7 @@ phoneRoutes.delete('/bluebox/calls/:sid', async c => { await takeBackFromBluebox
 phoneRoutes.get('/from', c => c.json(usualNumber(c.req.query('contactId') || null, c.req.query('for') === 'call' ? 'voice' : 'sms', byHand())))
 phoneRoutes.post('/dial', async c => {
   const ctx = z.object({ taskId: short.nullish(), opportunityId: short.nullish(), appointmentId: short.nullish(), goal: z.string().max(2_000).nullish(), place: short.nullish() }).optional()
-  const b = await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), provider: z.enum(['twilio', 'bluebox']).nullish(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional(), context: ctx })), to = prepareCall(b), start = to.provider && callProvider(to.provider)?.start
+  const b = await body(c, z.object({ phone: short, contactId: short.nullish(), from: short.optional(), provider: z.enum(['twilio', 'bluebox']).nullish(), taskId: short.optional(), again: z.boolean().optional(), tab: short.optional(), check: z.boolean().optional(), context: ctx })), to = prepareCall(b), start = !b.check && to.provider && callProvider(to.provider)?.start
   if (!start) return c.json(to)
   const about = { ...b.context, taskId: b.taskId ?? b.context?.taskId }
   try { return c.json({ ...to, approve: await start(to, about) }) } catch (err) { if (b.tab) holdLine(b.tab, false); throw err }

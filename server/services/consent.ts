@@ -128,10 +128,14 @@ export const countAgreed = () => db.select({ n: sql<number>`count(*)` }).from(co
 
 const AI_CALL_TYPE = 'ai_call_consent', AI_CALL_VALUE = 'ai_call_consent'
 export function aiCallConsentFor(contactId: string, phone: string): AiCallConsent | null {
-  const records = db.select({ at: activities.createdAt, meta: activities.meta }).from(activities).where(and(eq(activities.contactId, contactId), eq(activities.type, AI_CALL_TYPE), sql`json_extract(${activities.meta}, '$.phone') = ${phone}`)).all().map(r => ({ ...r.meta, at: r.at }) as AiCallConsentRecord).sort((a, b) => a.at - b.at)
+  const asked = db.select({ at: activities.createdAt, meta: activities.meta }).from(activities).where(and(eq(activities.contactId, contactId), eq(activities.type, AI_CALL_TYPE), sql`json_extract(${activities.meta}, '$.phone') = ${phone}`)).all().map(r => ({ ...r.meta, at: r.at }) as AiCallConsentRecord)
+  if (!asked.length) return null
+  const stops = db.select({ at: messages.createdAt }).from(messages).where(and(fromThem(contactId, phone), inArray(WORD, STOP))).all().map((r): AiCallConsentRecord => ({ at: r.at, how: 'text', phone, agreed: false }))
+  const records = [...asked, ...stops].sort((a, b) => a.at - b.at)
   let now: Omit<AiCallConsent, 'records'> | null = null
   for (const { text: _, ip: _ip, browser: _browser, agreed: yes, ...r } of records) {
     if (yes) now = { ...r, state: 'yes' }
+    else if (r.how === 'you' || (r.how === 'text' && now?.state === 'yes')) now = { ...r, state: 'stopped' }
     else if (!now) now = { ...r, state: 'no' }
   }
   return now && { ...now, records: records.reverse() }
@@ -152,7 +156,7 @@ export function refreshAiCallConsent(contactId: string) {
 }
 export function noteAiCallConsent(contactId: string, record: Omit<AiCallConsentRecord, 'at'> & { at?: number }) {
   const { at = Date.now(), ...meta } = record, yes = record.agreed
-  logActivity({ type: AI_CALL_TYPE, title: !yes ? 'Gave a phone number without agreeing to AI calls' : record.how === 'you' ? `Agreed to AI calls, written down by ${acting()?.name || 'you'}` : record.how === 'booking' ? 'Agreed to AI calls when booking' : record.how === 'form' ? `Agreed to AI calls in a form on ${place(record.page)}` : `Agreed to AI calls on ${place(record.page)}`, contactId, createdAt: at, meta })
+  logActivity({ type: AI_CALL_TYPE, title: !yes ? (record.how === 'you' ? `Wants no more AI calls, written down by ${acting()?.name || 'you'}` : 'Gave a phone number without agreeing to AI calls') : record.how === 'you' ? `Agreed to AI calls, written down by ${acting()?.name || 'you'}` : record.how === 'booking' ? 'Agreed to AI calls when booking' : record.how === 'form' ? `Agreed to AI calls in a form on ${place(record.page)}` : `Agreed to AI calls on ${place(record.page)}`, contactId, createdAt: at, meta })
   refreshAiCallConsent(contactId)
 }
 export function noteAiCallAsked(contactId: string, knew: string | undefined, { aiCalls, texts, links, ip, browser }: Agreed, where: Pick<AiCallConsentRecord, 'at' | 'how' | 'phone' | 'page'>) {
@@ -167,7 +171,7 @@ export function aiCallHeldBack(contactId: string, phone?: string | null, { reall
   const who = db.select({ first: contacts.firstName, sample: contacts.sample }).from(contacts).where(eq(contacts.id, contactId)).get(), name = who?.first || 'This person'
   if (!c && who?.sample) return null
   if (!c) return `Nobody has asked ${who?.first || 'them'} yet whether they agree to AI calls, so nothing automatic makes AI calls to them. If they agreed somewhere, write it down under "AI calls" on their page. You can still call them yourself`
-  return `${name} gave a phone number but did not agree to AI calls. You can still call them yourself`
+  return `${name} ${c.state === 'stopped' ? 'wants no more AI calls' : 'gave a phone number but did not agree to AI calls'}. You can still call them yourself`
 }
 export function aiCallHeldBackAmong<T extends { id: string; sample: boolean }>(people: T[], { really = true }: { really?: boolean } = {}): T[] {
   const known = new Set(db.all<{ id: string }>(sql`select contact_id id from ${activities} where ${activities.type} = ${AI_CALL_TYPE}`).map(r => r.id))

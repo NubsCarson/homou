@@ -31,8 +31,8 @@ widgetRoutes.post('/consent/:contactId', async c => {
 })
 widgetRoutes.get('/ai-call-consent/:contactId', c => c.json(aiCallConsentOf(c.req.param('contactId'))))
 widgetRoutes.post('/ai-call-consent/:contactId', async c => {
-  const { how } = await body(c, z.object({ how: z.string().trim().min(3, 'Write down how they agreed').max(500) })), contact = getContact(c.req.param('contactId')), phone = normalizePhone(contact.phone)
+  const { how, agreed } = await body(c, z.object({ how: z.string().trim().min(3, 'Write down how they agreed').max(500), agreed: z.boolean().default(true) })), contact = getContact(c.req.param('contactId')), phone = normalizePhone(contact.phone)
   if (!phone) throw new AppError(`${contact.name} has no phone number`)
-  noteAiCallConsent(contact.id, { how: 'you', phone, agreed: true, note: how })
+  noteAiCallConsent(contact.id, { how: 'you', phone, agreed, note: how })
   return c.json(aiCallConsentOf(contact.id))
 })

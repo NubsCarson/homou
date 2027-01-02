@@ -6,7 +6,7 @@ import { changed, currentActor } from '../lib/bus.ts'
 import { AppError, needs } from '../lib/errors.ts'
 import { getSetting, setSetting } from '../lib/settings.ts'
 
-type Policy = { posture: string; killSwitch: boolean; allowlist: string[] }
+type Policy = { asksFirst: boolean; neverAgain: string[] }
 type Row = { callId: string; destination: string; status: string; turnCount: number }
 export type Turn = { speaker: string; text: string; timestamp: string }
 export type Snapshot = { policy: Policy; voice: { voices: { voiceId: string; name: string; active: boolean }[] }; call: { calls: Row[] }; metadata: { transcripts: Record<string, Turn[]>; preparedCalls: Record<string, { command: string }> } }
@@ -15,6 +15,7 @@ const USUAL: BlueboxSettings = { url: 'http://127.0.0.1:4290', mode: 'Rehearsal'
 const ON_THIS_COMPUTER = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/
 const OFF = 'Bluebox is not running on this computer. Start it, then try again.'
 const LOCKED = 'The CRM cannot read the key of Bluebox. Get the newest Bluebox and start it on this computer, as the same user as the CRM.'
+const OLD = 'This Bluebox is too old for the CRM. Get the newest one and start it on this computer, then try again.'
 const HANGING_UP = 15_000
 const consoleKey = () => fs.readFile(path.join(process.env.BLUEBOX_DATA_DIR || path.join(os.homedir(), '.bluebox'), 'console-key'), 'utf8').then(key => key.trim(), () => '')
 const locked = () => new AppError(LOCKED, { status: 502, code: 'bluebox_locked' })
@@ -35,20 +36,17 @@ async function ask<T>(url: string, to: string, body?: object, wait = 5_000): Pro
   const res = await fetch(url + to, { ...(body && { method: 'POST', body: JSON.stringify(body) }), headers: { 'content-type': 'application/json', ...(key && { 'x-bluebox-console': key }) }, redirect: 'error', signal: AbortSignal.timeout(wait) })
     .catch(() => { throw new AppError(OFF, { status: 502, code: 'bluebox_off' }) })
   if (res.status === 401) throw locked()
-  const said = await res.json().catch(() => null) as T & { message?: string } | null
-  if (!res.ok || !said) throw new AppError(said?.message ? `Bluebox says: ${said.message}` : 'Bluebox gave an answer the CRM does not understand. Update Bluebox, then try again.', { status: 502, code: 'bluebox' })
+  const said = await res.json().catch(() => null) as T & { message?: string; error?: string } | null
+  if (!res.ok || !said) throw new AppError(said?.message ? `Bluebox says: ${said.message}` : 'Bluebox gave an answer the CRM does not understand. Update Bluebox, then try again.', { status: 502, code: res.status < 400 || res.status > 499 ? 'bluebox_unclear' : said?.error === 'audio_lease_busy' ? 'bluebox_busy' : 'bluebox' })
   return said
 }
-export const lookIn = (url = blueboxSettings().url) => ask<Snapshot>(url, '/api/console/snapshot')
-export const tellBluebox = (action: 'prepareCall' | 'approveAndDial' | 'saveNumber' | 'killCall', payload: object) => ask<Snapshot>(blueboxSettings().url, '/api/console/action', { action, payload }, action === 'killCall' || action === 'approveAndDial' ? HANGING_UP : undefined)
-
-export function inTheWay(policy: Policy, practice: boolean, phone?: string): string | null {
-  const { killSwitch, posture, allowlist } = policy
-  if (practice) return null
-  if (killSwitch) return 'Bluebox has stopped every call. Let them through again there first.'
-  if (posture === 'LocalSafe') return 'Bluebox only does practice calls right now. Allow real calls there first.'
-  return phone && !allowlist.includes(phone) ? 'Bluebox does not know this number yet. Allow it there first.' : null
+export const saidNo = (err: unknown) => err instanceof AppError && ['bluebox', 'bluebox_busy', 'bluebox_locked'].includes(err.code)
+export async function lookIn(url = blueboxSettings().url) {
+  const found = await ask<Snapshot>(url, '/api/console/snapshot')
+  if (!found.policy?.neverAgain) throw new AppError(OLD, { status: 502, code: 'bluebox_old' })
+  return found
 }
+export const tellBluebox = (action: 'prepareCall' | 'approveAndDial' | 'killCall', payload: object) => ask<Snapshot>(blueboxSettings().url, '/api/console/action', { action, payload }, action === 'killCall' || action === 'approveAndDial' ? HANGING_UP : undefined)
 
 let known: Pick<BlueboxStatus, 'running' | 'problem'> = { running: true, problem: null }
 export const blueboxNow = () => ({ ...blueboxSettings(), ...known })
@@ -56,7 +54,7 @@ export async function blueboxStatus(): Promise<BlueboxStatus> {
   const s = saved(), here = !process.env.CRM_HOST && !!currentActor().atThisComputer
   if (!s) return { ...USUAL, on: false, here, running: false, problem: null, voices: [] }
   const was = known, found = await lookIn().catch((err: AppError) => err)
-  known = found instanceof Error ? { running: false, problem: found.message } : { running: true, problem: inTheWay(found.policy, s.mode === 'Rehearsal') }
+  known = found instanceof Error ? { running: false, problem: found.message } : { running: true, problem: null }
   if (known.problem !== was.problem) changed('connections')
   return { ...s, ...known, on: true, here, voices: found instanceof Error ? [] : found.voice.voices.filter(v => v.active).map(v => ({ id: v.voiceId, name: v.name })) }
 }

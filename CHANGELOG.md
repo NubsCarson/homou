@@ -8,6 +8,10 @@
 - It can do more of what you do by hand: bring back what you deleted, find duplicates, add a second email or phone number, change a note, rename or move a file, move or rewrite a planned message, change the never-email list, write into Company knowledge, change your website chat, turn booking pages and reminders on, read the answers to a form and take it offline, set when an agent starts, and delete a dashboard, form or website. Whatever goes out to people, shows in public or cannot be undone still waits for your yes.
 - It can open every screen of the settings.
 
+**Calls**
+- **An AI voice calls for you, through your iPhone, with [Bluebox](https://blueboxphone.com):** connect it under Settings, Connections, next to Twilio. It begins with practice. Click Call and then "Call through Bluebox", or add the step "AI call" to an automation. It knows the task, the deal, the notes and your latest messages, and afterwards the call is in the conversation with what was said. It works at your own computer while that is on, and Bluebox's own service has to be open for you before it makes real calls.
+- **Agreed to AI calls:** a contact shows when and how they said yes, and you can take it back there. A form can ask for it with a box of its own, once you switch that on. Automations and your list of calls only make AI calls to people who agreed, one at a time, and never at night where they are.
+
 **Contacts**
 - Segments and Projects moved from the sidebar into Settings, under Contacts. Old links still lead there.
 
@@ -100,9 +104,6 @@
 
 **Conversations**
 - **See which emails were opened:** the envelope turns blue and open, in the list and in the conversation. Point at it in the conversation to see when. It needs open tracking to be on for that email.
-
-**Calls**
-- **Calls through your iPhone with an AI voice, with [Bluebox](https://blueboxphone.com):** a free app on your Mac whose voice makes the call and says that it is an AI. Connect it under Settings, Connections, next to Twilio. It begins with practice. Clicking Call shows a one-click "Call through Bluebox" button, and automations have an AI call step that places the call directly while this computer is on. Bluebox gets up to 2,000 characters of lead context (recent conversations, custom fields, notes and task or step details), and Homou tracks "Agreed to AI calls" on contacts and forms so automations only place AI calls to leads who agreed. Afterwards it is in the call log and in the conversation, with what was said. It only works at your own computer.
 
 ## 1.3.0
 
