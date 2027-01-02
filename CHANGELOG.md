@@ -2,8 +2,27 @@
 
 ## Next
 
+**Ask AI**
+- **Projects and segments:** Ask AI makes, renames, archives and deletes them, and puts contacts, companies, opportunities and pipelines into one when you say its name. Before, it could not look them up, so it said that it cannot set a project.
+- **Many at once:** "set the project to Marketing for all of them" works, and so does any other field of many contacts, companies or opportunities. Past 25 it asks you first. Automations do not start because of it.
+- It can do more of what you do by hand: bring back what you deleted, find duplicates, add a second email or phone number, change a note, rename or move a file, move or rewrite a planned message, change the never-email list, write into Company knowledge, change your website chat, turn booking pages and reminders on, read the answers to a form and take it offline, set when an agent starts, and delete a dashboard, form or website. Whatever goes out to people, shows in public or cannot be undone still waits for your yes.
+- It can open every screen of the settings.
+
+**Contacts**
+- Segments and Projects moved from the sidebar into Settings, under Contacts. Old links still lead there.
+
+## 1.6.1
+
 **Hosting**
+- Moving to Vercel, updating there and coming home now and then started one machine more than needed, which was deleted again after a few minutes at most. Two of the reasons are gone.
+- What you save at the very moment your CRM at Vercel moves to its next machine, about once a night, arrives. Before, it could fail and the page loaded anew.
 - At Vercel, your CRM stays open when Supabase does not answer for a while. Before, it could say that it cannot start although it was running.
+
+**Contacts**
+- Segments and Projects are always in the sidebar, each with a page of its own. Before, they only came once you had made one.
+
+**Domains**
+- Connecting Cloudflare gives Homou the permission to buy domains right away. Before, Cloudflare left that one out without saying so. If you connected earlier, the steps for adding it now match Cloudflare's page, click by click.
 
 ## 1.6.0
 
